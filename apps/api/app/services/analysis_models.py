@@ -46,3 +46,4 @@ class MatchStats:
     match_id: str = ''
     match_type: int = 60
     opponent_controller: str | None = None
+    opponent_record_available: bool = True

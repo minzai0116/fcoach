@@ -44,11 +44,11 @@ def _ratio(participant: dict, section: str, success_field: str, trials_field: st
 def build_match_review(payload: dict, ouid: str, names: dict[int, str]) -> dict:
     participants = [row for row in payload.get('matchInfo', []) if isinstance(row, dict)]
     user = next((row for row in participants if row.get('ouid') == ouid), None)
-    if user is None or len(participants) != 2:
+    if user is None or len(participants) > 2:
         raise ValueError('이 구단주의 1대1 경기 기록을 확인할 수 없습니다.')
-    opponent = next(row for row in participants if row is not user)
+    opponent = next((row for row in participants if row is not user), {})
     detail = user.get('matchDetail') or {}
-    normal = detail.get('matchEndType') == 0 and (opponent.get('matchDetail') or {}).get('matchEndType') == 0
+    normal = detail.get('matchEndType') == 0 and (not opponent or (opponent.get('matchDetail') or {}).get('matchEndType') == 0)
     metrics, positives, checks = [], [], []
     for key, label, section, success, trials, group, action in _RATIOS:
         mine, theirs = _ratio(user, section, success, trials), _ratio(opponent, section, success, trials)
@@ -75,16 +75,18 @@ def build_match_review(payload: dict, ouid: str, names: dict[int, str]) -> dict:
     def side(participant: dict, shots: list[dict]) -> dict:
         shoot = participant.get('shoot') or {}
         match_detail = participant.get('matchDetail') or {}
-        return {'ouid': participant.get('ouid'), 'nickname': participant.get('nickname') or '감독명 미제공',
+        return {'ouid': participant.get('ouid'), 'nickname': participant.get('nickname') or ('상대 정보 미제공' if participant is opponent else '감독명 미제공'),
+                'profile': None,
                 'controller': recorded_controller(match_detail.get('controller')),
                 'score': number(shoot, 'goalTotalDisplay'), 'record_goals': number(shoot, 'goalTotal'),
                 'shots': [{**shot, **shot_player_labels(shot, names), 'is_goal': shot['result'] == 3,
                            'date': payload.get('matchDate', '') + 'Z', 'match_id': payload.get('matchId')} for shot in shots if shot.get('x') is not None and shot.get('y') is not None]}
     return {'match_id': payload.get('matchId'), 'match_date': str(payload.get('matchDate', '')) + 'Z',
             'match_type': payload.get('matchType'), 'result': detail.get('matchResult'), 'match_end_type': detail.get('matchEndType'),
-            'normal': normal, 'mine': side(user, events['shots']), 'opponent': side(opponent, events['opponent_shots']),
+            'normal': normal, 'opponent_record_available': bool(opponent),
+            'mine': side(user, events['shots']), 'opponent': side(opponent, events['opponent_shots']),
             'metrics': metrics, 'positives': positives[:3], 'checks': checks[:3],
-            'comparison_note': '선택한 한 경기의 상대 기록과 비교합니다. 시도 난이도·수비 압박은 확인되지 않아 성공률 차이만으로 실력이나 승패 원인을 단정하지 않습니다.' if normal else '몰수 경기의 최종 점수와 종료 전 기록입니다. 경기 시간이 달라 우열 판단과 교정 제안은 제공하지 않습니다.'}
+            'comparison_note': '넥슨에서 상대 정보를 제공하지 않은 경기입니다. 내 승패와 기록만 표시하며, 상대 점수·기록은 비교에 포함하지 않습니다.' if not opponent else '선택한 한 경기의 상대 기록과 비교합니다. 시도 난이도·수비 압박은 확인되지 않아 성공률 차이만으로 실력이나 승패 원인을 단정하지 않습니다.' if normal else '몰수 경기의 최종 점수와 종료 전 기록입니다. 경기 시간이 달라 우열 판단과 교정 제안은 제공하지 않습니다.'}
 
 
 def get_match_review(ouid: str, match_type: int, match_id: str) -> dict:
@@ -99,8 +101,9 @@ def get_match_review(ouid: str, match_type: int, match_id: str) -> dict:
     if not isinstance(source, dict) or str(source.get('matchType')) != str(match_type):
         raise LookupError('저장된 경기 기록이 없습니다. 최근 경기를 다시 조회해주세요.')
     result = build_match_review(source, ouid, _spid_name_map())
+    sides = [key for key in ('mine', 'opponent') if result[key]['ouid']]
     with ThreadPoolExecutor(max_workers=2) as pool:
-        profiles = list(pool.map(get_competitive_profile, [result['mine']['ouid'], result['opponent']['ouid']]))
-    for key, profile in zip(('mine', 'opponent'), profiles):
+        profiles = list(pool.map(get_competitive_profile, [result[key]['ouid'] for key in sides]))
+    for key, profile in zip(sides, profiles):
         result[key]['profile'] = profile
     return result

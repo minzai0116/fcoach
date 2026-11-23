@@ -1,3 +1,9 @@
+import type { RecentMatchSummary } from "../types/analysis";
+
+export function matchScoreText(match: RecentMatchSummary) {
+  return `${match.score_for_display ?? match.score_for ?? "–"}:${match.score_against_display ?? match.score_against ?? "–"}`;
+}
+
 export const metres = (yards: number) => yards * 0.9144;
 export const displayQuantity = (value: number, unit: string) => unit === "yards" ? metres(value) : value;
 

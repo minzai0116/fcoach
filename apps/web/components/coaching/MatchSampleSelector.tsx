@@ -1,5 +1,7 @@
 "use client";
 
+import { matchScoreText } from "../../lib/footballDisplay";
+
 import { useEffect, useRef, useState } from "react";
 import { requestApi } from "../../lib/apiClient";
 import type { MatchSampleOptions, MatchType, RecentMatchSummary, UserSearchResponse } from "../../types/analysis";
@@ -44,7 +46,7 @@ export function MatchSampleSelector({ nickname, matchType, value, disabled, onCh
   const included = matches.slice(Math.max(0, endIndex), startIndex + 1).filter(m => m.match_end_type === 0 ||
     m.match_end_type === 1 && value.include_forfeit_wins || m.match_end_type === 2 && value.include_forfeit_losses);
   useEffect(() => { onSelectionCountChange(loaded ? included.length : null); }, [loaded, included.length, onSelectionCountChange]);
-  const label = (m: RecentMatchSummary) => `${new Date(m.match_date).toLocaleString("ko-KR")} · ${m.opponent_nickname} · ${m.score_for_display ?? m.score_for}:${m.score_against_display ?? m.score_against} · ${END_LABELS[m.match_end_type ?? -1] ?? "종료 유형 미확인"}`;
+  const label = (m: RecentMatchSummary) => `${new Date(m.match_date).toLocaleString("ko-KR")} · ${m.opponent_nickname} · ${matchScoreText(m)} · ${END_LABELS[m.match_end_type ?? -1] ?? "종료 유형 미확인"}`;
   return <section className="match-sample-selector" aria-label="분석 경기 선택">
     <h3>분석할 경기 범위</h3>
     <button type="button" className="btn" disabled={disabled || busy || nickname.trim().length < 2} onClick={() => void load()}>{busy ? "경기 조회 중…" : "경기 목록 불러오기"}</button>

@@ -25,6 +25,105 @@ def payload():
 
 
 class MatchReviewTest(unittest.TestCase):
+    def test_missing_opponent_keeps_own_result_without_inventing_opponent_stats(self):
+        from app.services.analysis import _extract_user_match, _recent_match_summary
+        from app.services.metric_catalog import metric_catalog
+        from app.services.analysis_metrics import compute_metrics
+        from test_metric_comparisons import find
+
+        complete = payload()
+        complete['matchInfo'][0]['shoot']['goalTotalDisplay'] = 3
+        full_row = _extract_user_match(complete, 'my-ouid-123')
+        for end, result, display in ((0, '패', 2), (1, '승', 3), (2, '패', 0)):
+            with self.subTest(end=end):
+                source = payload()
+                source['matchInfo'] = [source['matchInfo'][1]]
+                source['matchInfo'][0]['matchDetail'].update(matchEndType=end, matchResult=result)
+                source['matchInfo'][0]['shoot']['goalTotalDisplay'] = display
+                row = _extract_user_match(source, 'my-ouid-123')
+                self.assertIsNotNone(row)
+                self.assertFalse(row.opponent_record_available)
+                summary = _recent_match_summary([row])[0]
+                self.assertEqual((summary['score_for_display'], summary['result']), (display, result))
+                self.assertIsNone(summary['score_against'])
+                self.assertIsNone(summary['opponent_controller'])
+                self.assertIsNone(_extract_user_match(source, 'unrelated-ouid'))
+                review = build_match_review(source, 'my-ouid-123', {})
+                self.assertEqual(review['mine']['score'], display)
+                self.assertTrue(review['mine']['shots'])
+                self.assertFalse(review['opponent_record_available'])
+                self.assertEqual(review['normal'], end == 0)
+                self.assertIsNone(review['opponent']['score'])
+                self.assertTrue(all(metric['gap'] is None for metric in review['metrics']))
+                self.assertEqual(review['positives'] + review['checks'], [])
+                self.assertEqual(find(metric_catalog([row]), 'passing:overall')['matches'], 1)
+                self.assertIsNone(find(metric_catalog([row]), 'overview:goals_against')['value'])
+                self.assertEqual(compute_metrics([full_row, row])['goals_against_per_match'], 3)
+
+    def test_all_missing_opponents_preserve_weighted_own_metrics_and_trends(self):
+        from app.services.analysis import _extract_user_match
+        from app.services.match_trends import build_match_trends
+        from app.services.metric_catalog import metric_catalog
+        from test_metric_comparisons import find
+
+        rows = []
+        for index, (end, result, success, trials) in enumerate(((0, '패', 8, 10), (1, '승', 45, 50), (2, '패', 1, 5))):
+            source = payload()
+            source['matchInfo'] = [source['matchInfo'][1]]
+            source['matchDate'] = f'2026-11-19T03:{index:02}:00'
+            source['matchInfo'][0]['matchDetail'].update(matchEndType=end, matchResult=result)
+            source['matchInfo'][0]['pass'] = {'passSuccess': success, 'passTry': trials}
+            row = _extract_user_match(source, 'my-ouid-123')
+            row.match_id = f'match-{index}'
+            rows.append(row)
+        catalog = metric_catalog(rows)
+        self.assertAlmostEqual(find(catalog, 'overview:win_rate')['value'], 1 / 3, places=6)
+        passing = find(catalog, 'passing:overall')
+        self.assertEqual((passing['matches'], passing['success'], passing['trials']), (3, 54, 65))
+        self.assertAlmostEqual(passing['value'], 54 / 65, places=6)
+        self.assertEqual(find(catalog, 'shooting:on_target')['matches'], 3)
+        self.assertEqual(find(catalog, 'defending:goals_against')['matches'], 0)
+        self.assertIsNone(find(catalog, 'defending:shots_against')['value'])
+        trend = build_match_trends(rows)
+        self.assertEqual(trend['point_count'], 3)
+        final_pass = find(trend['groups'], 'passing:overall')['history'][-1]
+        self.assertEqual((final_pass['observed_matches'], final_pass['success'], final_pass['trials']), (3, 54, 65))
+
+    def test_missing_opponent_from_saved_record_does_not_request_unknown_profile(self):
+        source = payload()
+        source['matchInfo'] = [source['matchInfo'][1]]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'HABIT_LAB_DB_PATH': temp + '/test.sqlite3'}):
+            init_db()
+            upsert_matches('my-ouid-123', 60, [{'match_id': 'match-id', 'match_date': source['matchDate'], 'payload_hash': 'hash', 'payload': source}])
+            with patch('app.services.analysis._spid_name_map', return_value={}), \
+                 patch('app.services.match_review.get_competitive_profile', return_value={}) as profile:
+                result = get_match_review('my-ouid-123', 60, 'match-id')
+                profile.assert_called_once_with('my-ouid-123')
+                self.assertIsNone(result['opponent']['profile'])
+
+    def test_single_participant_matches_keep_time_order_in_database_and_shared_cache(self):
+        from app.services.analysis import list_match_stats, _list_match_stats_from_cache
+        from app.services.match_selection import select_match_sample
+
+        records = []
+        for index, end in ((1, 0), (3, 0), (2, 1)):
+            source = payload()
+            source.update(matchId=f'match-{index}', matchDate=f'2026-11-19T03:{index:02}:00')
+            if index != 3:
+                source['matchInfo'] = [source['matchInfo'][1]]
+                source['matchInfo'][0]['matchDetail']['matchEndType'] = end
+            records.append({'match_id': source['matchId'], 'match_date': source['matchDate'], 'payload_hash': str(index), 'payload': source})
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'HABIT_LAB_DB_PATH': temp + '/test.sqlite3'}):
+            init_db()
+            upsert_matches('my-ouid-123', 60, records)
+            rows = list_match_stats('my-ouid-123', 60)
+            self.assertEqual([row.match_id for row in rows], ['match-3', 'match-2', 'match-1'])
+            selected, _ = select_match_sample(rows, 30, include_forfeit_wins=True)
+            self.assertEqual(len(selected), 3)
+            with patch('app.services.analysis._MATCH_CACHE.get_json', return_value=records):
+                cached = _list_match_stats_from_cache('my-ouid-123', 60)
+            self.assertEqual({row.match_id for row in cached}, {row.match_id for row in rows})
+
     def test_new_instance_reads_shared_match_cache_and_checks_mode_and_owner(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'HABIT_LAB_DB_PATH': temp + '/test.sqlite3'}):
             init_db()

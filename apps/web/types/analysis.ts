@@ -109,7 +109,8 @@ export type RecentMatchSummary = {
   opponent_nickname: string;
   result: string;
   score_for: number;
-  score_against: number;
+  score_against: number | null;
+  opponent_record_available?: boolean;
   score_for_display?: number | null;
   score_against_display?: number | null;
   controller?: string;

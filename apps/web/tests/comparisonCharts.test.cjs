@@ -20,6 +20,12 @@ function load(file, parent = `${__dirname}/../components/coaching`) {
   return output.exports;
 }
 const chart = load('MetricComparisonCards');
+test('상대 점수 미제공은 0점으로 바꾸지 않고 실제 0점과 구분한다', () => {
+  const {matchScoreText} = load('../../lib/footballDisplay');
+  assert.equal(matchScoreText({score_for:2,score_against:null}), '2:–');
+  assert.equal(matchScoreText({score_for:2,score_against:0}), '2:0');
+  assert.equal(matchScoreText({score_for:2,score_for_display:3,score_against:null}), '3:–');
+});
 const traitIcons = tree => tree.props.children[0].props.children.flat().filter(item=>item?.type==='img');
 test('선수 선택은 긴 영문 시즌 설명을 줄이되 이름·시즌·강화·포지션은 보존한다', () => {
   const {playerOptionLabel}=load('../../lib/playerComparison');

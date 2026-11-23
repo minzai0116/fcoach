@@ -37,9 +37,10 @@ def compute_metrics(matches: Iterable[MatchStats]) -> dict[str, float]:
         }
 
     wins = sum(1 for row in rows if row.result == "승")
+    opponent_rows = [row for row in rows if row.opponent_record_available]
     recorded_goals = sum(row.goals_for for row in rows)
     goals_for = sum(value if (value := recorded_team_goals(row)) is not None else row.goals_for for row in rows)
-    goals_against = sum(value if (value := recorded_team_goals(row, opponent=True)) is not None else row.goals_against for row in rows)
+    goals_against = sum(value if (value := recorded_team_goals(row, opponent=True)) is not None else row.goals_against for row in opponent_rows)
     xg_for = sum(row.xg_for for row in rows)
     xg_against = sum(row.xg_against for row in rows)
     total_shots = sum(row.shots for row in rows)
@@ -79,7 +80,7 @@ def compute_metrics(matches: Iterable[MatchStats]) -> dict[str, float]:
         "shots_on_target_total": total_sot,
         "shots_per_match": total_shots / count,
         "xg_for_per_match": xg_for / count,
-        "goals_against_per_match": goals_against / count,
+        "goals_against_per_match": goals_against / len(opponent_rows) if opponent_rows else 0.0,
         "possession_avg": possession_total / possession_count if possession_count > 0 else 0.0,
     }
 

@@ -258,8 +258,10 @@ def _extract_user_match(payload: dict[str, Any], ouid: str) -> MatchStats | None
             user = item
         else:
             opp = item
-    if user is None or opp is None:
+    if user is None:
         return None
+    opponent_record_available = opp is not None
+    opp = opp or {}
 
     user_detail = user.get("matchDetail", {}) if isinstance(user.get("matchDetail"), dict) else {}
     opp_detail = opp.get("matchDetail", {}) if isinstance(opp.get("matchDetail"), dict) else {}
@@ -424,6 +426,7 @@ def _extract_user_match(payload: dict[str, Any], ouid: str) -> MatchStats | None
         goals_out_penalty=_to_float(user_shoot.get("goalOutPenalty")),
         controller=recorded_controller(user_detail.get("controller")) or "",
         opponent_controller=recorded_controller(opp_detail.get("controller")),
+        opponent_record_available=opponent_record_available,
         player_stats=player_stats,
         shot_links=shot_links,
         pass_breakdown=extract_pass_breakdown(user_pass),
@@ -1198,10 +1201,11 @@ def _recent_match_summary(rows: list[MatchStats], limit: int = 5) -> list[dict[s
             "match_type": row.match_type,
             "match_end_type": row.match_end_type,
             "match_date": row.match_date,
-            "opponent_nickname": row.opponent_nickname or "알 수 없음",
+            "opponent_nickname": row.opponent_nickname or "상대 정보 미제공",
             "result": row.result or "-",
             "score_for": round(row.goals_for, 2),
-            "score_against": round(row.goals_against, 2),
+            "score_against": round(row.goals_against, 2) if row.opponent_record_available else None,
+            "opponent_record_available": row.opponent_record_available,
             "score_for_display": row.coaching_data.get("shoot", {}).get("goalTotalDisplay"),
             "score_against_display": row.coaching_data.get("opponent_shoot", {}).get("goalTotalDisplay"),
             "controller": row.controller or "unknown",

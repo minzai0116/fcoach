@@ -1,5 +1,7 @@
 "use client";
 
+import { matchScoreText } from "../../lib/footballDisplay";
+
 import { useEffect, useRef, useState } from "react";
 import { requestApi } from "../../lib/apiClient";
 import { analyticsError, trackEvent } from "../../lib/analytics";
@@ -14,7 +16,7 @@ function valueText(value: number | null | undefined, unit: string, delta = false
   return `${delta && converted > 0 ? "+" : ""}${converted.toLocaleString("ko-KR", { maximumFractionDigits: rate ? 1 : 2 })}${rate ? delta ? "%p" : "%" : unit === "yards" ? "m" : unit === "goals" ? "골" : unit === "rating" ? "점" : "회"}`;
 }
 function matchLabel(match: RecentMatchSummary) {
-  return `${new Date(match.match_date).toLocaleString("ko-KR")} · ${match.opponent_nickname} · ${match.score_for_display ?? match.score_for}:${match.score_against_display ?? match.score_against}${match.match_end_type === 1 ? " · 몰수승" : match.match_end_type === 2 ? " · 몰수패" : ""}`;
+  return `${new Date(match.match_date).toLocaleString("ko-KR")} · ${match.opponent_nickname} · ${matchScoreText(match)}${match.match_end_type === 1 ? " · 몰수승" : match.match_end_type === 2 ? " · 몰수패" : ""}`;
 }
 function MatchGroupPicker({ title, matches, selected, other, disabled, onChange }: {
   title: string; matches: RecentMatchSummary[]; selected: string[]; other: string[]; disabled: boolean; onChange: (ids: string[]) => void;

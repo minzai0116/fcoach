@@ -1,5 +1,7 @@
 "use client";
 
+import { matchScoreText } from "../lib/footballDisplay";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FCoachLogo } from "./FCoachLogo";
 import {
@@ -1009,7 +1011,7 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
                     </div>
                     <div className="recent-match-score">
                       <ControllerIcon value={match.controller} side="내" />
-                      <span>{formatFixed(Number(match.score_for_display ?? match.score_for ?? 0), 0)} : {formatFixed(Number(match.score_against_display ?? match.score_against ?? 0), 0)}</span>
+                      <span>{matchScoreText(match)}</span>
                       <ControllerIcon value={match.opponent_controller} side="상대" />
                     </div>
                     <div className="muted compact">상대: {match.opponent_nickname || "알 수 없음"}</div>
