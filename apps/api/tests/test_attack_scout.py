@@ -52,11 +52,11 @@ class AttackScoutTest(unittest.TestCase):
         self.assertEqual([(trait['code'], trait['is_gold'], trait['label']) for trait in traits],
                          [(65, True, '트릭스터'), (13, False, '예리한 감아차기')])
 
-    def test_analysis_warmup_loads_only_shared_default_card_lists(self):
+    def test_analysis_warmup_reuses_base_lists_for_all_colors(self):
         teams = [{'id': 2002}, {'id': 40399}]
 
         def fetch(color, grade, positions, trait):
-            if color == 40399 and trait == scout.HEARTS:
+            if color == 40399 and trait is None:
                 raise DatacenterError('unavailable')
             return {'cards': []}
 
@@ -65,7 +65,7 @@ class AttackScoutTest(unittest.TestCase):
             result = scout.warm_default_attack_cards()
         self.assertEqual(result, {'team_colors': 2, 'failed_lists': 1})
         self.assertEqual({(call.args[0], call.args[1], call.args[3]) for call in load.call_args_list},
-                         {(team['id'], 8, trait) for team in teams for trait in (None, *scout.DEFAULT_TRAITS)})
+                         {(2002, 8, None), (2002, 8, scout.SPEED), (2002, 8, scout.HEARTS), (40399, 8, None)})
         self.assertTrue(all({'ST', 'LW', 'RW'}.issubset(call.args[2]) for call in load.call_args_list))
 
     def test_player_list_parses_position_variant_and_reports_valid_empty_result(self):
@@ -76,7 +76,7 @@ class AttackScoutTest(unittest.TestCase):
             <span class="skillData_100001001">130</span></span><div class="foot">L4 - <strong>R5</strong></div></div>
           <span class="pay">25</span><span class="span_bp8" title="100,000">10만</span>
         </div>"""
-        with (patch.object(player_datacenter._cache, 'get_json', return_value=None),
+        with (patch.object(player_datacenter._cache, 'get_json', return_value=None) as lookup,
               patch.object(player_datacenter._cache, 'set_json'),
               patch.object(player_datacenter, '_markup', side_effect=[markup, '<div class="tr empty">검색 결과가 없습니다.</div>'])):
             rows = player_datacenter.attack_cards(1001, 8, ('ST',), None)['cards']
@@ -85,6 +85,7 @@ class AttackScoutTest(unittest.TestCase):
         self.assertEqual(rows[0]['grade_prices'], {'8': '100000'})
         self.assertEqual(rows[0]['feet']['dominant_foot'], 'R')
         self.assertEqual(empty, {'cards': [], 'limit_reached': False})
+        self.assertEqual(lookup.call_count, 2)
 
     def test_new_trait_slot_adds_only_one_and_prioritizes_missing_trait(self):
         row = card(10, 100, 24, LM=133, LW=136)

@@ -41,8 +41,9 @@ FORMATIONS = {
     '4-2-1-3': {**_FRONT_THREE, 'CAM': ('CAM',)},
     '4-2-3-1': {'ST': ('ST', 'CF'), 'LAM': ('LAM', 'LW', 'LM'), 'CAM': ('CAM',), 'RAM': ('RAM', 'RW', 'RM')},
 }
-_team_pool = ThreadPoolExecutor(max_workers=10)
-_trait_pool = ThreadPoolExecutor(max_workers=10)
+# Team jobs can wait for data without occupying a worker in the shared request pool.
+_team_pool = ThreadPoolExecutor(max_workers=24)
+_card_pool = ThreadPoolExecutor(max_workers=20)
 
 
 @dataclass(frozen=True)
@@ -78,11 +79,14 @@ def warm_default_attack_cards() -> dict:
     order = {color_id: index for index, color_id in enumerate(DEFAULT_COLORS)}
     colors = sorted(affiliation_colors(), key=lambda color: order.get(color['id'], len(order)))
     positions = tuple(dict.fromkeys(chain.from_iterable(FORMATIONS[DEFAULT_FORMATION].values())))
+    # Base pages are shared by every trait combination. Warm filtered pages only for the default teams.
+    queries = [(color['id'], trait) for color in colors
+               for trait in ((None, *DEFAULT_TRAITS) if color['id'] in order else (None,))]
     failures = 0
-    for offset in range(0, len(colors), 6):
+    for offset in range(0, len(queries), 6):
         pending = [
-            _trait_pool.submit(attack_cards, color['id'], 8, positions, trait)
-            for color in colors[offset:offset + 6] for trait in (None, *DEFAULT_TRAITS)
+            _card_pool.submit(attack_cards, color_id, 8, positions, trait)
+            for color_id, trait in queries[offset:offset + 6]
         ]
         for future in as_completed(pending):
             try:
@@ -230,7 +234,7 @@ def _affordable_prices(card: dict, low: int, high: int, budget: int, price_floor
 
 
 def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, preferred, allow_11_fallback, wide):
-    base = attack_cards(color_id, grade, positions, None)
+    base = _card_pool.submit(attack_cards, color_id, grade, positions, None).result()
     limit_reached = bool(base.get('limit_reached'))
     search_max = 11 if allow_11_fallback else max_grade
     price_floor = max(1, min(budget // 200, 100_000_000))
@@ -243,7 +247,7 @@ def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, pre
     # A single attachable trait has the same score whether inherent or equipped.
     defer_traits = wide and base.get('limit_reached') is False and len(traits) == 1 and traits[0] in GOLD_TRAIT_CODES
     queries = {} if defer_traits else {
-        trait: _trait_pool.submit(attack_cards, color_id, grade, positions, trait) for trait in traits
+        trait: _card_pool.submit(attack_cards, color_id, grade, positions, trait) for trait in traits
     }
     intrinsic = {}
     for trait, query in queries.items():
@@ -306,7 +310,7 @@ def _fill_trait_origins(lineups, deferred, trait, grade, positions):
     for lineup in lineups:
         if lineup['id'] in deferred:
             by_color.setdefault(lineup['id'], []).extend(lineup['players'])
-    queries = {_trait_pool.submit(attack_cards, color_id, grade, positions, trait): rows
+    queries = {_card_pool.submit(attack_cards, color_id, grade, positions, trait): rows
                for color_id, rows in by_color.items()}
     for future in as_completed(queries):
         try:

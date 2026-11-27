@@ -235,8 +235,6 @@ def _attack_text(node, tag: str, class_name: str) -> str:
 
 def attack_cards(color: int, grade: int, positions: tuple[str, ...], required_trait: int | None) -> dict:
     key = f'attack-scout:cards:v4:{color}:{grade}:{",".join(positions)}:{required_trait}'
-    if (cached := _cache.get_json(key)) is not None:
-        return cached
     with _attack_load_lock:
         pending = _attack_loads.get(key)
         if pending is None:
