@@ -17,6 +17,8 @@ type CrossingPlan = {
     source_count: number;
     source: TacticSource;
     settings: Array<{ label: string; value: number; current: number | null }>;
+    selection_reason?: string;
+    application_reason?: string;
   } | null;
 };
 
@@ -30,6 +32,7 @@ type FslTacticRecommendation = {
     before: string | number;
     after: string | number;
     reason: string;
+    selection_reason?: string;
     metric?: ComparableMetric;
     benchmark?: ComparableMetric;
     source: TacticSource;
@@ -56,12 +59,15 @@ function CrossingTactics({ plan }: { plan: CrossingPlan }) {
     </header>
     {reference ? <section className={styles.tacticCard} aria-label="FSL 팀 전술">
       <h4>FSL 팀 전술</h4>
-      <small>같은 포메이션의 선수별 전술 {reference.source_count}건을 비교했어요. FSL 경기별 크로스·헤딩 성과는 확인할 수 없어요.</small>
+      {reference.selection_reason ? <p><strong>선정 이유</strong> · {reference.selection_reason}</p>
+        : <small>같은 포메이션의 선수별 전술 {reference.source_count}건을 비교했어요.</small>}
       <div className={styles.tacticGrid}>
         {reference.settings.map(({ label, value, current }) => <div key={label} className={styles.tacticMeasure}>
           <strong>{label}</strong>{current != null && <span>내 피드 {current}</span>}<span>FSL <b>{value}</b></span>
         </div>)}
       </div>
+      {reference.application_reason && <p>{reference.application_reason}</p>}
+      <small>FSL 경기별 크로스 시도와 헤딩 성과는 확인할 수 없어요.</small>
       <TacticSourceLinks source={reference.source} />
     </section> : reference === null && <small>확인한 FSL 자료에서 이 포메이션의 공격 폭과 박스 안 선수 값을 함께 찾지 못했어요.</small>}
     <h4>크로스에 맞춘 개인 전술</h4>
@@ -110,7 +116,7 @@ export function ScoutTactics({ data }: { data: TacticRecommendation }) {
       {!!focus.metrics.length && data.source_count > 0 && !data.changes.length && <small>현재 피드와 비교해 적용할 만한 FSL 설정 차이를 찾지 못했어요.</small>}
     </section>}
     <div className={styles.tacticGrid}>
-      {data.changes.map(({ label, before, after, reason, metric, benchmark, source }) =>
+      {data.changes.map(({ label, before, after, reason, selection_reason, metric, benchmark, source }) =>
         <article key={label} className={styles.tacticCard}>
           <h4>팀 전술 · {label}</h4>
           <div className={styles.tacticChange}>
@@ -119,6 +125,7 @@ export function ScoutTactics({ data }: { data: TacticRecommendation }) {
             <div><small>추천 설정</small><strong>{after}</strong></div>
           </div>
           <p>{reason}</p>
+          {selection_reason && <small><strong>선정 이유</strong> · {selection_reason}</small>}
           {metric && benchmark && <div className={styles.tacticMeasure}>
             <small>바꾼 뒤 확인할 지표</small>
             <strong>{metric.label}</strong>

@@ -12,6 +12,26 @@ def snapshot(days=0):
 
 class RankerBenchmarkCacheTest(unittest.TestCase):
     @patch.object(benchmark, '_CACHE')
+    def test_publication_keeps_newer_snapshot_and_uses_shared_storage(self, cache):
+        current = {**snapshot(), 'ranker_count': 1, 'record_count': 30, 'members': [{}],
+                   'groups': [{'id': 'overview', 'label': '경기 종합', 'metrics': []}],
+                   'score_profile_version': benchmark.PROFILE_VERSION, 'score_profiles': [{}]}
+        older = {**current, 'ranking_fetched_at': (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()}
+        cache.redis_enabled = True
+        cache.acquire_lock.return_value = 'token'
+        cache.get_json.side_effect = [None, current, current]
+        benchmark.publish_ranker_benchmark(current)
+        benchmark.publish_ranker_benchmark(older)
+        self.assertEqual(cache.set_json.call_count, 2)
+        self.assertEqual(cache.release_lock.call_count, 2)
+        self.assertTrue(cache.acquire_lock.call_args.kwargs['shared_only'])
+        with self.assertRaises(ValueError):
+            benchmark.publish_ranker_benchmark({**current, **snapshot(31)})
+        cache.acquire_lock.return_value = None
+        with self.assertRaises(RuntimeError):
+            benchmark.publish_ranker_benchmark(current)
+
+    @patch.object(benchmark, '_CACHE')
     def test_cold_instance_reuses_last_real_snapshot(self, cache):
         saved = snapshot(1)
         cache.get_json.side_effect = lambda key: saved if key == benchmark.LAST_VALID_KEY else None

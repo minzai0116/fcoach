@@ -179,8 +179,21 @@ def _crossing_reference(formation: str, message: str, current: dict) -> dict | N
     if not candidates:
         return None
     # Keep both settings from one match and favor width and box support together.
-    _, _, ref = max(candidates, key=lambda row: (min(row[:2]), row[0], row[1], row[2]['date']))
+    width, box, ref = max(candidates, key=lambda row: (min(row[:2]), row[0], row[1], row[2]['date']))
+    same_settings = sum((w, b) == (width, box) for w, b, _ in candidates)
+    selection_reason = (
+        f'측면 공간과 박스 안 지원을 함께 확보할 수 있게, 두 값이 모두 높은 조합을 우선했어요. '
+        f'공격 폭 {width}·박스 안 선수 {box} 조합은 같은 포메이션 {len(candidates)}건 중 {same_settings}건에서 확인됐어요.'
+        if len(candidates) > 1 else '같은 포메이션에서 공격 폭과 박스 안 선수 값이 모두 확인된 경기예요.'
+    )
+    application_reason = '측면에서 공을 올릴 공간과 박스 안에서 크로스를 받을 선수를 함께 확보하려는 설정이에요.'
+    if current.get('offwidth') == width and type(current.get('offplayerinbox')) is int:
+        if current['offplayerinbox'] < box:
+            application_reason = '내 공격 폭은 유지하고 박스 안 선수를 늘려 크로스를 받을 선택지를 확보하는 안이에요.'
+        elif current['offplayerinbox'] == box:
+            application_reason = '두 값이 내 피드와 같아요. 팀 전술을 유지하고 아래 개인 전술부터 적용해 보세요.'
     return {'source_count': len(candidates), 'source': {key: ref[key] for key in _SOURCE_FIELDS},
+            'selection_reason': selection_reason, 'application_reason': application_reason,
             'settings': [{'label': label, 'value': ref['settings'][key], 'current': current.get(key)}
                          for key, label in _CROSSING_TEAM_FIELDS.items()]}
 
@@ -198,12 +211,20 @@ def _setting_options(rules, mine: dict, refs: list[dict], used: set):
         if key in used or key not in mine:
             continue
         label, before = mine[key]
-        for ref in refs:
-            target = ref['settings'].get(key)
-            if target is not None and _improvement(before, target, direction):
-                yield key, {'label': label, 'before': before, 'after': target, 'reason': reason,
-                            'source': {k: ref[k] for k in _SOURCE_FIELDS}}
-                break
+        eligible = [(ref['settings'][key], ref) for ref in refs
+                    if key in ref['settings'] and _improvement(before, ref['settings'][key], direction)]
+        if not eligible:
+            continue
+        numeric = direction in ('higher', 'lower')
+        target, ref = max(eligible, key=lambda item: (-abs(item[0] - before) if numeric else 0, item[1]['date']))
+        if len(eligible) == 1:
+            selection = '같은 포메이션에서 현재 설정을 원하는 방향으로 바꾼 값을 확인한 경기예요.'
+        elif numeric:
+            selection = f'조건에 맞는 {len(eligible)}건 중 현재 값에서 조정 폭이 가장 작았어요. 조정 폭이 같으면 최신 경기 값을 골랐어요.'
+        else:
+            selection = f'현재 설정에서 원하는 방향으로 바뀌는 {len(eligible)}건 중 가장 최근 경기의 설정이에요.'
+        yield key, {'label': label, 'before': before, 'after': target, 'reason': reason, 'selection_reason': selection,
+                    'source': {k: ref[k] for k in _SOURCE_FIELDS}}
 
 
 def _weaknesses(profile: dict) -> dict:

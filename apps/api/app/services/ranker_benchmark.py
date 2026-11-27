@@ -14,19 +14,20 @@ from app.services.score_sampling import PROFILE_VERSION, score_metric_groups
 
 CACHE_KEY = 'rankers:benchmark:v8'
 LAST_VALID_KEY = f'{CACHE_KEY}:last_valid'
+MAX_RANKER_PUBLICATION_BYTES = 512 * 1024
 _CACHE = CacheClient()
 _BUNDLED_SNAPSHOT = Path(__file__).resolve().parents[1] / 'data' / 'ranker-benchmark.json'
 
 
-def _snapshot_age(snapshot):
-    if not snapshot or snapshot.get('status') != 'available':
+def _snapshot_age(snapshot, now=None):
+    if not isinstance(snapshot, dict) or snapshot.get('status') != 'available':
         return None
     try:
         fetched = datetime.fromisoformat(snapshot['ranking_fetched_at'].replace('Z', '+00:00'))
         if fetched.tzinfo is None:
             fetched = fetched.replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - fetched).total_seconds()
-    except (KeyError, TypeError, ValueError):
+        return ((now or datetime.now(timezone.utc)) - fetched).total_seconds()
+    except (AttributeError, KeyError, TypeError, ValueError):
         return None
 
 
@@ -44,9 +45,44 @@ def store_ranker_benchmark(snapshot):
     age = _snapshot_age(snapshot)
     if age is None or not 0 <= age < nexon_api_data_ttl_days() * 86400:
         return
-    _CACHE.set_json(CACHE_KEY, snapshot, ttl_sec=3600)
+    ttl = max(1, int(nexon_api_data_ttl_days() * 86400 - age))
+    _CACHE.set_json(CACHE_KEY, snapshot, ttl_sec=min(3600, ttl))
     # 새 인스턴스의 빈 SQLite가 마지막 실제 집계를 덮어쓰지 않게 한다.
-    _CACHE.set_json(LAST_VALID_KEY, snapshot, ttl_sec=max(1, int(nexon_api_data_ttl_days() * 86400 - age)))
+    _CACHE.set_json(LAST_VALID_KEY, snapshot, ttl_sec=ttl)
+
+
+def publish_ranker_benchmark(snapshot):
+    received = datetime.now(timezone.utc)
+    age = _snapshot_age(snapshot, received)
+    if (age is None or not 0 <= age < 86400 or snapshot.get('score_profile_version') != PROFILE_VERSION
+            or type(snapshot.get('ranker_count')) is not int or not 1 <= snapshot['ranker_count'] <= 20
+            or type(snapshot.get('record_count')) is not int
+            or not snapshot['ranker_count'] <= snapshot['record_count'] <= snapshot['ranker_count'] * 30
+            or not isinstance(snapshot.get('members'), list) or len(snapshot['members']) != snapshot['ranker_count']
+            or not isinstance(snapshot.get('groups'), list) or not snapshot['groups']
+            or not isinstance(snapshot.get('score_profiles'), list) or len(snapshot['score_profiles']) != snapshot['ranker_count']):
+        raise ValueError('Invalid ranker snapshot.')
+    for group in snapshot['groups']:
+        if (not isinstance(group, dict) or not isinstance(group.get('id'), str) or not isinstance(group.get('label'), str)
+                or not isinstance(group.get('metrics'), list)):
+            raise ValueError('Invalid ranker snapshot.')
+    json.dumps(snapshot, allow_nan=False)
+    lock = f'{CACHE_KEY}:publish'
+    token = _CACHE.acquire_lock(lock, ttl_sec=15, shared_only=True)
+    if token is None:
+        raise RuntimeError('Ranker snapshot storage unavailable.')
+    try:
+        saved = _CACHE.get_json(LAST_VALID_KEY)
+        saved_age = _snapshot_age(saved, received)
+        if not _CACHE.redis_enabled:
+            raise RuntimeError('Ranker snapshot storage unavailable.')
+        if saved_age is not None and 0 <= saved_age <= age:
+            return
+        store_ranker_benchmark(snapshot)
+        if _CACHE.get_json(LAST_VALID_KEY) != snapshot or not _CACHE.redis_enabled:
+            raise RuntimeError('Ranker snapshot storage unavailable.')
+    finally:
+        _CACHE.release_lock(lock, token)
 
 
 def prime_ranker_benchmark():

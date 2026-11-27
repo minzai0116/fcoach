@@ -53,6 +53,7 @@ from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
 from app.services.attack_search import AttackSearchBusy, get_search, start_search
 from app.services.ranker_source import ensure_official_rankers, fetch_official_rankers, list_official_rankers
+from app.services.ranker_benchmark import MAX_RANKER_PUBLICATION_BYTES, publish_ranker_benchmark
 
 
 app = FastAPI(title="FC Habit Lab API", version="0.1.0")
@@ -102,6 +103,8 @@ def _is_truthy(value: str | None) -> bool:
 
 
 def _can_auto_ranker_sync() -> bool:
+    if os.getenv('HABIT_LAB_RANKER_PUBLISH_KEY', '').strip():
+        return False
     enabled = _is_truthy(os.getenv("HABIT_LAB_AUTO_RANKER_SYNC", "0"))
     has_api_key = bool(os.getenv("NEXON_OPEN_API_KEY", "").strip())
     return enabled and has_api_key
@@ -626,22 +629,39 @@ def standalone_scout_coach(request: Request, req: ScoutCoachRequest) -> dict:
     return _scout_coach(request, req, req.feed_id)
 
 
-@app.post('/internal/scout-shop/snapshot', include_in_schema=False, status_code=204)
-async def receive_shop_snapshot(request: Request, authorization: str | None = Header(default=None)) -> Response:
-    key = os.getenv('HABIT_LAB_SHOP_PUBLISH_KEY', '').strip()
+async def _publication_body(request: Request, authorization: str | None, key_name: str, max_bytes: int) -> bytearray:
+    key = os.getenv(key_name, '').strip()
     if not key or not hmac.compare_digest((authorization or '').encode(), f'Bearer {key}'.encode()):
         raise HTTPException(status_code=404, detail='Not Found')
     snapshot = bytearray()
     async for chunk in request.stream():
-        if len(snapshot) + len(chunk) > MAX_PUBLISHED_BYTES:
-            raise HTTPException(status_code=413, detail='Shop snapshot too large.')
+        if len(snapshot) + len(chunk) > max_bytes:
+            raise HTTPException(status_code=413, detail='Snapshot too large.')
         snapshot.extend(chunk)
+    return snapshot
+
+
+@app.post('/internal/scout-shop/snapshot', include_in_schema=False, status_code=204)
+async def receive_shop_snapshot(request: Request, authorization: str | None = Header(default=None)) -> Response:
+    snapshot = await _publication_body(request, authorization, 'HABIT_LAB_SHOP_PUBLISH_KEY', MAX_PUBLISHED_BYTES)
     try:
         await run_in_threadpool(accept_shop_publication, snapshot.decode('ascii'))
     except ValueError as error:
         raise HTTPException(status_code=400, detail='Invalid shop snapshot.') from error
     except ShopSourceError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+    return Response(status_code=204)
+
+
+@app.post('/internal/rankers/snapshot', include_in_schema=False, status_code=204)
+async def receive_ranker_snapshot(request: Request, authorization: str | None = Header(default=None)) -> Response:
+    snapshot = await _publication_body(request, authorization, 'HABIT_LAB_RANKER_PUBLISH_KEY', MAX_RANKER_PUBLICATION_BYTES)
+    try:
+        await run_in_threadpool(publish_ranker_benchmark, json.loads(snapshot))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail='Invalid ranker snapshot.') from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail='Ranker snapshot storage unavailable.') from error
     return Response(status_code=204)
 
 

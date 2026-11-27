@@ -67,6 +67,7 @@ class ScoutTacticsTest(unittest.TestCase):
         self.assertEqual(plan['heading_share'], {'shots': 10, 'total_shots': 50, 'matches': 8, 'value': .2})
         self.assertEqual(plan['fsl_reference']['source_count'], 9)
         self.assertEqual([setting['value'] for setting in plan['fsl_reference']['settings']], [6, 6])
+        self.assertIn('5건에서 확인', plan['fsl_reference']['selection_reason'])
         provider.assert_not_called()
         model.assert_not_called()
 
@@ -106,6 +107,14 @@ class ScoutTacticsTest(unittest.TestCase):
         self.assertEqual(reference['source']['name'], 'BALANCED')
         self.assertEqual([(row['value'], row['current']) for row in reference['settings']], [(6, 5), (7, None)])
         self.assertIsNone(no_match['tactics']['fsl_reference'])
+
+    def test_numeric_tactic_chooses_smallest_useful_change_and_latest_match(self):
+        def ref(target, date):
+            return {**dict.fromkeys(scout_tactics._SOURCE_FIELDS, 'source'), 'date': date, 'settings': {'defdepth': target}}
+        refs = [ref(3, '2026-09-06'), ref(5, '2026-08-09'), ref(5, '2026-08-12'), ref(7, '2026-09-07')]
+        _, choice = next(scout_tactics._setting_options(scout_tactics._DEFENCE, {'defdepth': ('수비 깊이', 6)}, refs, set()))
+        self.assertEqual((choice['after'], choice['source']['date']), (5, '2026-08-12'))
+        self.assertIn('3건', choice['selection_reason'])
 
     def test_crossing_mention_does_not_override_defence_patch_and_card_comparison(self):
         for message, expected in (
