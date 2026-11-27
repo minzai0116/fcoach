@@ -1344,9 +1344,10 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
       {screen === "actions" && analysis && (
         <PrescriptionPanel rankerCoaching={analysis?.ranker_coaching} coaching={analysis?.coaching}
           onOpenAnalysis={() => goToScreen("players")}
+          onOpenTracking={() => goToScreen("tracking")}
           onAsk={askAboutAnalysis ? advice => askAboutAnalysis(`맞춤 코칭의 ‘${advice.title}’ 제안이 나온 이유와 다음 경기에서 실천할 방법을 알려줘.`) : undefined}>
-          {!!primaryActions.length && <details className="detail-block" open={!analysis?.ranker_coaching?.advice.length}>
-            <summary>내 이전 경기와 비교한 추가 교정안</summary>
+          {!!primaryActions.length && <details className="detail-block">
+            <summary>이전 경기와 비교한 제안</summary>
             <div className="detail-content grid">
               {primaryActions.map((action) => {
                 const benchmarkCompare = getBenchmarkCompare(action.evidence);

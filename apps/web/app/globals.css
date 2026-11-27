@@ -2646,7 +2646,6 @@ code {
   .pitch-player .pitch-player-caption strong { display: block; }
   .pitch-card-badges img { width: 25px; height: 14px; }
   .pitch-card-badges .official-enhancement { min-width: 20px; height: 16px; font-size: 11px; }
-  .prescription-panel > .coaching-section-heading { flex-direction: column; align-items: stretch; }
 }
 .shot-event-tooltip { position: static; transform: none; width: auto; max-width: none; pointer-events: auto; display: flex; justify-content: space-between; gap: 12px; margin: 10px 0; overflow-wrap: anywhere; }
 .shot-event-tooltip > div { min-width: 0; }
@@ -2903,14 +2902,6 @@ code {
 .guidance-kind { display: inline-block; color: #2151a0; background: #eaf1ff; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px; }
 .guidance-basis { font-size: 11px; color: #385471; margin-top: 6px; }
 .guidance-basis summary { cursor: pointer; padding-block: 5px; }
-.prescription-player-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.prescription-player-grid > section { padding: 14px; border: 1px solid #cfdded; border-radius: 12px; min-width: 0; }
-.prescription-player-grid h4 { margin: 0 0 12px; font-size: 17px; }
-.prescription-team-action { padding: 16px; border-radius: 10px; background: #f0f6ff; margin-block: 16px; }
-.prescription-team-action h4 { margin: 7px 0; }
-.prescription-team-action p { line-height: 1.7; }
-.prescription-team-action small { color: #385471; }
-@media (max-width: 900px) { .prescription-player-grid { grid-template-columns: 1fr; } }
 @media (max-width: 600px) { .match-range-fields { grid-template-columns: 1fr; } .guidance-basis summary { min-height: 36px; } }
 
 .comparison-search { display: grid; grid-template-columns: minmax(160px, 1fr) 160px auto; gap: 10px; margin-block: 16px; }

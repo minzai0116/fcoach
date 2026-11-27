@@ -19,7 +19,7 @@ export function reviewFromRanker(data?: RankerCoaching): CoachingReview | undefi
     ranker_count: data.ranker_count, record_count: data.record_count, note: data.note };
 }
 
-function ReviewFindings({ label, findings, kind }: { label: string; findings: RankerFinding[]; kind: "strength" | "weakness" }) {
+export function ReviewFindings({ label, findings, kind }: { label: string; findings: RankerFinding[]; kind: "strength" | "weakness" }) {
   if (!findings.length) return null;
   return <section className={styles.reviewFindingList} data-kind={kind} aria-label={label}>
     <h3>{label}</h3>
@@ -36,7 +36,7 @@ function ReviewFindings({ label, findings, kind }: { label: string; findings: Ra
   </section>;
 }
 
-export function CoachingReviewContent({ review, onAsk }: { review: CoachingReview; onAsk?: (advice: Advice) => void }) {
+export function CoachingReviewContent({ review }: { review: CoachingReview }) {
   const { priority } = review;
   const weaknesses = review.weaknesses.filter(finding => finding.id !== priority?.comparison.id);
   return <div className={styles.review}>
@@ -46,7 +46,6 @@ export function CoachingReviewContent({ review, onAsk }: { review: CoachingRevie
           <span>다음 경기 우선 과제</span>
           <h3>{priority.title}</h3>
           <p>{priority.play}</p>
-          {onAsk && <button className="btn secondary" type="button" onClick={() => onAsk(priority)}>AI 코치에게 더 묻기</button>}
         </div>
         <div className={styles.reviewChart}>
           <MetricComparisonCards compact precise referenceLabel="랭커 평균" mineLabel="내 기록" tone="purple"
@@ -74,7 +73,6 @@ export function CoachingReviewContent({ review, onAsk }: { review: CoachingRevie
       <summary>다른 플레이 제안</summary>
       {!!review.alternatives.length && <ul>{review.alternatives.map(item => <li key={item.metric_id}><strong>{item.title}</strong><p>{item.play}</p>
         <p>{item.tactic}</p><p>{item.check}</p>
-        {onAsk && <button type="button" className="btn secondary" onClick={() => onAsk(item)}>AI 코치에게 이 제안 묻기</button>}
       </li>)}</ul>}
     </details>}
   </div>;

@@ -293,7 +293,6 @@
 .reviewAction > span { display: block; margin-bottom: 5px; color: #20579a; font-size: .83rem; font-weight: 750; }
 .reviewAction h3 { margin: 0 0 8px; font-size: clamp(1.35rem, 2.4vw, 1.9rem); line-height: 1.2; overflow-wrap: anywhere; }
 .reviewAction p { max-width: 55ch; font-size: .98rem; line-height: 1.55; margin: 0; }
-.reviewAction button { margin-top: 10px; }
 .reviewChart { display: grid; align-content: start; min-width: 0; }
 .reviewChart :global(.metric-compare-card) { margin: 0; background: #fff; box-shadow: none; }
 .reviewChart :global(.metric-compare-grid) { margin: 0; }
