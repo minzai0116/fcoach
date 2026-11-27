@@ -308,35 +308,43 @@ def _sss_plan(state: dict, allowance: int, rewards) -> dict | None:
             bonus += upgrades * (sss_reward - bonus_reward)
             strategies.append((draws, upgrades, direct, exchange, coins, bonus))
         ticket_strategies[bought] = strategies
-    best_score = (0.0, 0)
-    chosen = None
+    best = {}
     for normal_count, normal_plan in normal_options.items():
         normal_draws = normal_count + max(0, normal_count - 1) // 48
         for special_count, special_plan in special_options.items():
             if not (normal_count or special_count) or (cost := normal_plan[0] + special_plan[0]) > allowance:
                 continue
+            mode = 'mixed' if normal_count and special_count else 'normal' if normal_count else 'special'
             for draws, sss_upgrades, direct, exchange, coins, initial_bonus in ticket_strategies[special_count]:
                 upgrades = min((allowance - cost) // 1400, draws // 7 - sss_upgrades) if upgraded_reward > bonus_reward else 0
                 bonus = initial_bonus + upgrades * (upgraded_reward - bonus_reward)
                 total_cost = cost + upgrades * 1400
                 total = normal_draws * normal_per_draw + direct + exchange + bonus
-                if (total, -total_cost) > best_score:
-                    best_score = total, -total_cost
-                    chosen = normal_plan, special_plan, normal_draws, draws, exchange, coins, bonus, upgrades, sss_upgrades
-    if not chosen:
+                score = (total, -total_cost)
+                if total > 0 and (mode not in best or score > best[mode][0]):
+                    best[mode] = (score, normal_plan, special_plan, normal_draws, draws, exchange, coins, bonus, upgrades, sss_upgrades)
+    if not best:
         return None
-    normal_plan, special_plan, normal_draws, special_draws, exchange, coins, bonus, upgrades, sss_upgrades = chosen
+
+    strategies = [_sss_purchase_plan(mode, best[mode]) for mode in ('normal', 'special', 'mixed') if mode in best]
+    leading = max(strategies, key=lambda plan: best[plan['strategy']][0])
+    return {**leading, 'strategies': strategies,
+            'note': '49칸을 채운 뒤 새 판을 여는 기준이에요. 아이템과 코인 중 하나를 고르고, 코인 교환 한도와 7회 보상, SS·SSS 업그레이드를 계산했어요. 붕어빵 틀은 제외했어요.'}
+
+
+def _sss_purchase_plan(mode: str, chosen: tuple) -> dict:
+    score, normal_plan, special_plan, normal_draws, special_draws, exchange, coins, bonus, upgrades, sss_upgrades = chosen
     lines = _bundle_lines(_NORMAL_BUNDLES, normal_plan) + _bundle_lines(_SSS_BUNDLES, special_plan)
     if upgrades:
         lines.append({'name': '7회 보너스 SS 업그레이드', 'quantity': upgrades, 'unit_fc': 1400})
     if sss_upgrades:
-        lines.append({'name': '7회 보너스 SSS 업그레이드 · 보유 참여권 4개 사용', 'quantity': sss_upgrades})
-    return {'spent_fc': -best_score[1], 'items': lines, 'expected_bp': str(round(best_score[0])),
+        lines.append({'name': '7회 보너스 SSS 업그레이드 · 구매한 스페셜 참여권 4개 사용', 'quantity': sss_upgrades})
+    return {'strategy': mode, 'spent_fc': -score[1], 'items': lines, 'expected_bp': str(round(score[0])),
+            'normal_draws': normal_draws, 'special_draws': special_draws,
             'estimated': True, 'incomplete': True,
             'details': [{'label': '개봉', 'text': f'일반 {normal_draws}회 · 스페셜 {special_draws}회'},
                         {'label': '코인 교환', 'text': f'평균 {coins:,.1f}코인', 'bp': str(round(exchange))},
-                        {'label': '7회 누적 보상', 'text': f'{special_draws // 7:,}회', 'bp': str(round(bonus))}],
-            'note': '49칸을 채운 뒤 새 판을 여는 기준이에요. 아이템과 코인 중 하나를 고르고, 코인 교환 한도와 7회 보상, SS·SSS 업그레이드를 계산했어요. 붕어빵 틀은 제외했어요.'}
+                        {'label': '7회 누적 보상', 'text': f'{special_draws // 7:,}회', 'bp': str(round(bonus))}]}
 
 
 def available_special_shops(now: datetime, allowance: int, *, published: dict | None = None) -> list:

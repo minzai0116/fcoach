@@ -6,9 +6,15 @@ type Plan = {
   remaining_amount?: number; spent_amount?: number; spent_fc?: number; guaranteed_bp: string; expected_bp: string | null;
   estimated?: boolean; incomplete?: boolean; items: ShopLine[];
 };
+const PACHINKO_MODES = { normal: "일반만", special: "스페셜만", mixed: "혼합" };
+type PachinkoStrategy = {
+  strategy: keyof typeof PACHINKO_MODES; expected_bp: string; estimated: boolean; spent_fc: number;
+  normal_draws: number; special_draws: number; items: ShopLine[];
+};
 type Special = {
   kind: "keys" | "pachinko"; label: string; url: string;
   plan: { expected_bp: string; estimated: boolean; spent_fc: number; items: ShopLine[]; note: string;
+    strategy?: PachinkoStrategy["strategy"]; strategies?: PachinkoStrategy[];
     details: { label: string; text?: string; bp?: string }[] } | null;
 };
 type ItemEstimate = { name: string; url: string; price?: number; price_fc?: number; expected_bp: string; estimated: boolean; incomplete: boolean };
@@ -41,6 +47,24 @@ function ShopItems({ items }: { items: ShopLine[] }) {
   </li>)}</ul>;
 }
 
+function PachinkoStrategies({ strategies, leading, unit }: {
+  strategies: PachinkoStrategy[]; leading?: PachinkoStrategy["strategy"]; unit: string;
+}) {
+  return <div className={styles.pachinkoStrategies}>
+    <h5>플레이 방식별 기댓값</h5>
+    {strategies.map(plan => <details key={plan.strategy}>
+      <summary>
+        <span>{PACHINKO_MODES[plan.strategy]}{plan.strategy === leading && <small> · 가장 높음</small>}</span>
+        <strong>{expectedText(plan)}</strong>
+      </summary>
+      <p>{plan.normal_draws > 0 && `일반 ${number.format(plan.normal_draws)}회 · `}
+        {plan.special_draws > 0 && `스페셜 ${number.format(plan.special_draws)}회 · `}
+        {number.format(plan.spent_fc)} {unit} 사용</p>
+      <ShopItems items={plan.items} />
+    </details>)}
+  </div>;
+}
+
 export function ScoutShopComparison({ data }: { data: ShopComparison }) {
   const unit = data.spend_unit ?? "FC";
   const budget = number.format(data.budget_amount ?? data.budget_won ?? 0);
@@ -71,6 +95,7 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
             <div className={styles.shopCardHeading}>
               <h4>{label}</h4>
               {leading && <span>기댓값 1위</span>}
+              {kind === "pachinko" && plan && "strategy" in plan && plan.strategy && <span>{PACHINKO_MODES[plan.strategy]}</span>}
             </div>
             {plan ? <>
               <strong className={styles.shopAmount}>{expectedText(plan)}</strong>
@@ -83,6 +108,8 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
                   <dd>{detail.text}{detail.text && detail.bp && " · "}{detail.bp && expectedText({ expected_bp: detail.bp, estimated: true })}</dd>
                 </div>)}
               </dl>}
+              {kind === "pachinko" && "strategies" in plan && plan.strategies && plan.strategies.length > 1 &&
+                <PachinkoStrategies strategies={plan.strategies} leading={plan.strategy} unit={unit} />}
               <details><summary>구매 구성{kind !== "retail" && "과 계산 기준"}</summary>
                 <ShopItems items={plan.items} />
                 {"note" in plan && <p>{plan.note}</p>}

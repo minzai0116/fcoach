@@ -1,8 +1,9 @@
 import unittest
+import os
 from unittest.mock import patch
 
 from app.services import attack_scout as scout
-from app.services import scout_attack_chat, scout_coach
+from app.services import attack_search, scout_attack_chat, scout_coach
 from app.services.player_datacenter import DatacenterError
 from app.services import player_datacenter
 
@@ -16,6 +17,26 @@ class AttackScoutTest(unittest.TestCase):
     def setUp(self):
         self.pick_rates = self.enterContext(patch.object(scout, 'attack_ranker_pick_rates', return_value=(None, {})))
         self.pick_counts = self.enterContext(patch.object(scout, 'attack_ranker_counts', return_value={}))
+
+    def test_blocking_host_reports_live_progress_to_both_matching_requests(self):
+        with patch.dict(os.environ, {'VERCEL': '1', 'REDIS_URL': '', 'HABIT_LAB_REQUIRE_SHARED_COACH_STATE': '0'}):
+            cache = attack_search.CacheClient()
+            def recommend(*, progress, **kwargs):
+                progress(0, 303)
+                self.assertEqual(attack_search.get_tracked_search('first')['total'], 303)
+                joined = attack_search.start_search(tracking_id='second', budget=100)
+                self.assertEqual(joined['status'], 'searching')
+                progress(303, 303)
+                self.assertEqual(attack_search.get_tracked_search('second')['checked'], 303)
+                return {'lineups': []}
+
+            with (patch.object(attack_search, '_cache', cache),
+                  patch.object(attack_search, 'recommend_attack', side_effect=recommend) as run):
+                result = attack_search.start_search(tracking_id='first', budget=100)
+                self.assertEqual(attack_search.get_tracked_search('first'), result)
+                self.assertEqual(attack_search.get_tracked_search('second'), result)
+                self.assertEqual(result['status'], 'complete')
+                run.assert_called_once()
 
     def test_card_detail_supplies_gold_and_regular_intrinsic_traits(self):
         page = player_datacenter.BeautifulSoup('''

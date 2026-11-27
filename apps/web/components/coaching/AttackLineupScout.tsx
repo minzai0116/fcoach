@@ -39,6 +39,21 @@ export type AttackResult = {
 
 export type AttackSearch = { id: string; status: "searching" | "complete" | "failed"; checked: number; total: number | null;
   error?: string; result?: AttackResult };
+type AttackProgress = Pick<AttackSearch, "status" | "checked" | "total">;
+
+const searchPollInterval = 3000;
+const waitForSearchPoll = () => new Promise(resolve => setTimeout(resolve, searchPollInterval));
+
+async function trackAttackSearch(id: string, update: (search: AttackProgress) => void, signal: AbortSignal) {
+  while (!signal.aborted) {
+    await waitForSearchPoll();
+    if (signal.aborted) return;
+    const state = await requestApi<AttackProgress | { status: "pending" }>(`/attack-scout/searches/${id}?tracking=true`,
+      { cache: "no-store" }, { timeoutMs: 5000 }).catch(() => undefined);
+    if (signal.aborted || state?.status === "complete" || state?.status === "failed") return;
+    if (state?.status === "searching") update(state);
+  }
+}
 
 export async function waitForAttackSearch(initial: AttackSearch, update: (search: AttackSearch) => void): Promise<AttackResult> {
   let search = initial;
@@ -46,18 +61,35 @@ export async function waitForAttackSearch(initial: AttackSearch, update: (search
   while (search.status === "searching") {
     if (Date.now() >= deadline) throw new Error("팀컬러 검색 시간이 길어지고 있어요. 잠시 뒤 다시 시도해 주세요.");
     update(search);
-    await new Promise(resolve => setTimeout(resolve, 3000));
+    await waitForSearchPoll();
     search = await requestApi<AttackSearch>("/attack-scout/searches/" + search.id);
   }
   if (!search.result) throw new Error(search.error ?? "전체 팀컬러 검색을 완료하지 못했습니다.");
   return search.result;
 }
 
-export function AttackSearchProgress({ search }: { search: AttackSearch }) {
-  return <div className={styles.attackProgress} role="status">
-    <span>{search.total ? `팀컬러 확인 ${search.checked}/${search.total}곳` : "공식 소속 팀컬러 목록 확인 중"}
-      {search.total && search.checked === search.total ? " · 선수 픽률 확인 중" : ""}</span>
-    <progress aria-label="팀컬러 검색 진행률" max={search.total ?? undefined} value={search.total ? search.checked : undefined} />
+export function AttackSearchProgress({ search, allColors = true }: { search?: AttackProgress; allColors?: boolean }) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const total = search?.total;
+  const checked = search?.checked ?? 0;
+  const checking = !!total && checked < total;
+  const label = checking ? `팀컬러 확인 ${checked}/${total}곳`
+    : total ? "조합 마무리 · 랭커 기록 확인 중"
+      : allColors ? "전체 팀컬러 조회 중" : "인기 팀컬러 조회 중";
+
+  return <div className={styles.attackProgress}>
+    <div className={styles.attackProgressHeading}>
+      <strong role="status">{label}</strong>
+      <span aria-hidden="true">{elapsed}초 경과</span>
+    </div>
+    {checking ? <progress aria-label="팀컬러 검색 진행률" max={total} value={checked} />
+      : <div className={styles.attackProgressTrack} aria-hidden="true"><span /></div>}
+    {allColors && !total && <small>전체 조회는 30초 이상 걸릴 수 있어요.</small>}
   </div>;
 }
 
@@ -203,11 +235,12 @@ export function AttackLineupScout({ active }: { active: boolean }) {
   const [traitsError, setTraitsError] = useState(false);
   const [traitsAttempt, setTraitsAttempt] = useState(0);
   const [allColors, setAllColors] = useState(true);
-  const [search, setSearch] = useState<AttackSearch>();
+  const [search, setSearch] = useState<AttackProgress>();
   const [result, setResult] = useState<AttackResult>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const results = useRef<HTMLDivElement>(null);
+  const progress = useRef<HTMLDivElement>(null);
   const shownResult = useRef<AttackResult | undefined>(undefined);
 
   useEffect(() => {
@@ -226,6 +259,10 @@ export function AttackLineupScout({ active }: { active: boolean }) {
     if (active && result) return revealSection(results.current, "start");
   }, [active, result]);
 
+  useEffect(() => {
+    if (active && busy) return revealSection(progress.current);
+  }, [active, busy]);
+
   async function find(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
@@ -237,17 +274,27 @@ export function AttackLineupScout({ active }: { active: boolean }) {
     setResult(undefined);
     setError("");
     setBusy(true);
+    const tracker = new AbortController();
     try {
       const query = new URLSearchParams({ budget_bp: String(BigInt(amount) * 100_000_000n),
         grade: grade.min, max_grade: grade.max, formation });
       query.append("trait_code", String(firstTrait));
       if (secondTrait != null) query.append("trait_code", String(secondTrait));
-      if (allColors) query.set("all_colors", "true");
+      if (allColors) {
+        query.set("all_colors", "true");
+        const id = globalThis.crypto?.randomUUID?.().replaceAll("-", "");
+        if (id) {
+          query.set("tracking_id", id);
+          void trackAttackSearch(id, setSearch, tracker.signal);
+        }
+      }
       const reply = await requestApi<AttackResult | AttackSearch>("/attack-scout/recommend?" + query, undefined, {timeoutMs: 115_000});
+      tracker.abort();
       setResult("status" in reply ? await waitForAttackSearch(reply, setSearch) : reply);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "추천을 완료하지 못했습니다.");
     } finally {
+      tracker.abort();
       setBusy(false);
       setSearch(undefined);
     }
@@ -284,7 +331,7 @@ export function AttackLineupScout({ active }: { active: boolean }) {
       </fieldset>
       <button type="submit" className="btn primary" disabled={busy || !traits.length}>{busy ? "조합 계산 중…" : "공격진 추천받기"}</button>
       {traitsError && <p role="status">특성 목록을 불러오지 못했어요. <button type="button" className="btn secondary" onClick={() => setTraitsAttempt(attempt => attempt + 1)}>다시 불러오기</button></p>}
-      {search ? <AttackSearchProgress search={search} /> : busy && <p role="status">카드별 기준가와 급여를 확인하고 있습니다.</p>}
+      {busy && <div ref={progress}><AttackSearchProgress search={search} allColors={allColors} /></div>}
       {error && <p className="notice error" role="alert">{error}</p>}
     </form>
     {result && <div ref={results} className={styles.resultTarget}><AttackLineupResults result={result} /></div>}

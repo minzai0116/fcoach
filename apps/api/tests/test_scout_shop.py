@@ -3,6 +3,7 @@ import zlib
 from base64 import b64encode
 from datetime import datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -205,6 +206,21 @@ class ScoutShopTest(TestCase):
         self.assertAlmostEqual(coins, 7 * 93 / 49)
         self.assertAlmostEqual(coin_bp, coins * 2)
         self.assertEqual(result[6][3], 0)
+
+    def test_pachinko_compares_each_mode_with_the_same_allowance(self):
+        state = {'SSS_ItemsList_1': [], 'SSS_ItemsList_2': [], 'ChangeItemInfo': []}
+        rewards = SimpleNamespace(item=lambda name: SimpleNamespace(expected=1))
+        normal = {'SSS': 2, 'A': 2}
+        special_items = {'SSS': 8, 'SS': 5, 'S': 80, 'A': 1}
+        with patch.object(special, '_best_items', side_effect=[normal, special_items]):
+            result = special._sss_plan(state, 14_290, rewards)
+        normal_plan, special_plan, mixed_plan = result['strategies']
+        self.assertEqual([plan['strategy'] for plan in result['strategies']], ['normal', 'special', 'mixed'])
+        self.assertEqual((normal_plan['special_draws'], special_plan['normal_draws']), (0, 0))
+        self.assertGreater(mixed_plan['normal_draws'], 0)
+        self.assertGreater(mixed_plan['special_draws'], 0)
+        self.assertTrue(all(plan['spent_fc'] <= 14_290 for plan in result['strategies']))
+        self.assertEqual(result['expected_bp'], max((plan['expected_bp'] for plan in result['strategies']), key=int))
 
     def test_discounted_ticket_bundle_limit_applies(self):
         choices = (special.Bundle('할인', 90, 1, 1), special.Bundle('일반', 100, 1))

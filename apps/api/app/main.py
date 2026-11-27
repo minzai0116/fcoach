@@ -51,7 +51,7 @@ from app.services import scout_benchmark
 from app.services.scout_inference import CoachUnavailable
 from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
-from app.services.attack_search import AttackSearchBusy, get_search, start_search
+from app.services.attack_search import AttackSearchBusy, get_search, get_tracked_search, start_search
 from app.services.ranker_source import ensure_official_rankers, fetch_official_rankers, list_official_rankers
 from app.services.ranker_benchmark import MAX_RANKER_PUBLICATION_BYTES, publish_ranker_benchmark
 
@@ -528,12 +528,13 @@ def attack_scout_recommend(request: Request,
                            trait_code: list[int] | None = Query(None),
                            preferred_trait: int | None = Query(None),
                            all_colors: bool = Query(False),
+                           tracking_id: str | None = Query(None, pattern=r'^[a-f0-9]{32}$'),
                            formation: str = Query('4-2-2-2', pattern=r'^[1-5](?:-[1-5]){2,4}$')) -> dict:
     _enable_squad_scout(request, 'attack_scout_recommend')
     try:
         settings = dict(budget=int(budget_bp), grade=grade, focus=focus, color_ids=team_color_id, formation=formation,
                         max_grade=max_grade, trait_codes=trait_code, preferred_trait=preferred_trait)
-        return start_search(**settings) if all_colors and team_color_id is None else recommend_attack(**settings)
+        return start_search(tracking_id=tracking_id, **settings) if all_colors and team_color_id is None else recommend_attack(**settings)
     except AttackSearchBusy as error:
         raise HTTPException(status_code=429, detail=str(error)) from error
     except DatacenterError as error:
@@ -543,8 +544,13 @@ def attack_scout_recommend(request: Request,
 
 
 @app.get('/attack-scout/searches/{search_id}')
-def attack_scout_progress(request: Request, search_id: str = Path(..., pattern=r'^[a-f0-9]{32}$')) -> dict:
+def attack_scout_progress(request: Request, response: Response,
+                          search_id: str = Path(..., pattern=r'^[a-f0-9]{32}$'), tracking: bool = Query(False)) -> dict:
     _enable_squad_scout(request, 'attack_scout_progress', max_requests=40)
+    response.headers['Cache-Control'] = 'no-store'
+    if tracking:
+        search = get_tracked_search(search_id)
+        return {'status': search['status'], 'checked': search['checked'], 'total': search['total']} if search else {'status': 'pending'}
     if (search := get_search(search_id)) is not None:
         return search
     raise HTTPException(status_code=404, detail='검색이 만료되었습니다. 다시 시작해주세요.')

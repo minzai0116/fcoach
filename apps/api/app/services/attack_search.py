@@ -26,6 +26,10 @@ def _key(search_id: str) -> str:
     return f'attack-search:v2:status:{search_id}'
 
 
+def _tracking_key(tracking_id: str) -> str:
+    return f'attack-search:v2:tracking:{tracking_id}'
+
+
 def get_search(search_id: str) -> dict | None:
     result = _cache.get_json(_key(search_id))
     if result is None:
@@ -36,6 +40,11 @@ def get_search(search_id: str) -> dict | None:
     return result
 
 
+def get_tracked_search(tracking_id: str) -> dict | None:
+    search_id = _cache.get_json(_tracking_key(tracking_id))
+    return get_search(search_id) if isinstance(search_id, str) else None
+
+
 def _matching_job(signature: str) -> dict | None:
     if (search_id := _cache.get_json(signature)) and (job := get_search(search_id)):
         if job['status'] in ('searching', 'complete'):
@@ -43,15 +52,21 @@ def _matching_job(signature: str) -> dict | None:
     return None
 
 
-def start_search(**settings) -> dict:
+def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     digest = sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     signature = f'attack-search:v5:settings:{digest}'
-    if job := _matching_job(signature):
+
+    def track(job):
+        if tracking_id is not None and job['status'] == 'searching':
+            _cache.set_json(_tracking_key(tracking_id), job['id'], ttl_sec=_JOB_TTL)
         return job
+
+    if job := _matching_job(signature):
+        return track(job)
     token = _cache.acquire_lock(_LEASE, ttl_sec=130, shared_only=shared_coach_state_required())
     if token is None:
         if job := _matching_job(signature):
-            return job
+            return track(job)
         raise AttackSearchBusy('팀컬러 검색을 시작할 수 없어요. 잠시 후 다시 시도해주세요.')
 
     search_id = uuid4().hex
@@ -65,8 +80,9 @@ def start_search(**settings) -> dict:
         _cache.set_json(_key(search_id), {**view, 'updated': time()}, ttl_sec=_JOB_TTL)
 
     def progress(checked, total):
+        first = view['total'] is None
         view.update(checked=checked, total=total)
-        if monotonic() - last_update >= .8:
+        if first or checked == total or monotonic() - last_update >= .8:
             update()
 
     def run():
@@ -84,6 +100,7 @@ def start_search(**settings) -> dict:
 
     update()
     _cache.set_json(signature, search_id, ttl_sec=_JOB_TTL)
+    track(view)
     if os.getenv('VERCEL') == '1':
         # Keep long-running work inside a live invocation; other instances can read progress from Redis.
         return run()

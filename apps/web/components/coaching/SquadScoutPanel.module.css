@@ -184,6 +184,12 @@
 .shopPlan summary, .shopExtra summary { cursor: pointer; padding-block: 4px; }
 .shopPlan details > :not(summary), .shopExtra .shopItems { margin-top: 6px; }
 .shopPlan details > a { font-size: .8rem; }
+.pachinkoStrategies { display: grid; gap: 4px; margin-top: 6px; }
+.pachinkoStrategies h5 { margin: 0; font-size: .8rem; color: #21416a; }
+.pachinkoStrategies details { padding: 0 7px 4px; border-radius: 6px; background: #f1f5fc; }
+.pachinkoStrategies summary { min-height: 44px; box-sizing: border-box; }
+.pachinkoStrategies summary strong { margin-inline-start: 5px; color: #154b87; white-space: nowrap; }
+.pachinkoStrategies summary small { color: #38618f; }
 .chatFooter { border-top: 1px solid #dce7f4; background: #fff; padding: 10px clamp(12px, 3vw, 25px) 3px; }
 .coachForm { display: grid; gap: 6px; }
 .coachForm > div { display: flex; align-items: center; gap: 7px; min-width: 0; border: 1px solid #bccfe4; border-radius: 15px; padding: 4px; }
@@ -364,11 +370,29 @@
 .reviewEvidence small { flex-basis: 100%; color: #496880; }
 .attackProgress {
   display: grid;
-  gap: 6px;
-  margin-top: 10px;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #d5e3f6;
+  border-radius: 10px;
+  background: #f1f6ff;
   color: #365575;
   font-size: .875rem;
 }
+
+.attackProgressHeading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
+.attackProgressHeading strong { color: #193b69; }
+.attackProgressHeading span { font-variant-numeric: tabular-nums; }
+.attackProgressTrack { height: 6px; overflow: hidden; border-radius: 999px; background: #dbe7fa; }
+.attackProgressTrack span {
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: inherit;
+  background: #2860aa;
+  animation: attackProgressSweep 1.35s ease-in-out infinite alternate;
+}
+@keyframes attackProgressSweep { to { transform: translateX(164%); } }
+@media (prefers-reduced-motion: reduce) { .attackProgressTrack span { animation: none; } }
 
 .attackProgress progress {
   width: 100%;
