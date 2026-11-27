@@ -5,8 +5,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import chain, groupby
-from time import perf_counter
+from time import perf_counter, thread_time
 
+from app.services.attack_timing import measure, profile_attack, submit_profiled
 from app.services.feed_features import GOLD_TRAIT_CODES, labels
 from app.services.player_datacenter import (
     DatacenterError, affiliation_colors, attack_cards, attack_ranker_counts, attack_ranker_pick_rates, is_recruitable_card, popular_team_colors,
@@ -129,6 +130,7 @@ def _slot_spend_limit(budget: int, size: int) -> int:
     return budget * 3 // (2 * size)
 
 
+@measure('lineup_cpu', thread_time)
 def _best_lineup(pools: dict[str, list[Option]], budget: int, minimum: int = 0) -> tuple[tuple, dict[str, Option]] | None:
     if any(not options for options in pools.values()):
         return None
@@ -234,7 +236,7 @@ def _affordable_prices(card: dict, low: int, high: int, budget: int, price_floor
 
 
 def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, preferred, allow_11_fallback, wide):
-    base = _card_pool.submit(attack_cards, color_id, grade, positions, None).result()
+    base = submit_profiled(_card_pool, attack_cards, color_id, grade, positions, None).result()
     limit_reached = bool(base.get('limit_reached'))
     search_max = 11 if allow_11_fallback else max_grade
     price_floor = max(1, min(budget // 200, 100_000_000))
@@ -247,7 +249,7 @@ def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, pre
     # A single attachable trait has the same score whether inherent or equipped.
     defer_traits = wide and base.get('limit_reached') is False and len(traits) == 1 and traits[0] in GOLD_TRAIT_CODES
     queries = {} if defer_traits else {
-        trait: _card_pool.submit(attack_cards, color_id, grade, positions, trait) for trait in traits
+        trait: submit_profiled(_card_pool, attack_cards, color_id, grade, positions, trait) for trait in traits
     }
     intrinsic = {}
     for trait, query in queries.items():
@@ -310,7 +312,7 @@ def _fill_trait_origins(lineups, deferred, trait, grade, positions):
     for lineup in lineups:
         if lineup['id'] in deferred:
             by_color.setdefault(lineup['id'], []).extend(lineup['players'])
-    queries = {_card_pool.submit(attack_cards, color_id, grade, positions, trait): rows
+    queries = {submit_profiled(_card_pool, attack_cards, color_id, grade, positions, trait): rows
                for color_id, rows in by_color.items()}
     for future in as_completed(queries):
         try:
@@ -328,6 +330,7 @@ def _fill_trait_origins(lineups, deferred, trait, grade, positions):
                 row['trait_origin_unverified'] = True
 
 
+@profile_attack
 def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] | None = None,
                      formation: str = DEFAULT_FORMATION, *, max_grade: int | None = None,
                      trait_codes: list[int] | None = None, preferred_trait: int | None = None,
@@ -367,8 +370,8 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     if progress:
         progress(0, len(ids))
     pending = {
-        _team_pool.submit(_scan_team, color_id, grade, max_grade, budget, positions, slots, traits, preferred,
-                          allow_11_fallback, wide): color_id
+        submit_profiled(_team_pool, _scan_team, color_id, grade, max_grade, budget, positions, slots, traits, preferred,
+                        allow_11_fallback, wide): color_id
         for color_id in ids
     }
     for future in as_completed(pending):
@@ -420,7 +423,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
             if len(value_lineups) == 3:
                 break
     combinations_ready = perf_counter()
-    origins = (_team_pool.submit(_fill_trait_origins, (*lineups, *value_lineups), deferred, traits[0], grade, positions)
+    origins = (submit_profiled(_team_pool, _fill_trait_origins, (*lineups, *value_lineups), deferred, traits[0], grade, positions)
                if deferred else None)
     players = [player for lineup in (*lineups, *value_lineups) for player in lineup['players']]
     rate_keys = {(player['sp_id'], player['grade'], player['registered_position']) for player in players}

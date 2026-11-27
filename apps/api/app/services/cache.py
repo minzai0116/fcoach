@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
+from app.services.attack_timing import measure
+
 
 def shared_coach_state_required() -> bool:
     default = '1' if os.getenv('VERCEL_ENV') == 'production' else '0'
@@ -106,7 +108,8 @@ class CacheClient:
         key = self._prefix + key
         if self.redis_enabled:
             try:
-                payload = self._redis.get(key)
+                with measure('redis_read'):
+                    payload = self._redis.get(key)
                 if payload:
                     return json.loads(payload)
             except Exception:
@@ -123,7 +126,8 @@ class CacheClient:
         payload = json.dumps(value, ensure_ascii=True)
         if self.redis_enabled:
             try:
-                self._redis.setex(key, ttl_sec, payload)
+                with measure('redis_write'):
+                    self._redis.setex(key, ttl_sec, payload)
                 with self._memory_lock:
                     self._memory.pop(key, None)
                 return

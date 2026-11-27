@@ -4,6 +4,7 @@ import re
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from threading import Lock, local
+from time import thread_time
 from urllib.parse import parse_qs, urlsplit
 
 import requests
@@ -11,6 +12,7 @@ from bs4 import BeautifulSoup, SoupStrainer
 from lxml import etree, html
 
 from app.services.cache import CacheClient
+from app.services.attack_timing import measure, submit_profiled
 from app.services.feed_features import GOLD_TRAIT_CODES, feature, labels
 
 BASE = 'https://fconline.nexon.com'
@@ -52,11 +54,12 @@ def _markup(path: str, params: dict | None = None, *, query: dict | None = None)
     try:
         if not hasattr(_http, 'session'):
             _http.session = requests.Session()
-        response = _http.session.request('GET' if params is None else 'POST', BASE + path, params=query, data=params,
-                                         headers={'Referer': BASE + '/datacenter'}, timeout=(3, 6), allow_redirects=False)
-        if response.status_code != 200:
-            raise DatacenterError('공식 데이터센터에 연결하지 못했습니다.')
-        return response.text
+        with measure('nexon_cards' if path == '/datacenter/PlayerList' else 'nexon_other'):
+            response = _http.session.request('GET' if params is None else 'POST', BASE + path, params=query, data=params,
+                                             headers={'Referer': BASE + '/datacenter'}, timeout=(3, 6), allow_redirects=False)
+            if response.status_code != 200:
+                raise DatacenterError('공식 데이터센터에 연결하지 못했습니다.')
+            return response.text
     except requests.RequestException as error:
         raise DatacenterError('공식 데이터센터 조회가 지연되고 있습니다.') from error
 
@@ -263,6 +266,11 @@ def _fetch_attack_cards(color: int, grade: int, positions: tuple[str, ...], requ
         'teamcolorid': color,
         **({'strTrait1': labels()['traits'][str(required_trait)]} if required_trait is not None else {}),
     })
+    return _parse_attack_cards(markup, grade, positions)
+
+
+@measure('card_parse_cpu', thread_time)
+def _parse_attack_cards(markup: str, grade: int, positions: tuple[str, ...]) -> dict:
     try:
         page = html.document_fromstring(markup)
     except etree.ParserError as error:
@@ -386,7 +394,7 @@ def attack_ranker_pick_rates(cards: set[tuple[int, int, str]]) -> tuple[dict | N
                 or not all(_number(filters[k]) for k in ('n4StartRanking', 'n4EndRanking'))):
             return None, {}
         _cache.set_json(filters_key, filters, ttl_sec=300)
-    pending = {(position, group): _pick_pool.submit(_position_pick_chart, filters, position, group)
+    pending = {(position, group): submit_profiled(_pick_pool, _position_pick_chart, filters, position, group)
                for position in ('', *sorted(positions)) for group in (False, True)}
     chart_results = {key: future.result() for key, future in pending.items()}
     charts = {key: result or {} for key, result in chart_results.items()}
@@ -404,7 +412,7 @@ def attack_ranker_pick_rates(cards: set[tuple[int, int, str]]) -> tuple[dict | N
 
 
 def attack_ranker_counts(card_ids: set[int]) -> dict:
-    pending = {card_id: _pick_pool.submit(card_ranker_appearances, card_id) for card_id in card_ids}
+    pending = {card_id: submit_profiled(_pick_pool, card_ranker_appearances, card_id) for card_id in card_ids}
     return {card_id: count for card_id, future in pending.items() if (count := future.result()) is not None}
 
 
