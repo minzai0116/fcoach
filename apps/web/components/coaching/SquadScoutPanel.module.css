@@ -188,7 +188,7 @@
 .coachForm { display: grid; gap: 6px; }
 .coachForm > div { display: flex; align-items: center; gap: 7px; min-width: 0; border: 1px solid #bccfe4; border-radius: 15px; padding: 4px; }
 .coachForm > div:focus-within { border-color: #4f86c2; box-shadow: 0 0 0 2px #dceafa; }
-.coachForm input { flex: 1; min-width: 0; min-height: 44px; padding: 8px 9px; border: 0; outline: 0; background: #fff; font: inherit; font-size: 16px; color: inherit; }
+.coachForm textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 7rem; field-sizing: content; resize: none; padding: 10px 9px; border: 0; outline: 0; background: #fff; font: inherit; font-size: 16px; line-height: 1.5; color: inherit; }
 .sendQuestion { flex: none; border: 0; border-radius: 11px; background: #1e54a0; color: #fff; width: 44px; height: 44px; font-size: 1.4rem; cursor: pointer; }
 .sendQuestion:disabled { background: #e6edf7; color: #59708e; cursor: default; }
 @media (max-width: 540px) {

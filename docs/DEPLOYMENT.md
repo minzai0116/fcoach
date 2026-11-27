@@ -159,6 +159,7 @@ ingress:
 
 - 서울 `fcoach-api`의 Production에 모델 접속 설정과 운영 전용 인증 토큰을 보관하고, 운영 Redis에 공유 상태와 웹샵 자료를 받도록 연결합니다. `HABIT_LAB_ENABLE_SQUAD_SCOUT`와 `HABIT_LAB_ENABLE_REMOTE_SCOUT_COACH`는 해당 설정을 검증한 뒤 켭니다.
 - 웹샵 자료는 맥미니의 `scripts/refresh_scout_shop.py`가 15분마다 발행합니다. `HABIT_LAB_SHOP_PRODUCTION_PUBLISH_URL`에 운영 API의 `/internal/scout-shop/snapshot` HTTPS 주소를 설정합니다. `HABIT_LAB_SHOP_PRODUCTION_PUBLISH_KEY_FILE`에는 웹샵 발행 키 파일 경로를 설정하고 운영 API에는 동일한 키를 `HABIT_LAB_SHOP_PUBLISH_KEY`에 저장합니다. 운영 Redis에는 API를 통해서만 이 자료를 저장합니다. 발행 로그의 `production_published`와 실제 웹샵 답변을 함께 확인합니다.
+- 같은 작업이 공식 이벤트 목록과 보상 안내를 한 시간마다 확인해 수수료 쿠폰도 발행합니다. 수집 장애 때는 최대 48시간 동안 마지막 집계를 보존하며, 답변에는 수령·사용 기한이 남은 경로만 표시합니다. 발행 로그에서 `coupon_routes`를 확인할 수 있습니다.
 - 랭커 평균은 맥미니 사용자 LaunchAgent `com.fcoach.production-rankers`가 매일 오전 4시(한국 시간)에 갱신합니다. `apps/api/scripts/publish_ranker_benchmark.py`에 운영 API의 `/internal/rankers/snapshot` 주소, 전용 키 파일, 당일 성공 기록 파일을 전달합니다. 로그인 직후나 시간 단위 재시도에서 당일 작업이 이미 성공했다면 종료합니다. 운영 API에 같은 키를 `HABIT_LAB_RANKER_PUBLISH_KEY`로 저장하면 요청에 의한 수집을 끄고, 인증된 집계만 Redis에 저장합니다. 집계 실패 시 기존 유효본을 보존합니다.
 - 전체 팀컬러 응답의 `timings_ms`에는 카탈로그, 조합 검색, 랭커·특성 확인 시간이 각각 기록됩니다. 동일 조건으로 첫 검색과 재조회를 따로 측정합니다.
 - 새 API의 헬스체크와 실제 코치 질문을 확인한 뒤 웹 Production에서 `NEXT_PUBLIC_ENABLE_SQUAD_SCOUT=1`을 적용합니다. 문제가 생기면 웹 플래그를 내리고 필요 시 직전 API 배포를 복원합니다.

@@ -21,6 +21,8 @@ from app.services.analysis import _season_meta_map
 from app.services.cache import CacheClient
 from app.services.player_datacenter import BASE as DATACENTER, DatacenterError, card_price, is_bound_moment
 from app.services.player_names import player_name_catalog
+from app.services.scout_coupon_events import CACHE_KEY as COUPON_CACHE_KEY, TTL as COUPON_TTL, refresh_coupon_events, valid_routes
+from app.services.scout_currency import CURRENCY_ALIASES, PERIOD_GUIDE
 from app.services.scout_shop_market import RankedMarket
 from app.services.scout_shop_sources import (
     KST, ODDS, SHOP, ShopMaintenance, ShopSourceError,
@@ -37,9 +39,14 @@ _MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 _RANKED_REWARD = re.compile(r'기준가\s*TOP\s*\d+', re.I)
 
 _MAX_WON = 1_000_000
-_SPENDING = re.compile(r'현질|현금\s*(?:충전|결제)|넥슨\s*캐시|(?:패키지|웹\s*샵|유료\s*상품)\s*(?:효율|추천|비교)|유료\s*아이템|열쇠\s*상점|빠칭코')
+_BALANCE_CAP = {'FC': 120_000, 'MC': 120_000, 'MP': 1_000_000, 'CASH': _MAX_WON}
+_SHOP_ALIASES = {alias: unit for alias, unit in CURRENCY_ALIASES.items() if unit in _BALANCE_CAP}
+_SHOP_UNIT = '|'.join(_SHOP_ALIASES)
+_SHOP_AMOUNT = r'\d+(?:\.\d+)?(?:\s*(?:만(?:\s*\d+\s*천)?|천))?'
+_BALANCE = re.compile(rf'(?<![\d.])({_SHOP_AMOUNT})\s*({_SHOP_UNIT})(?![a-z])|(?<![a-z])({_SHOP_UNIT})\s*({_SHOP_AMOUNT})(?![\d.])', re.I)
+_SPENDING = re.compile(r'현질|현금\s*(?:충전|결제)|(?:패키지|웹\s*샵|유료\s*상품)\s*(?:효율|추천|비교)|유료\s*아이템|열쇠\s*상점|빠칭코')
 _WON = re.compile(r'(?<![\d.])(?:(\d+(?:\.\d+)?)\s*만(?:\s*(\d)\s*천)?|(\d+(?:\.\d+)?)\s*천|(\d+))\s*원')
-_BUY = re.compile(r'사(?:는|면|야|지|려고|도|고|야할|[ ?!])|구매|살까|살\s*수|패키지|충전|결제')
+_BUY = re.compile(r'사(?:는|면|야|지|려고|도|고|야할|[ ?!]|$)|구매|살까|살\s*수|쓸까|패키지|충전|결제|효율|기댓값|기대\s*bp|뭐가\s*좋|상품\s*추천', re.I)
 _BP_CARD = re.compile(r'BP\s*카드\s*(.+?)(?:\s*BP)?$', re.I)
 _BP_NUMBER = re.compile(r'(\d+(?:\.\d+)?)\s*(경|조|억|만|천)?')
 _BP_UNITS = {'경': 10**16, '조': 10**12, '억': 10**8, '만': 10**4, '천': 1000, None: 1}
@@ -58,8 +65,9 @@ class Reward:
 
 
 def shop_question(message: str) -> bool:
-    text = message.replace(',', '')
-    return bool(_SPENDING.search(text) or _WON.search(text) and _BUY.search(text))
+    text = message.replace(',', '').strip(' ?!.,')
+    return bool(_SPENDING.search(text) or (_WON.search(text) or _BALANCE.search(text)) and _BUY.search(text)
+                or _BALANCE.fullmatch(text))
 
 
 def _budget_won(message: str) -> int | None:
@@ -81,6 +89,20 @@ def _bp_amount(value: str) -> int | None:
         return None
     total = sum(Decimal(match[1]) * unit for match, unit in zip(matches, units))
     return int(total) if total == int(total) else None
+
+
+def _shop_budget(message: str) -> tuple[str, int] | None:
+    text = message.replace(',', '')
+    balances = list(_BALANCE.finditer(text))
+    if len(balances) > 1 or (balances and _WON.search(text)):
+        return None
+    if balances:
+        amount, unit, prefix, trailing = balances[0].groups()
+        currency = _SHOP_ALIASES[(unit or prefix).lower()]
+        value = _bp_amount(amount or trailing)
+        return (currency, value) if value and value <= _BALANCE_CAP[currency] else None
+    won = _budget_won(text)
+    return ('KRW', won) if won and won <= _MAX_WON else None
 
 
 def _sum_rewards(parts: list[tuple[int, Reward]]) -> Reward:
@@ -246,7 +268,7 @@ def _best_pack_plan(products: list[tuple[dict, Reward]], fc_limit: int, use_expe
     return (cost * unit, selection) if score > 0 else None
 
 
-def _plan(products, topups, funding, best):
+def _plan(products, topups, funding, best, currency='FC', budget_unit='KRW'):
     if best is None:
         return None, set()
     spend, picks = best
@@ -256,9 +278,12 @@ def _plan(products, topups, funding, best):
         counts[i] += count
     reward = _sum_rewards([(count, products[i][1]) for i, count in counts.items()])
     charges = Counter(topup_ids)
-    lines = [{'name': products[i][0]['name'], 'quantity': n, 'unit_fc': products[i][0]['price'],
+    lines = [{'name': products[i][0]['name'], 'quantity': n, 'unit_price': products[i][0]['price'],
+              **({'unit_fc': products[i][0]['price']} if currency == 'FC' else {}),
               'url': shop_product_url(products[i][0]['id'])} for i, n in counts.items()]
-    return ({'paid_won': paid, 'remaining_fc': available - spend, 'spent_fc': spend,
+    return ({'paid_won': paid if budget_unit == 'KRW' else 0, 'remaining_amount': available - spend, 'spent_amount': spend,
+             **({'spent_cash': paid} if budget_unit == 'CASH' else {}),
+             **({'remaining_fc': available - spend, 'spent_fc': spend} if currency == 'FC' else {}),
              'guaranteed_bp': str(reward.guaranteed),
              'expected_bp': str(int(reward.expected)) if reward.expected is not None else None,
              'estimated': reward.estimated, 'incomplete': reward.partial,
@@ -274,10 +299,11 @@ def _market_day(now: datetime) -> str:
 def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None = None,
                          publish_production: Callable[[str], None] | None = None) -> dict:
     now = datetime.now(KST)
+    coupons = refresh_coupon_events(publish_cache, now)
     products, _, _ = active_products(now)
     index = probability_index()
     events = available_special_shops(now, float('inf'))
-    names = {name for p in products if p['currency'] == 'FC' for name, _ in (p['components'] or [(p['name'], 1)])}
+    names = {name for p in products if p['currency'] in ('FC', 'MC', 'MP') for name, _ in (p['components'] or [(p['name'], 1)])}
     rewards = Rewards(index)
     rewards.prepare(names | special_rewards(events))
     tables = {key: groups for key, groups in rewards.tables.items() if groups}
@@ -286,7 +312,8 @@ def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None 
         raise ShopSourceError('공유할 공식 보상 정보를 확인하지 못했어요.')
     market_values = {key: str(value) if value is not None else None for key, value in rewards.market_values.items()}
     payload = json.dumps({'index': index, 'tables': tables, 'events': event_states,
-                          'market_day': _market_day(now), 'market_values': market_values, 'checked_at': now.isoformat()},
+                          'market_day': _market_day(now), 'market_values': market_values, 'checked_at': now.isoformat(),
+                          **({'coupon_events': coupons} if coupons else {})},
                          ensure_ascii=False, separators=(',', ':'))
     snapshot = b64encode(zlib.compress(payload.encode())).decode()
     if local_path is not None:
@@ -301,7 +328,7 @@ def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None 
         raise ShopSourceError('Redis에 공식 보상 정보를 저장하지 못했어요.')
     return {'catalog_items': len(products), 'probability_tables': len(tables),
             'event_feeds': len(event_states), 'priced_ranked_packs': sum(v is not None for v in market_values.values()),
-            'ranked_packs': len(market_values), 'snapshot_bytes': len(snapshot)}
+            'ranked_packs': len(market_values), 'snapshot_bytes': len(snapshot), 'coupon_routes': len((coupons or {}).get('routes', []))}
 
 
 def _decode_shop_snapshot(encoded: str) -> dict:
@@ -334,6 +361,13 @@ def accept_shop_publication(encoded: str) -> None:
     _SOURCE_CACHE.set_json(_SOURCE_KEY, encoded, ttl_sec=min(_SOURCE_TTL, max(1, _SOURCE_TTL - int(age))))
     if _SOURCE_CACHE.get_json(_SOURCE_KEY) != encoded or not _SOURCE_CACHE.redis_enabled:
         raise ShopSourceError('Shop snapshot storage unavailable.')
+    coupons = snapshot.get('coupon_events')
+    if isinstance(coupons, dict) and type(epoch := coupons.get('checked_epoch')) in (int, float):
+        coupon_age = time() - epoch
+        if -60 <= coupon_age < COUPON_TTL and (rows := coupons.get('routes')) and valid_routes(rows):
+            previous = _SOURCE_CACHE.get_json(COUPON_CACHE_KEY) or {}
+            if previous.get('checked_epoch', 0) <= epoch:
+                _SOURCE_CACHE.set_json(COUPON_CACHE_KEY, coupons, ttl_sec=max(1, COUPON_TTL - int(coupon_age)))
 
 
 def _published_sources() -> dict:
@@ -354,11 +388,13 @@ def _published_sources() -> dict:
 
 def shop_answer(message: str) -> dict:
     sources = [{'title': '넥슨 공식 웹 상점', 'url': SHOP}]
-    budget = _budget_won(message)
-    if budget is None or not 0 < budget <= _MAX_WON:
-        return {'answer': '비교할 원화 예산을 한 가지 알려주세요. 예를 들어 “3만 원이면 뭐 사는 게 좋아?”라고 물어보세요. 100만 원까지 비교할 수 있어요.', 'sources': sources}
+    if not (parsed := _shop_budget(message)):
+        return {'answer': '예산의 금액과 단위를 한 가지 알려주세요. “5,500 FC로 뭐 살까?”, “10만 MP로 뭐 살까?”, “3만 원이면 뭐 사?”처럼 적을 수 있어요.', 'sources': sources}
+    unit, budget = parsed
+    currency = 'FC' if unit in ('KRW', 'CASH') else unit
     now = datetime.now(KST)
-    result = {'budget_won': budget, 'checked_at': now.isoformat(timespec='seconds'),
+    result = {'budget_unit': unit, 'budget_amount': budget, 'spend_unit': currency,
+              **({'budget_won': budget} if unit == 'KRW' else {}), 'checked_at': now.isoformat(timespec='seconds'),
               'guaranteed': None, 'expected': None, 'unpriced_count': 0, 'partial': False}
     try:
         products, partial, checked_at = active_products(now)
@@ -368,13 +404,21 @@ def shop_answer(message: str) -> dict:
         return {'answer': str(error), 'sources': sources, 'shop_comparison': {**result, 'status': 'unavailable'}}
 
     result['checked_at'] = checked_at
-    topups = [p for p in products if p['currency'] == 'CASH' and p['fc'] and p['price'] and p['limit'] is None and p['price'] <= budget]
-    if not topups:
-        return {'answer': '이 예산에서 가격을 확인한 일반 FC 충전 상품이 없어요.', 'sources': sources,
-                'shop_comparison': {**result, 'status': 'no_topup', 'partial': partial}}
-    funding = _topups(topups, budget)
-    fc_limit = funding[-1][1]
-    candidates = [p for p in products if p['currency'] == 'FC' and 0 < p['price'] <= fc_limit and p['limit'] != 0]
+    topups = []
+    if unit in ('KRW', 'CASH'):
+        topups = [p for p in products if p['currency'] == 'CASH' and p['fc'] and p['price'] and p['limit'] is None and p['price'] <= budget]
+        if not topups:
+            return {'answer': '이 예산에서 가격을 확인한 일반 FC 충전 상품이 없어요.', 'sources': sources,
+                    'shop_comparison': {**result, 'status': 'no_topup', 'partial': partial}}
+    funding = _topups(topups, budget) if topups else [(0, budget, ())]
+    limit = funding[-1][1]
+    candidates = [p for p in products if p['currency'] == currency and 0 < p['price'] <= limit and p['limit'] != 0]
+    if not candidates and currency != 'FC':
+        info = f'이 예산으로 살 수 있는 {currency} 가격 상품을 공식 웹 상점에서 확인하지 못했어요.'
+        if currency == 'MC':
+            info += ' FC 온라인 M 게임 내 상점의 MC 가격을 확인해 주세요.'
+            sources.append({'title': '넥슨 FC·MC 사용 안내', 'url': PERIOD_GUIDE})
+        return {'answer': info, 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     published = _published_sources()
     try:
         index = published.get('index') or (probability_index() if candidates else {})
@@ -383,28 +427,30 @@ def shop_answer(message: str) -> dict:
     market_values = published.get('market_values') if published.get('market_day') == _market_day(now) else None
     rewards = Rewards(index, published.get('tables'), market_values)
     states = published.get('events')
-    events = available_special_shops(now, fc_limit, published=states) if states else available_special_shops(now, fc_limit)
+    events = available_special_shops(now, limit, published=states) if currency == 'FC' else []
     names = {name for p in candidates for name, _ in (p['components'] or [(p['name'], 1)])}
     rewards.prepare(names | special_rewards(events))
     rated = [(p, _sum_rewards([(qty, rewards.item(name)) for name, qty in p['components']])
               if p['components'] else rewards.item(p['name'])) for p in candidates]
-    floor, floor_sources = _plan(rated, topups, funding, _best_pack_plan(rated, fc_limit, False))
-    expected, expected_sources = _plan(rated, topups, funding, _best_pack_plan(rated, fc_limit, True))
+    floor, floor_sources = _plan(rated, topups, funding, _best_pack_plan(rated, limit, False), currency, unit)
+    expected, expected_sources = _plan(rated, topups, funding, _best_pack_plan(rated, limit, True), currency, unit)
     # A known immediate BP payment cannot stand in for unpriced probabilistic rewards.
-    if not index or (expected and expected['expected_bp'] == expected['guaranteed_bp']
-                     and any(reward.partial for _, reward in rated)):
+    if expected and expected['expected_bp'] == expected['guaranteed_bp'] and any(
+            reward.expected is None or reward.partial for _, reward in rated):
         expected, expected_sources = None, set()
     unpriced = [{'name': product['name'], 'url': shop_product_url(product['id'])}
                 for product, reward in rated if reward.expected is None]
-    special = special_shop_plans(events, fc_limit, rewards)
+    special = special_shop_plans(events, limit, rewards) if events else []
     partial = partial or any(reward.partial for _, reward in rated)
     if index and (expected or any(event['plan'] for event in special)):
         sources.append({'title': '넥슨 공식 보상 정보', 'url': ODDS})
     if any(event['plan'] for event in special) or any(url.startswith(DATACENTER) for url in floor_sources | expected_sources):
         sources.append({'title': '넥슨 데이터센터 기준가', 'url': DATACENTER + '/DataCenter/PlayerStat'})
-    item_estimates = [{'name': p['name'], 'price_fc': p['price'], 'url': shop_product_url(p['id']),
+    item_estimates = [{'name': p['name'], 'price': p['price'], 'url': shop_product_url(p['id']),
+                       **({'price_fc': p['price']} if currency == 'FC' else {}),
                        'expected_bp': str(int(r.expected)), 'estimated': r.estimated, 'incomplete': r.partial}
                       for p, r in sorted(rated, key=lambda pair: pair[1].expected or 0, reverse=True) if r.expected and r.expected > 0]
     return {'answer': '', 'sources': sources, 'shop_comparison': {**result, 'status': 'ready', 'partial': partial,
-            'fc_budget': fc_limit, 'candidate_count': len(candidates), 'unpriced_count': len(unpriced), 'unpriced': unpriced,
+            'spend_budget': limit, **({'fc_budget': limit} if currency == 'FC' else {}),
+            'candidate_count': len(candidates), 'unpriced_count': len(unpriced), 'unpriced': unpriced,
             'item_estimates': item_estimates, 'guaranteed': floor, 'expected': expected, 'special': special}}

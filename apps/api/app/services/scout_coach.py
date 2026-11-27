@@ -10,8 +10,10 @@ from uuid import uuid4
 from app.services.attack_scout import chat_attack_summary, recommend_attack
 from app.services.attack_search import start_search
 from app.services.cache import CacheClient
-from app.services.scout_attack_chat import attack_followup, attack_settings, parse_budget, prefers_gold_grades
+from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades
 from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup
+from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
+from app.services.scout_currency import coupon_answer, currency_answer
 from app.services.scout_insights import ranker_insight, trend_insight
 from app.services.scout_inference import CoachUnavailable, infer, model_name, remote_enabled
 from app.services.scout_lineup import describe_lineup, lineup_question, parse_formation
@@ -22,8 +24,9 @@ from app.services.scout_shop import shop_answer, shop_question
 from app.services.scout_price import format_bp
 from app.services.scout_traits import advise_trait, trait_addition_question
 from app.services.scout_tactics import crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics, tactic_question
+from app.services.scout_training import training_answer, training_request
 from app.services.scout_upgrade import grade_policy, upgrade_question, upgrade_settings
-from app.services.squad_feed import get_public_feed
+from app.services.squad_feed import SquadFeedError, get_public_feed
 from app.services.squad_scout import METRIC_PRIORITIES, recommend_replacements
 
 
@@ -313,63 +316,89 @@ def _empty_recommendation(result: dict, grades: str | None = None) -> str:
 
 def answer(feed_id: str | None, context_key: str | None, message: str, conversation_key: str | None = None,
            analysis_key: str | None = None) -> dict:
+    message, new_topic = split_new_topic(message)
+    session = {} if new_topic else _load(conversation_key)
+    previous_training = session.get('training_coach')
+    base = {'model': model_name(), 'timings_ms': {}, 'sources': [], 'conversation': None}
+    if coupon := coupon_answer(message):
+        return {**base, **coupon}
     if shop_question(message):
-        return {'model': model_name(), 'timings_ms': {}, **shop_answer(message)}
-    if guide := guide_answer(message):
-        return {'model': model_name(), 'timings_ms': {}, **guide}
-    context = _load(context_key)
+        return {**base, **shop_answer(message)}
+    if currency := currency_answer(message):
+        return {**base, **currency}
+    training = training_request(message, None)
+    if not training and (guide := guide_answer(message)):
+        return {**base, **guide}
+    standalone = _clear_intent(message, 0) if not training else None
+    if previous_training and (standalone in (None, 'change')) and (
+            not training or training.get('clarify_topic') or training['personal'] and not training['position']):
+        training = training_request(message, previous_training) or training
+    if training:
+        snapshot = None
+        if training['personal'] and training['position'] and feed_id:
+            try:
+                snapshot = get_public_feed(feed_id)
+            except SquadFeedError:
+                snapshot = {}
+        reply = {**base, **training_answer(training, snapshot)}
+        if not training.get('clarify_topic'):
+            reply['conversation'] = _store({'training_coach': training})
+        return reply
+
+    context = {} if new_topic else _load(context_key)
     settings = context.get('settings')
     if settings and settings['feed_id'] != feed_id:
         settings = None
+    candidates = context['result']['candidates'] if settings else []
+    candidate_context = context_key if settings else None
+    number = _candidate_number(message, candidates)
+    linked_candidate = candidate_followup(message, standalone, bool(session), number) if settings else None
+    if not linked_candidate:
+        settings, candidates, number = None, [], 0
+    followup = None if linked_candidate else settings_followup(message, standalone, session, feed_id)
+    clear_intent = linked_candidate or followup or standalone
     analysis_key = analysis_key or (settings or {}).get('analysis_key')
     profile = _load(analysis_key)
     if feed_id and profile.get('feed_id') not in (None, feed_id):
         profile = {}
     plans = review_choices(profile.get('ranker', {}))
-    candidates = context['result']['candidates'] if settings else []
     traits = mentioned_traits(message)
-    number = _candidate_number(message, candidates)
-    clear_intent = _clear_intent(message, number)
     if clear_intent == 'crossing_tactics':
-        return {'model': model_name(), 'timings_ms': {}, 'answer': '', 'tactics': crossing_tactics(profile, message),
+        return {**base, 'answer': '', 'tactics': crossing_tactics(profile, message),
                 'sources': [{'title': '넥슨 팀·개인 전술 안내', 'url': 'https://fconline.nexon.com/news/notice/view?n4ArticleSN=4279'}]}
     if clear_intent == 'tactics':
         text, tactics = recommend_tactics(feed_id, profile, message)
-        return {'model': model_name(), 'timings_ms': {}, 'sources': [], 'answer': text, 'tactics': tactics}
+        return {**base, 'answer': text, 'tactics': tactics}
     if clear_intent == 'trait_advice':
-        return {'model': model_name(), 'timings_ms': {}, **advise_trait(message, traits)}
+        return {**base, **advise_trait(message, traits)}
     if clear_intent == 'patch':
-        return {'model': model_name(), 'timings_ms': {}, **patch_answer(message, traits)}
+        return {**base, **patch_answer(message, traits)}
     if clear_intent in ('ranker_insight', 'trend_insight'):
         result = ranker_insight if clear_intent == 'ranker_insight' else trend_insight
         text, insight = result(profile, message)
-        return {'model': model_name(), 'timings_ms': {}, 'sources': [], 'answer': text, 'insight': insight}
-    session = _load(conversation_key)
-    last_attack = session.get('attack_settings')
+        return {**base, 'answer': text, 'insight': insight}
+    last_attack = session.get('attack_settings') if followup == 'attack_compare' else None
+    last_upgrade = session.get('upgrade_settings') if followup == 'upgrade' else None
     original_comparison = session.get('compare_question')
     saved_cards = session.get('compare_cards')
-    last_upgrade = session.get('upgrade_settings') if session.get('feed_id') == feed_id else None
-    if settings is None and last_upgrade is not None and clear_intent in (None, 'change') and not number and (
-            parse_budget(message) or grade_policy(message) is not None or prefers_gold_grades(message) or re.search(r'예산|더\s*써|비싼\s*카드', message)
-            or any(position in message.upper().split() for position in ('LM', 'RM', 'LS', 'RS', 'CB', 'GK'))):
-        clear_intent = 'upgrade'
+    grade = shared_grade_followup(message) if not clear_intent else None
     if clear_intent is None and original_comparison and not saved_cards and (refined := refine_comparison(original_comparison, message)):
         clear_intent, message = 'card_compare', refined
-    grade = shared_grade_followup(message) if saved_cards and original_comparison else None
+    if grade is not None and not (saved_cards and original_comparison):
+        return {**base, 'answer': '어느 두 카드를 비교할까요? 선수 이름과 시즌을 알려주면 같은 강화 단계로 비교할게요.'}
+    if clear_intent is None and ambiguous_followup(message):
+        return {**base, 'conversation': conversation_key if session else None,
+                **({'candidate_context': candidate_context} if candidate_context and not session else {}),
+                'answer': '어떤 대상을 말씀하시나요? 선수 이름, 포지션, 전술처럼 확인할 부분을 짧게 알려주세요.'}
+
+    confirmed_cards = None
     if grade is not None:
         clear_intent, message = 'card_compare', original_comparison
         confirmed_cards = [(sp_id, grade) for sp_id in saved_cards]
         decision, timings = {'intent': 'card_compare', 'focus': session.get('compare_focus')}, {}
-    elif (settings is None and last_attack is not None and clear_intent in (None, 'change') and not number
-          and '교체' not in message and attack_followup(message)):
-        confirmed_cards = None
-        clear_intent = 'attack_compare'
-        decision, timings = {'intent': clear_intent}, {}
     elif clear_intent in ('lineup', 'attack_compare', 'trait_slots', 'upgrade', 'card_compare', 'explain', 'change'):
-        confirmed_cards = None
         decision, timings = {'intent': clear_intent, 'emphasis': _preferred_emphasis(message), 'candidate': 0}, {}
     else:
-        confirmed_cards = None
         try:
             decision, timings = _classify(message, candidates, traits, plans)
         except CoachUnavailable:
@@ -377,7 +406,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                 raise
             decision, timings = {'intent': 'review'}, {}
     intent = clear_intent or decision['intent']
-    reply = {'model': model_name(), 'timings_ms': timings, 'sources': []}
+    reply = {**base, 'timings_ms': timings}
+    if linked_candidate:
+        reply['candidate_context'] = context_key
     if intent == 'card_compare':
         feed = get_public_feed(feed_id) if feed_id else None
         focus = decision.get('focus')

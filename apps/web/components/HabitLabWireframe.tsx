@@ -670,8 +670,8 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     setCoachEntry(entry => entry + 1);
     goToScreen("coach");
   };
-  const prepareCoachQuestion = (message: string) => {
-    setCoachingPrompt({ scope: coachScope, message });
+  const prepareCoachQuestion = (message: string, context?: string) => {
+    setCoachingPrompt({ scope: coachScope, message, context });
     openCoachChat();
   };
   const askAboutAnalysis = scoutEnabled && coachAnalysisKey ? prepareCoachQuestion : undefined;
@@ -1125,7 +1125,7 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
             scoutCoachAnalysis={analysis?.scout_coach_analysis} onOpenScoutCoach={(context, message) => {
               if (!coachFeedId) return;
               setScoutSelection({ feedId: coachFeedId, context, analysisKey: coachAnalysisKey });
-              prepareCoachQuestion(message);
+              prepareCoachQuestion(message, context);
             }} reportPlayers={playerRows} renderReport={() => <>
           {playerRows.length === 0 && (
             <article className="panel">

@@ -202,11 +202,13 @@ def single_card_ref(message: str) -> tuple[int, int] | None:
 
 
 def refine_comparison(original: str, message: str) -> str | None:
-    if not re.fullmatch(r"[\s\d+A-Za-z가-힣.]+", message) or len(message) > 24:
-        return None
     season = re.search(r'(?<!\d)(25|26)\s*FSL', message, re.I)
     grade = _GRADE.search(message)
     if not season and not grade and '금카' not in message:
+        return None
+    remainder = re.sub(r'(?<!\d)(?:25|26)\s*FSL', '', message, flags=re.I)
+    remainder = normalized(_GRADE.sub('', remainder).replace('금카', ''))
+    if not re.fullmatch(r'(?:그럼|그러면)?(?:(?:이야|이에요|으로|로|입니다|이요|요))?', remainder):
         return None
     if season:
         original = re.sub(r'(?<![A-Za-z0-9])FSL(?![A-Za-z0-9])', season[1] + 'FSL', original, flags=re.I)

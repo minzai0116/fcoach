@@ -56,6 +56,43 @@ class ScoutCoachTest(unittest.TestCase):
         self.assertEqual(compare.call_args.kwargs['confirmed_cards'], [(868037576, 10), (877138449, 10)])
         model.assert_not_called()
 
+    def test_new_topic_clears_card_context_and_orphaned_grade_asks_which_cards(self):
+        question = '26FSL 호돈 8강 vs UC 카카 8강 비교해줘'
+        comparison = {'answer': '비교', 'card_comparison': {'cards': [{'sp_id': 1}, {'sp_id': 2}]}}
+        with (patch.object(scout_coach, 'compare_cards', return_value=comparison) as cards,
+              patch.object(scout_coach, '_ask_model') as model,
+              patch.object(scout_coach, 'patch_answer', return_value={'answer': '최근 패치'})):
+            first = scout_coach.answer(None, None, question)
+            ambiguous = scout_coach.answer(None, None, '그럼 어떤 게 더 좋아요?', first['conversation'])
+            switched = scout_coach.answer(None, None, '최근 패치 내용 알려줘', ambiguous['conversation'])
+            orphaned = scout_coach.answer(None, None, '그럼 둘 다 10강이면?', switched['conversation'])
+        self.assertIn('어떤 대상', ambiguous['answer'])
+        self.assertEqual(ambiguous['conversation'], first['conversation'])
+        self.assertIsNone(switched['conversation'])
+        self.assertIn('어느 두 카드', orphaned['answer'])
+        cards.assert_called_once()
+        model.assert_not_called()
+
+    def test_upgrade_reuses_budget_only_for_a_linked_followup_on_the_same_feed(self):
+        feed = {'players': [
+            {'sp_id': 7, 'name': '왼쪽 선수', 'position': 'LM', 'grade': 10, 'lineup_role': 'starter'},
+            {'sp_id': 8, 'name': '오른쪽 선수', 'position': 'RM', 'grade': 10, 'lineup_role': 'starter'},
+        ]}
+        with (patch.object(scout_coach, 'get_public_feed', return_value=feed),
+              patch('app.services.scout_upgrade.named_affiliation', return_value=None),
+              patch.object(scout_coach, '_recommend', return_value={'grade_range': (8, 10), 'candidates': []}) as recommend,
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer('feed-1', None, 'LM 패스 우선으로 보강해줘. 예산 30억')
+            scout_coach.answer('feed-1', None, '그럼 예산만 50억으로 바꿔줘', first['conversation'])
+            scout_coach.answer('feed-1', None, '같은 조건에서 RM 보강해줘', first['conversation'])
+            scout_coach.answer('feed-1', None, 'RM 보강해줘', first['conversation'])
+            scout_coach.answer('feed-2', None, '같은 조건에서 RM 보강해줘', first['conversation'])
+        settings = [call.args[0] for call in recommend.call_args_list]
+        self.assertEqual([(row['position'], row['budget']) for row in settings],
+                         [('LM', 3_000_000_000), ('LM', 5_000_000_000), ('RM', 3_000_000_000), ('RM', None), ('RM', None)])
+        self.assertEqual(settings[1]['priority'], 'pass')
+        model.assert_not_called()
+
     def test_analysis_insights_use_recorded_totals_and_ranker_group(self):
         metric = {'id': 'passing:overall', 'label': '전체 패스 성공률', 'direction': 'higher', 'unit': 'rate'}
         own = {**metric, 'value': .64, 'matches': 4}

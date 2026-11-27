@@ -177,6 +177,25 @@ class AttackScoutTest(unittest.TestCase):
                              {'budget': 1_050_000_000_000, 'grade': 11, 'focus': 'both', 'color_ids': [2002], 'formation': '4-2-2-2',
                               'trait_codes': [scout.HEARTS], 'preferred_trait': scout.HEARTS})
 
+    def test_new_attack_requests_reset_inherited_conditions_and_card_prices_do_not_research(self):
+        catalog = {'colors': [{'id': 1016, 'name': 'FC 바르셀로나'}], 'defaults': [1016]}
+        with (patch.object(scout_attack_chat, 'comparison_colors', return_value=catalog),
+              patch.object(scout_coach, 'recommend_attack', return_value={'lineups': []}) as recommend,
+              patch.object(scout_coach, '_ask_model', return_value=({'intent': 'unknown'}, {}))):
+            first = scout_coach.answer(None, None, '4-2-2-2 바르사 공격진 9강 두심 우선으로 100억에 짜줘')
+            scout_coach.answer(None, None, '그럼 4-1-2-3으로 바꿔줘', first['conversation'])
+            switched = scout_coach.answer(None, None, '11강 호돈 시세 알려줘', first['conversation'])
+            fresh = scout_coach.answer(None, None, '4-1-2-3 공격진을 추천해줘', first['conversation'])
+            reset = scout_coach.answer(None, None, '앞 질문과 별개로, 같은 조건에서 공격진 다시 추천해줘', first['conversation'])
+        self.assertIsNone(switched['conversation'])
+        self.assertNotIn('attack', switched)
+        self.assertIn('구매 예산', fresh['answer'])
+        self.assertIn('구매 예산', reset['answer'])
+        self.assertEqual(recommend.call_count, 2)
+        self.assertEqual(recommend.call_args.kwargs['formation'], '4-1-2-3')
+        self.assertEqual(recommend.call_args.kwargs['grade'], 9)
+        self.assertEqual(recommend.call_args.kwargs['budget'], 10_000_000_000)
+
     def test_hearts_only_question_favors_registered_positions_without_speedster(self):
         team = [{'id': 1003, 'name': '첼시'}]
         rows = [

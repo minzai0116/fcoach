@@ -87,7 +87,8 @@ def upgrade_settings(feed: dict, message: str, profile: dict, previous: dict | N
     requested = next((priority for phrase, priority in _PREFERENCE.items()
                       if re.search(phrase + r'.{0,6}(?:우선|보강|개선|안좋|낮)', text)
                       or re.search(r'(?:보강|개선).{0,4}' + phrase, text)), None)
-    priority = requested or METRIC_PRIORITIES.get(evidence) or _ROLE_PRIORITIES[role]
+    previous_priority = previous.get('priority') if (previous.get('sp_id'), previous.get('position')) == (sp_id, position) else None
+    priority = requested or previous_priority or METRIC_PRIORITIES.get(evidence) or _ROLE_PRIORITIES[role]
     changes = re.search(r'(?:특성팀컬러|특성팀캐미).{0,10}(?:허용|상관없|포기|바뀌어도|바꿔도|변경해도)', text)
     preserve = re.search(r'(?:특성팀컬러|특성팀캐미).{0,10}(?:유지|그대로)', text)
     traits = mentioned_traits(message)

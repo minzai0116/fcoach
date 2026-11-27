@@ -70,17 +70,30 @@ def _team_selection(message: str, catalog: dict, prior: list[int] | None) -> tup
 
 
 def attack_followup(message: str) -> bool:
-    if parse_formation(message) or _AMOUNT_WORD.search(message) or _GRADE.search(message) or _RANGE.search(message):
-        return True
-    if re.search(r'금카|백금|우선|다시|팀컬러|팀캐미|비주류', message):
-        return True
     text = normalized(message)
-    if _TRAIT_MENTION.search(text) and re.search(r'넣|바꿔|적용|(?:으)?로만|같이|말고', text):
-        return True
-    if len(message) > 18:
+    if re.search(r'시세|얼마|효과|발동|패치|훈련코치|확률|장단점|추천이유|어때|적용돼', text):
         return False
-    text = re.sub(r'^(?:그럼|이번엔)|(?:으로|로)(?:만|바꿔줘)?$|(?:만|도)$', '', text)
-    return text in _TRAIT_NAMES or text in _team_tokens(comparison_colors())
+    if _TRAIT_MENTION.search(text) and re.search(r'넣|바꿔|(?:으)?로만|같이|말고|우선', text):
+        return True
+    if _ALL_COLORS.search(text) or _AUTO_COLORS.search(text) or re.fullmatch(
+            r'(?:그럼|이번엔)?(?:인기|기본)(?:팀컬러|팀캐미|팀)(?:로|으로)?(?:다시)?', text):
+        return True
+
+    # An amount or grade can be part of an unrelated question about an individual card.
+    residual = normalized(_GRADE.sub('', _RANGE.sub('', message)))
+    if formation := parse_formation(message):
+        residual = residual.replace(formation.replace('-', ''), '', 1)
+    residual = re.sub(r'(?:\d+조(?:\d+억)?|\d+억)(?:bp)?|금카|백금', '', residual)
+    residual = re.sub(r'^(?:그럼|그러면|이번엔)|(?:구매)?예산(?:은|을|도|만)?|공격진|같은(?:조건|기준|예산)|그대로', '', residual)
+    residual = re.sub(r'(?:으로|로)?(?:다시)?(?:짜줘|찾아줘|추천해줘|바꿔줘|늘려줘|낮춰줘|해줘)$', '', residual)
+    residual = re.sub(r'(?:이하|까지)?(?:으로|로|은|는|도|만|이면|면)?(?:다시)?$', '', residual)
+    if not residual:
+        return bool(parse_formation(message) or _AMOUNT_WORD.search(message) or _GRADE.search(message)
+                    or _RANGE.search(message) or re.search(r'금카|백금', text))
+    if residual in _TRAIT_NAMES:
+        return True
+    return bool(len(residual) <= 14 and not re.search(r'뭐|어떤|언제|왜|고마|감사', residual)
+                and residual in _team_tokens(comparison_colors()))
 
 
 def attack_settings(message: str, previous: dict | None) -> tuple[dict, str | None]:

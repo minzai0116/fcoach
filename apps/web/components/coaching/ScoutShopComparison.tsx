@@ -3,7 +3,7 @@ import styles from "./SquadScoutPanel.module.css";
 
 type ShopLine = { name: string; quantity: number; url?: string; unit_fc?: number };
 type Plan = {
-  paid_won: number; remaining_fc: number; spent_fc: number; guaranteed_bp: string; expected_bp: string | null;
+  remaining_amount?: number; spent_amount?: number; spent_fc?: number; guaranteed_bp: string; expected_bp: string | null;
   estimated?: boolean; incomplete?: boolean; items: ShopLine[];
 };
 type Special = {
@@ -11,10 +11,12 @@ type Special = {
   plan: { expected_bp: string; estimated: boolean; spent_fc: number; items: ShopLine[]; note: string;
     details: { label: string; text?: string; bp?: string }[] } | null;
 };
-type ItemEstimate = { name: string; url: string; price_fc: number; expected_bp: string; estimated: boolean; incomplete: boolean };
+type ItemEstimate = { name: string; url: string; price?: number; price_fc?: number; expected_bp: string; estimated: boolean; incomplete: boolean };
 export type ShopComparison = {
-  status: "ready" | "maintenance" | "unavailable" | "no_topup";
-  budget_won: number; checked_at: string; fc_budget?: number;
+  status: "ready" | "maintenance" | "unavailable" | "no_topup" | "no_products";
+  budget_won?: number; checked_at: string; fc_budget?: number;
+  budget_amount?: number; budget_unit?: "KRW" | "FC" | "MC" | "MP" | "CASH";
+  spend_budget?: number; spend_unit?: "FC" | "MC" | "MP";
   guaranteed: Plan | null; expected: Plan | null; partial: boolean;
   unpriced?: { name: string; url: string }[];
   item_estimates?: ItemEstimate[];
@@ -40,6 +42,12 @@ function ShopItems({ items }: { items: ShopLine[] }) {
 }
 
 export function ScoutShopComparison({ data }: { data: ShopComparison }) {
+  const unit = data.spend_unit ?? "FC";
+  const budget = number.format(data.budget_amount ?? data.budget_won ?? 0);
+  const charged = data.budget_unit === "KRW" || data.budget_unit === "CASH" || data.budget_unit === undefined;
+  const title = charged
+    ? data.budget_unit === "CASH" ? `${budget} 넥슨캐시 예산 비교` : `${budget}원 예산 비교`
+    : `보유 ${budget} ${unit} 비교`;
   const categories = [
     { label: "일반 패키지", kind: "retail", plan: data.expected, url: "" },
     ...(data.special ?? []),
@@ -50,11 +58,11 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
   }, 0n);
   return <section className={styles.shopComparison} aria-label="웹샵 상품 비교">
     <div className={styles.shopHeading}>
-      <h3>{number.format(data.budget_won)}원 예산 비교</h3>
+      <h3>{title}</h3>
       <span>{checkedAt.format(new Date(data.checked_at))} 확인</span>
     </div>
     {data.status === "ready" && <>
-      <p>최대 <strong>{number.format(data.fc_budget ?? 0)} FC</strong> · 일반 충전 · 기존 보유분과 개인 할인 제외</p>
+      {charged && <p>최대 <strong>{number.format(data.spend_budget ?? data.fc_budget ?? 0)} FC</strong> · 일반 충전 · 개인 할인 제외</p>}
       <div className={styles.shopPlans}>
         {categories.map(({ label, kind, plan, url }) => {
           const leading = categories.length > 1 && highest > 0n && categories.every(row => row.plan) &&
@@ -67,7 +75,9 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
             {plan ? <>
               <strong className={styles.shopAmount}>{expectedText(plan)}</strong>
               {"incomplete" in plan && plan.incomplete && <p>가치를 확인한 보상 기준</p>}
-              <p>{number.format(plan.spent_fc)} FC 사용</p>
+              <p>{number.format(("spent_amount" in plan ? plan.spent_amount : undefined) ?? plan.spent_fc ?? 0)} {unit} 사용
+                {"remaining_amount" in plan && !charged && plan.remaining_amount !== undefined && <> · {number.format(plan.remaining_amount)} {unit} 남음</>}
+              </p>
               {"details" in plan && <dl className={styles.shopDetails}>
                 {plan.details.map(detail => <div key={detail.label}><dt>{detail.label}</dt>
                   <dd>{detail.text}{detail.text && detail.bp && " · "}{detail.bp && expectedText({ expected_bp: detail.bp, estimated: true })}</dd>
@@ -92,7 +102,7 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
         <summary>일반 상품별 기댓값</summary>
         <ul className={styles.shopItems}>{data.item_estimates.map(item => <li key={item.url}>
           <div><a href={item.url} target="_blank" rel="noreferrer">{item.name}</a>
-            <p>{number.format(item.price_fc)} FC{item.incomplete && " · 확인된 보상만"}</p>
+            <p>{number.format(item.price ?? item.price_fc ?? 0)} {unit}{item.incomplete && " · 확인된 보상만"}</p>
           </div>
           <strong>{expectedText(item)}</strong>
         </li>)}</ul>

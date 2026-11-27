@@ -427,10 +427,7 @@ def card_ranker_appearances(sp_id: int) -> dict | None:
     return result or None
 
 
-def acquired_trait_usage(sp_id: int) -> dict | None:
-    key = f'squad-scout:acquired-traits:v1:{sp_id}'
-    if (cached := _cache.get_json(key)) is not None:
-        return cached if cached['traits'] else None
+def _coach_helper_data(path: str, filters: dict) -> dict | None:
     try:
         with requests.Session() as session:
             page = session.get(COACH_HELPER_URL, timeout=(2, 3), allow_redirects=False)
@@ -438,8 +435,8 @@ def acquired_trait_usage(sp_id: int) -> dict | None:
             token = session.cookies.get('_dpvmTldhsfkdls_xhfptm')
             if page.status_code != 200 or not token:
                 return None
-            response = session.post(BASE + '/datacenter/CoachHelperRecommendCoachListForPlayer',
-                                    data={'n8SpId': sp_id, '__RequestVerificationToken': token},
+            response = session.post(BASE + '/datacenter/' + path,
+                                    data={**filters, '__RequestVerificationToken': token},
                                     headers={'Referer': COACH_HELPER_URL, 'X-Requested-With': 'XMLHttpRequest'},
                                     timeout=(2, 3), allow_redirects=False)
             if response.status_code != 200:
@@ -447,16 +444,24 @@ def acquired_trait_usage(sp_id: int) -> dict | None:
             payload = response.json()
     except (requests.RequestException, ValueError):
         return None
-    if not isinstance(payload, dict):
-        return None
-    data = payload.get('ResultData', payload)
-    if not isinstance(data, dict) or not isinstance(data.get('TraitList_8'), list):
-        return None
+    data = payload.get('ResultData', payload) if isinstance(payload, dict) else None
+    return data if isinstance(data, dict) else None
+
+
+def _coach_updated_at(data: dict) -> str | None:
     updated_at = data.get('updatedate')
     try:
-        if not isinstance(updated_at, str) or datetime.fromisoformat(updated_at).tzinfo is None:
-            return None
+        return updated_at if isinstance(updated_at, str) and datetime.fromisoformat(updated_at).tzinfo is not None else None
     except ValueError:
+        return None
+
+
+def acquired_trait_usage(sp_id: int) -> dict | None:
+    key = f'squad-scout:acquired-traits:v1:{sp_id}'
+    if (cached := _cache.get_json(key)) is not None:
+        return cached if cached['traits'] else None
+    data = _coach_helper_data('CoachHelperRecommendCoachListForPlayer', {'n8SpId': sp_id})
+    if not data or not isinstance(data.get('TraitList_8'), list) or not (updated_at := _coach_updated_at(data)):
         return None
 
     traits = []
@@ -471,3 +476,39 @@ def acquired_trait_usage(sp_id: int) -> dict | None:
     result = {'updated_at': updated_at, 'traits': sorted(traits, key=lambda trait: trait['rank'])}
     _cache.set_json(key, result, ttl_sec=600)
     return result if traits else None
+
+
+def training_coach_usage(position: str) -> dict | None:
+    key = f'squad-scout:training-coach:v1:{position}'
+    if (cached := _cache.get_json(key)) is not None:
+        return cached or None
+    data = _coach_helper_data('CoachHelperRecommendCoachList', {'n4PositionNo': POSITIONS.index(position)})
+    if not data or not isinstance(data.get('GroupList'), list) or not (updated_at := _coach_updated_at(data)):
+        return None
+
+    names = labels()['training']
+    combinations = []
+    for row in data['GroupList']:
+        if not isinstance(row, dict) or not isinstance(ids := row.get('ids'), list) or len(ids) != 3:
+            continue
+        codes = [str(item.get('id')) for item in ids if isinstance(item, dict)]
+        ratio, rank = row.get('ratio'), row.get('rank')
+        if (len(set(codes)) != 3 or any(code not in names for code in codes)
+                or type(ratio) not in (int, float) or not 0 < ratio <= 1
+                or type(rank) is not int or not 1 <= rank <= 5):
+            continue
+        combinations.append({'codes': [int(code) for code in codes], 'ratio': ratio, 'rank': rank})
+    if not combinations:
+        _cache.set_json(key, {}, ttl_sec=60)
+        return None
+    result = {'updated_at': updated_at, 'combinations': sorted(combinations, key=lambda row: row['rank'])}
+    _cache.set_json(key, result, ttl_sec=600)
+    return result
+
+
+def training_coach_usages(positions: tuple[str, ...]) -> dict:
+    if len(positions) == 1:
+        position = positions[0]
+        return {position: training_coach_usage(position)}
+    pending = {position: _pick_pool.submit(training_coach_usage, position) for position in positions}
+    return {position: future.result() for position, future in pending.items()}

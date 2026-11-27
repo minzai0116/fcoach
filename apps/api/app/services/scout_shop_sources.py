@@ -26,7 +26,7 @@ _POOL = ThreadPoolExecutor(max_workers=6)
 
 _DATE = r'(?:(?P<year>20\d{2})\s*\.\s*)?(?P<month>\d{1,2})\s*\.\s*(?P<day>\d{1,2})\s*\.?\s*(?:\([^)]{1,3}\)\s*)?(?P<hour>\d{1,2}):(?P<minute>\d{2})'
 _SALE = re.compile(_DATE + r'\s*~\s*(?P<end>' + re.sub(r'\(\?P<[^>]+>', '(?:', _DATE) + r')?')
-_PRICE = re.compile(r'(?<![\d,])([\d,]+)\s*(CASH|FC)\b', re.I)
+_PRICE = re.compile(r'(?<![\d,])([\d,]+)\s*(CASH|FC|MC|MP)\b', re.I)
 _RESTRICTED_NAME = re.compile(r'멤버십|신규\s*[·/·]?\s*복귀|복귀\s*전용|VIP|쿠폰\s*전용', re.I)
 
 
@@ -90,7 +90,7 @@ def _product(page: BeautifulSoup, product_id: int) -> dict | None:
     except ValueError:
         return None
     header = text[:match.start()].strip()
-    after_period = text[match.end():].split('수량', 1)[0].split('총 금액', 1)[0]
+    after_period = re.split(r'수량|총 금액|적립 마일리지', text[match.end():], maxsplit=1)[0]
     prices = list(_PRICE.finditer(after_period[:300]))
     if not prices:
         return None
@@ -164,10 +164,10 @@ def _listed_products(tab: int) -> tuple[set[int], bool]:
 
 
 def active_products(now: datetime) -> tuple[list[dict], bool, str]:
-    key = 'scout-shop:catalog:v2'
+    key = 'scout-shop:catalog:v3'
     cached = _CACHE.get_json(key)
     if cached is None:
-        sale, topups = _POOL.map(_listed_products, (1, 2))
+        sale, topups, mileage = _POOL.map(_listed_products, (1, 2, 3))
         if not sale[0] and sale[1]:
             raise ShopSourceError('공식 웹샵의 판매 목록에서 상품을 확인하지 못했어요.')
 
@@ -177,9 +177,9 @@ def active_products(now: datetime) -> tuple[list[dict], bool, str]:
             except ShopSourceError:
                 return None
 
-        checked = list(_POOL.map(detail, sorted(sale[0] | topups[0])))
+        checked = list(_POOL.map(detail, sorted(sale[0] | topups[0] | mileage[0])))
         cached = {'products': [product for product in checked if product],
-                  'partial': sale[1] or topups[1] or any(product is None for product in checked),
+                  'partial': sale[1] or topups[1] or mileage[1] or any(product is None for product in checked),
                   'checked_at': now.isoformat(timespec='seconds')}
         if not cached['products']:
             raise ShopSourceError('공식 웹샵 상품 상세에서 가격과 판매 기간을 확인하지 못했어요.')

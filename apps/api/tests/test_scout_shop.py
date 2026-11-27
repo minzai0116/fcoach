@@ -103,6 +103,46 @@ class ScoutShopTest(TestCase):
         self.assertIsNone(result['expected'])
         self.assertEqual(result['guaranteed']['guaranteed_bp'], '500000')
 
+    def test_owned_fc_and_mileage_use_exact_currency_without_topup(self):
+        rows = [product(519225, '5,000 (+400) FC', 50_000, currency='CASH', fc=5400),
+                product(900001, 'BP 카드 100만', 5500, limit=1),
+                product(900002, 'BP 카드 300만', 5000, currency='MP', limit=1)]
+        with (patch.object(shop, 'active_products', return_value=(rows, False, '2026-11-27T18:00:00+09:00')),
+              patch.object(shop, '_published_sources', return_value={}),
+              patch.object(shop, 'probability_index', return_value={}),
+              patch.object(shop, '_topups') as topups,
+              patch.object(shop, 'available_special_shops', return_value=[]) as events,
+              patch.object(scout_coach, '_ask_model') as model):
+            fc = scout_coach.answer(None, None, '5500fc로 뭐사는게 좋을까?')['shop_comparison']
+            mp = scout_coach.answer(None, None, '5천 마일리지로 뭐 살까?')['shop_comparison']
+            mc = scout_coach.answer(None, None, '5500MC로 뭐 살까?')
+        self.assertEqual((fc['budget_unit'], fc['fc_budget'], fc['expected']['spent_fc']), ('FC', 5500, 5500))
+        self.assertEqual((fc['expected']['paid_won'], fc['expected']['topups']), (0, []))
+        self.assertEqual((mp['budget_unit'], mp['guaranteed']['spent_amount'], mp['guaranteed']['guaranteed_bp']),
+                         ('MP', 5000, '3000000'))
+        self.assertEqual(mc['shop_comparison']['status'], 'no_products')
+        self.assertIn('FC 온라인 M 게임 내 상점', mc['answer'])
+        topups.assert_not_called()
+        events.assert_called_once()
+        model.assert_not_called()
+
+    def test_wallet_parser_recognizes_units_without_routing_bp_squads_to_the_shop(self):
+        for prompt, budget in [('5,500 에프씨로 뭐 살까?', ('FC', 5500)), ('MP 1만 2천으로 뭐 사?', ('MP', 12000)),
+                               ('넥슨 캐시 5만으로 충전', ('CASH', 50000)), ('5만 원으로 뭐 사?', ('KRW', 50000))]:
+            with self.subTest(prompt=prompt):
+                self.assertTrue(shop.shop_question(prompt))
+                self.assertEqual(shop._shop_budget(prompt), budget)
+        self.assertIsNone(shop._shop_budget('5500 FC와 3만 원으로 뭐 사?'))
+        self.assertFalse(shop.shop_question('100억 BP로 4-1-2-3 공격진 짜줘'))
+        self.assertFalse(shop.shop_question('MC 시즌 호돈 특징 뭐야?'))
+
+    def test_mileage_price_parsing_does_not_read_fc_rewards_as_cash(self):
+        page = BeautifulSoup('''<h1>BP 카드 500만</h1>
+            <p>2026.11.05(목) 08:00 ~ 2027.01.01(금) 00:00</p><p>10,000 MP</p>
+            <p>적립 마일리지 500 FC</p><button>구매하기</button>''', 'lxml')
+        row = sources._product(page, 12345)
+        self.assertEqual((row['price'], row['currency'], row['fc']), (10000, 'MP', None))
+
     def test_30k_recommendation_uses_full_card_prices_without_exposing_odds(self):
         rows = [product(519225, '3,000 (+180) FC', 30_000, currency='CASH', fc=3180),
                 product(519224, '1,000 (+40) FC', 10_000, currency='CASH', fc=1040),

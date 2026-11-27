@@ -1,0 +1,123 @@
+"""Currency and transfer-fee coupon answers backed by official FC Online guides."""
+
+import re
+from datetime import datetime, timedelta
+
+from app.services.scout_coupon_events import EVENT_LIST, EVENTS, cached_routes
+from app.services.scout_notices import normalized
+from app.services.scout_shop_sources import KST, SHOP
+
+
+NEXON = 'https://fconline.nexon.com'
+FEE_GUIDE = f'{NEXON}/news/guide/view?n4articlesn=95'
+PERIOD_GUIDE = f'{NEXON}/news/notice/view?n4ArticleSN=6083'
+MILEAGE_GUIDE = f'{NEXON}/news/notice/view?n4ArticleSN=6073'
+COACH_GUIDE = f'{NEXON}/news/guide/view?n4articlesn=156'
+COIN_GUIDE = f'{EVENTS}/agent/reward/261029CSTU'
+TOKEN_GUIDE = f'{EVENTS}/261029/s/EVOClassRewards'
+CURRENCY_ALIASES = {
+    'fc': 'FC', '에프씨': 'FC', '에프시': 'FC', 'mc': 'MC', '엠씨': 'MC', '엠시': 'MC',
+    'mp': 'MP', '마일리지': 'MP', 'bp': 'BP', '비피': 'BP', 'cp': 'CP', '씨피': 'CP',
+    'tc': 'TC', '티씨': 'TC', 'sc': 'SC', '에스씨': 'SC', 'gp': 'GP', 'gc': 'GC',
+    '넥슨캐시': 'CASH', '넥슨 캐시': 'CASH',
+}
+_CURRENCY = re.compile(r'(?<![a-z])(' + '|'.join(CURRENCY_ALIASES) + r')(?![a-z])', re.I)
+
+# Each tuple records verified participation, claim and item-use deadlines, in KST.
+_COUPON_ROUTES = (
+    ('한 칸 더!', 50, '포인트 교환소에서 400P 사용 · 1회', '2026-11-26T12:00', '2026-12-24', '2026-12-31', '2027-01-01', '/261126/s/OneMoreReward'),
+    ('한 칸 더!', 100, '포인트 교환소에서 600P 사용 · 1회', '2026-11-26T12:00', '2026-12-24', '2026-12-31', '2027-01-01', '/261126/s/OneMoreReward'),
+    ('선수 키우기', 30, '반복·특별 미션으로 500P 달성', '2026-11-12T11:45', '2026-12-10', '2026-12-17', '2026-12-17', '/261112/PlayerRaising'),
+    ('Road to the Final', 100, '인게임 이벤트 상점에서 우승 보너스 토큰 2개 교환 · 계정당 1회', '2026-11-26T12:00', '2026-12-24T09:00', '2026-12-24T09:00', '2027-01-01', '/261126/s/RTTFRewards'),
+    ('프리미엄 PC방 누적 접속', 30, '프리미엄 PC방에서 10시간 누적 접속', '2026-10-29', '2026-12-10', '2026-12-17', '2027-01-07', '/261029/s/JoinReward'),
+    ('프리미엄 PC방 누적 접속', 40, '프리미엄 PC방에서 30시간 누적 접속', '2026-10-29', '2026-12-10', '2026-12-17', '2027-01-07', '/261029/s/JoinReward'),
+    ('프리미엄 PC방 누적 접속', 50, '프리미엄 PC방에서 60시간 누적 접속', '2026-10-29', '2026-12-10', '2026-12-17', '2027-01-07', '/261029/s/JoinReward'),
+)
+
+
+def _reply(content: str, *sources: tuple[str, str]) -> dict:
+    return {'answer': content, 'game_guide': True,
+            'sources': [{'title': title, 'url': url} for title, url in dict.fromkeys(sources)]}
+
+
+def _date(deadline: str) -> datetime:
+    moment = datetime.fromisoformat(deadline)
+    return moment.replace(tzinfo=KST) if moment.tzinfo is None else moment.astimezone(KST)
+
+
+def _until(deadline: str) -> str:
+    moment = _date(deadline)
+    if not moment.hour and not moment.minute:
+        moment -= timedelta(minutes=1)
+    return f'{moment.month}/{moment.day} {moment:%H:%M}'
+
+
+def coupon_answer(message: str, *, now: datetime | None = None) -> dict | None:
+    text = normalized(message)
+    if not re.search(r'수수료(?:할인)?(?:쿠폰|받|얻)|수쿠|(?:이적시장|수수료).{0,10}쿠폰|(?:판매|팔때).{0,8}쿠폰', text):
+        return None
+    if re.search(r'적용|어디서써|언제써|사용법|쓰는법|계산|실수령|어떻게써|쓰면', text) and not re.search(r'받|얻|획득|구해', text):
+        return _reply('판매가 완료되면 이적시장 거래 목록에서 대금을 받을 때 쿠폰을 선택하세요. 적용 가능한 쿠폰과 할인 후 실수령 BP를 수령 화면에서 확인할 수 있어요.',
+                      ('이적시장 수수료 할인 쿠폰 사용 안내', FEE_GUIDE))
+    now = now or datetime.now(KST)
+    rate = re.search(r'(?<!\d)(100|[1-9]\d?)\s*(?:%|퍼(?:센트)?|프로)', message)
+    sources = []
+    grouped = {}
+    wants_pc = 'pc방' in text or '피시방' in text
+    home_only = bool(re.search(r'집에서|pc방(?:말고|없이)|피시방(?:말고|없이)', text))
+    current = cached_routes()
+    refreshed = {(row[7], row[1]) for row in current}
+    defaults = [row for row in _COUPON_ROUTES if (row[7], row[1]) not in refreshed]
+    for name, percent, action, start, participate, claim, use, path in [*defaults, *current]:
+        pc = 'PC방' in (name + action)
+        if (not _date(start) <= now < min(_date(claim), _date(use))
+                or rate and percent != int(rate[1]) or (home_only and pc) or (wants_pc and not home_only and not pc)):
+            continue
+        grouped.setdefault((name, participate, claim, use), []).append(f'{percent}% · {action}')
+        sources.append((name + ' 공식 보상 안내', EVENTS + path))
+    if not grouped:
+        prefix = f'{rate[1]}% ' if rate else ''
+        return _reply(f'현재 공식 일정에서 확인한 {prefix}쿠폰 중 요청 조건에 맞는 경로가 없어요. 최신 이벤트의 접속·플레이 보상에서 전체 수수료 할인 쿠폰을 확인해 보세요.',
+                      ('넥슨 공식 이벤트 목록', EVENT_LIST))
+    lines = ['이적시장 수수료 쿠폰 획득 경로']
+    for (name, participate, claim, use), actions in grouped.items():
+        timing = (f'참여 {_until(participate)}까지' if now < _date(participate)
+                  else '참여 종료 · 조건을 이미 달성했다면 수령 가능')
+        claim_text = f' · 수령 {_until(claim)}까지' if participate != claim else ''
+        lines.append(f'{name}\n' + '\n'.join(f'• {action}' for action in actions)
+                     + f'\n{timing}{claim_text} · 쿠폰 사용 {_until(use)}까지')
+    return _reply('\n\n'.join(lines), *sources)
+
+
+_CURRENCY_GUIDE = {
+    'FC': ('FC는 PC·웹 상점 상품 구매에 쓰는 재화예요. 기간제 FC는 게임의 재화 버튼이나 웹 상점 마이페이지에서 만료일을 확인할 수 있어요.', ('기간제 FC·MC 안내', PERIOD_GUIDE)),
+    'MC': ('MC는 FC 온라인 M에서 쓰는 재화예요. 게임 내 상점에서 MC 가격을 확인하고, 기간제 MC의 만료일은 모바일 재화 상세에서 확인하세요.', ('기간제 FC·MC 안내', PERIOD_GUIDE)),
+    'MP': ('MP는 상품 구매 시 적립되는 마일리지예요. 공식 웹 상점의 마일리지 상품 탭에서 사용하고, 초기화 일정은 넥슨 공지에서 확인하세요.', ('마일리지 적립·사용 안내', MILEAGE_GUIDE)),
+    'BP': ('BP는 선수 영입에 쓰는 이적시장 재화예요. 선수 판매 대금, 경기·이벤트 보상이나 BP 카드로 얻을 수 있어요.', ('넥슨 신규·복귀 구단주 가이드', f'{NEXON}/news/guide/view?n4articlesn=245')),
+    'CP': ('CP는 훈련코치 즉시 모집 등에 쓰는 코칭 포인트예요. CP 카드가 들어 있는 보상은 이벤트 보상 안내에서 확인할 수 있어요.', ('훈련코치 튜토리얼', COACH_GUIDE)),
+    'TC': ('TC는 클럽하우스 집중훈련과 전술훈련에 쓰는 트레이닝 코인이에요. 스폰서 미션과 이벤트에서 얻을 수 있어요.', ('넥슨 TC 공식 설명', COIN_GUIDE)),
+    'SC': ('SC는 스페셜 코치 성장에 쓰는 재화예요. 이벤트 보상이나 해당 기간의 에이전트 교환 의뢰에서 얻을 수 있어요.', ('넥슨 에이전트 SC 교환 안내', COIN_GUIDE)),
+    'GP': ('GP는 FC 온라인 M 선수 키우기 재화예요. 선수 육성에 쓰이며 해당 선수의 여정이 끝나면 소멸해요.', ('선수 키우기 업데이트', f'{NEXON}/news/notice/view?n4ArticleSN=6367')),
+    'GC': ('GC는 FC 온라인 M 선수 키우기 재화예요. 시즌 성적표·은퇴 보상 등으로 얻고, 훈련장 강화에 사용할 수 있어요.', ('선수 키우기 업데이트', f'{NEXON}/news/notice/view?n4ArticleSN=6367')),
+    'CASH': ('넥슨캐시는 공식 웹 상점에서 FC 충전 등 지원 상품의 결제에 쓰여요. 보유 FC는 “5,500 FC로 뭐 사?”처럼 따로 적어 비교할 수 있어요.', ('넥슨 공식 웹 상점', SHOP)),
+}
+
+
+def currency_answer(message: str) -> dict | None:
+    text = normalized(message)
+    if not re.search(r'재화|뭐|무슨|어디|어떻게|어떻|쓰는|쓰임|용도|받|얻|획득|사용|차이|초기화|모아|모으|모을|교환|바꿀|바꾸|충전|적립|효율|살까', text):
+        return None
+    if re.search(r'선수추천|공격진|스쿼드|보강|전술|패치|강화단계|시즌|클래스', text) or re.search(r'\bvs\b', message, re.I):
+        return None
+    if re.search(r'dna토큰|에보토큰|evo토큰', text):
+        return _reply('EVO DNA 토큰은 이벤트 재료예요. 에이전트에서 대상 24EP·CU 선수를 진화시키거나 인게임 DNA 토큰 상점에서 교환하는 데 써요. 획득과 사용 기한은 이벤트 공지에서 확인하세요.', ('EVO DNA 토큰 보상 안내', TOKEN_GUIDE))
+    if re.search(r'아이콘로드토큰|iconroad토큰', text):
+        return _reply('ICON ROAD 토큰은 이벤트 페이지에서 플레이 기록을 반영해 모으고 ICON ROAD 보상에 사용해요. 인정 경기와 소멸 일정은 이벤트 페이지에서 확인하세요.', ('공식 ICON ROAD', f'{EVENTS}/TheIconRoad'))
+    parts = re.sub(r'FC\s*온라인(?:\s*M)?', '', message, flags=re.I)
+    currencies = list(dict.fromkeys(CURRENCY_ALIASES[m[0].lower()] for m in _CURRENCY.finditer(parts)))
+    if not currencies:
+        return None
+    if currencies == ['BP'] and not re.search(r'bp(?:는|란|가)?(?:뭐|무슨|어디|어떻|얻|받|모|사용|주는)|비피(?:는|란|가)?(?:뭐|어디|어떻|얻|받|모)|재화|획득', text):
+        return None
+    entries = [_CURRENCY_GUIDE[unit] for unit in currencies]
+    return _reply('\n\n'.join(summary for summary, _ in entries), *(source for _, source in entries))

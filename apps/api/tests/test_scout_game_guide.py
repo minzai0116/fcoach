@@ -1,11 +1,68 @@
+from datetime import datetime
 from unittest import TestCase
 from unittest.mock import patch
 
-from app.services import scout_coach
+from bs4 import BeautifulSoup
+from app.models import ScoutCoachRequest
+from app.services import player_datacenter, scout_coach
+from app.services.scout_coupon_events import EVENTS, EVENT_LIST, _reward_rows, refresh_coupon_events
+from app.services.scout_currency import KST, coupon_answer, currency_answer
+from app.services.cache import CacheClient
 from app.services.scout_game_guide import guide_answer
 
 
 class ScoutGameGuideTest(TestCase):
+    def test_new_official_event_is_discovered_and_uses_reward_deadlines(self):
+        start = datetime(2026, 11, 27, 19, tzinfo=KST)
+        listing = f'<a href="{EVENTS}/261126/NewEvent"><span class="date">2026-11-26 ~ 2026-12-10</span></a>'
+        event = '<a href="/261126/s/EventRewards">보상 안내</a>'
+        rewards = '''
+        <section class="header"><h1>새 이벤트 보상 안내</h1>
+        <p class="date">[참여] 2026.11.26(목) 점검 후 ~ 12.10(목) 23:59 [보상 수령] ~ 12.12(토) 23:59</p></section>
+        <section class="content"><p class="title">누적 5일 접속 - 아래 아이템 모두 획득</p><div class="item">
+          <dl><dt>유효기간 : 2026-12-14 23:59 까지</dt><dd>전체 수수료 40% 할인 쿠폰</dd></dl>
+          <dl><dt>유효기간 : 2026-12-14 23:59 까지</dt><dd>FC 50% 할인 쿠폰</dd></dl>
+        </div></section>'''
+        pages = {f'{EVENT_LIST}?n4PageNo=1': listing, f'{EVENTS}/261126/NewEvent': event,
+                 f'{EVENTS}/261126/s/EventRewards': rewards}
+        cache = CacheClient()
+        with patch('app.services.scout_coupon_events._get', side_effect=lambda url, *args: pages.get(url, '')):
+            refreshed = refresh_coupon_events(cache, start)
+        self.assertEqual(len(refreshed['routes']), 1)
+        with patch('app.services.scout_currency.cached_routes', return_value=refreshed['routes']):
+            answer = coupon_answer('40% 수수료 쿠폰 어디서 받아?', now=start)['answer']
+        for item in ('새 이벤트', '누적 5일', '참여 12/10', '수령 12/12', '쿠폰 사용 12/14'):
+            self.assertIn(item, answer)
+        with patch('app.services.scout_coupon_events._get', return_value=''):
+            self.assertEqual(refresh_coupon_events(cache, start.replace(hour=21)), refreshed)
+        self.assertEqual(_reward_rows(BeautifulSoup(rewards.replace('12.10(목) 23:59', '12.10(목) 점검 전'), 'lxml'),
+                                      '/261126/s/EventRewards', '2026-11-26'), [])
+
+    def test_coupon_answers_filter_discount_and_keep_claim_window_separate(self):
+        ongoing = coupon_answer('집에서 100퍼 수쿠 어디서 받아?', now=datetime(2026, 11, 27, 18, tzinfo=KST))
+        self.assertIn('600P', ongoing['answer'])
+        self.assertIn('보너스 토큰 2개', ongoing['answer'])
+        self.assertNotIn('PC방', ongoing['answer'])
+        self.assertTrue(all('events.fconline.nexon.com' in row['url'] for row in ongoing['sources']))
+        claim_only = coupon_answer('100% 수수료 할인 쿠폰 얻는 법', now=datetime(2026, 12, 24, 9, tzinfo=KST))
+        self.assertIn('참여 종료', claim_only['answer'])
+        self.assertIn('수령 12/30', claim_only['answer'])
+        self.assertNotIn('Road to the Final', claim_only['answer'])
+        expired = coupon_answer('100% 수쿠 어디서 받아?', now=datetime(2026, 12, 31, 0, tzinfo=KST))
+        self.assertNotIn('600P', expired['answer'])
+
+    def test_currencies_and_fee_coupons_use_dedicated_guides(self):
+        with patch.object(scout_coach, '_ask_model') as model:
+            units = scout_coach.answer(None, None, 'CP, TC, SC는 어디에 써? 재화 차이 알려줘')
+            use = scout_coach.answer(None, None, '이적시장 수수료 할인 쿠폰은 어디서 써?')
+            bp = scout_coach.answer(None, None, 'FC온라인 BP는 어떻게 얻어?')
+        for unit in ('CP', 'TC', 'SC'):
+            self.assertIn(unit, units['answer'])
+        self.assertIn('이적시장 거래 목록', use['answer'])
+        self.assertTrue(bp['answer'].startswith('BP는'))
+        self.assertIsNone(currency_answer('MC 시즌 호날두가 어떤 클래스야?'))
+        model.assert_not_called()
+
     def test_training_question_returns_official_trigger_without_model_or_feed(self):
         with (patch.object(scout_coach, '_ask_model') as model,
               patch.object(scout_coach, 'get_public_feed') as feed):
@@ -15,6 +72,91 @@ class ScoutGameGuideTest(TestCase):
         self.assertEqual([row['url'].split('=')[-1] for row in result['sources']], ['2562', '6367'])
         model.assert_not_called()
         feed.assert_not_called()
+
+    def test_screenshot_followup_keeps_training_topic_and_uses_both_pivots(self):
+        chart = {'updated_at': '2026-11-27T10:00:00+09:00', 'combinations': [
+            {'rank': 1, 'codes': [2, 30, 6], 'ratio': .1681},
+            {'rank': 3, 'codes': [12, 13, 44], 'ratio': .0933},
+        ]}
+        feed = {'formation': '4222', 'team_tactics': [
+            {'key': 'offensive_style_buildup', 'value': '짧은 패스', 'status': 'present'},
+        ], 'players': [
+            {'position': 'LDM', 'name': '왼쪽 수미', 'lineup_role': 'starter',
+             'training_coach': {'status': 'present', 'value': [{'code': 2, 'known': True}]},
+             'personal_tactics': {'value': [{'code': 'AS', 'label': '공격 시 후방 대기', 'known': True}]}},
+            {'position': 'RDM', 'name': '오른쪽 수미', 'lineup_role': 'starter',
+             'training_coach': {'status': 'unset', 'value': []}},
+            {'position': 'CDM', 'name': '후보 수미', 'lineup_role': 'substitute'},
+        ]}
+        with (patch.object(scout_coach, 'get_public_feed', return_value=feed) as source,
+              patch.object(scout_coach, '_ask_model') as model,
+              patch('app.services.scout_training.training_coach_usages',
+                    side_effect=lambda positions: dict.fromkeys(positions, chart)) as usage):
+            first = scout_coach.answer('publicfeed', None, '최근 랭커들은 수미에 훈련코치 조합 어떻게 해?')
+            second = scout_coach.answer('publicfeed', None, '내 포메이션과 전술에서 추천해줘', first['conversation'])
+            third = scout_coach.answer('publicfeed', None, '그럼 RDM은?', second['conversation'])
+            off_topic = scout_coach.answer('publicfeed', None, '티키타카 훈련코치에 대해 알려줘', third['conversation'])
+        self.assertIn('CDM\n1위', first['answer'])
+        self.assertIn('16.81%', first['answer'])
+        self.assertEqual([call.args[0] for call in usage.call_args_list], [('CDM', 'LDM', 'RDM'), ('LDM', 'RDM'), ('RDM',)])
+        self.assertIn('4-2-2-2', second['answer'])
+        self.assertIn('현재 장착 · 중거리 슛 향상', second['answer'])
+        self.assertIn('스탠딩 태클 향상 + 재정비 (이 자리 3위', second['answer'])
+        self.assertNotIn('후보 수미', second['answer'])
+        self.assertNotIn('LDM', third['answer'])
+        self.assertIsNone(off_topic['conversation'])
+        self.assertEqual(source.call_count, 2)
+        model.assert_not_called()
+
+    def test_missing_feed_or_topic_has_specific_fallback(self):
+        with patch('app.services.scout_training.training_coach_usages',
+                   side_effect=lambda positions: dict.fromkeys(positions)):
+            first = scout_coach.answer(None, None, '최근 랭커들은 훈련코치 조합 어떻게 해?')
+            role = scout_coach.answer(None, None, '수미', first['conversation'])
+            followup = scout_coach.answer(None, None, '내 전술에서는?', role['conversation'])
+            without_history = scout_coach.answer(None, None, '내 포메이션과 전술에서 추천해줘')
+        self.assertIn('어느 자리', first['answer'])
+        self.assertIn('CDM', role['answer'])
+        self.assertIn('공개 피드', followup['answer'])
+        self.assertIn('팀 전술 설정', without_history['answer'])
+        self.assertNotIn('두 카드', without_history['answer'])
+
+    def test_explicit_tactic_question_takes_priority_over_training_context(self):
+        with (patch('app.services.scout_training.training_coach_usages',
+                    side_effect=lambda positions: dict.fromkeys(positions)) as usage,
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer(None, None, '수미 훈련코치 조합 추천해줘')
+            tactic = scout_coach.answer(None, None, '그럼 4-1-2-3 크로스 전술 추천해줘', first['conversation'])
+            missing_topic = scout_coach.answer(None, None, '내 전술에서는?', tactic['conversation'])
+        self.assertEqual(tactic['tactics']['formation'], '4-1-2-3')
+        self.assertIsNone(tactic['conversation'])
+        self.assertIn('특정 자리의 훈련코치 조합', missing_topic['answer'])
+        usage.assert_called_once()
+        model.assert_not_called()
+
+    def test_public_position_chart_keeps_combination_rank_and_reuses_cache(self):
+        payload = {'updatedate': '2026-11-27T10:00:00+09:00', 'GroupList': [
+            {'rank': 2, 'ids': [{'id': '12'}, {'id': '30'}, {'id': '44'}], 'ratio': .13},
+            {'rank': 1, 'ids': [{'id': '2'}, {'id': '30'}, {'id': '6'}], 'ratio': .17},
+            {'rank': 3, 'ids': [{'id': '90'}, {'id': '30'}, {'id': '6'}], 'ratio': .1},
+        ]}
+        with (patch.object(player_datacenter, '_coach_helper_data', return_value=payload) as fetch,
+              patch.object(player_datacenter, '_cache', player_datacenter.CacheClient())):
+            chart = player_datacenter.training_coach_usage('CDM')
+            self.assertEqual(player_datacenter.training_coach_usage('CDM'), chart)
+        self.assertEqual(chart['combinations'], [
+            {'rank': 1, 'codes': [2, 30, 6], 'ratio': .17}, {'rank': 2, 'codes': [12, 30, 44], 'ratio': .13},
+        ])
+        fetch.assert_called_once_with('CoachHelperRecommendCoachList', {'n4PositionNo': 10})
+
+    def test_long_training_question_keeps_the_explicit_position_at_the_end(self):
+        details = '상대 역습을 막기 위해 중원에서 수비를 우선하고 공을 따낸 뒤 가까운 동료로 이어가려고 해. '
+        request = ScoutCoachRequest(message=details * 7 + ' 이 상황에서 내 전술에 맞게 CDM 훈련코치 조합 추천해줘.')
+        with patch('app.services.scout_training.training_coach_usages',
+                   side_effect=lambda positions: dict.fromkeys(positions)):
+            reply = scout_coach.answer(None, None, request.message)
+        self.assertGreater(len(request.message), 240)
+        self.assertIn('CDM', reply['answer'])
 
     def test_compares_training_traits_and_tactical_settings(self):
         comparison = guide_answer('티키타카 전술 이해 vs 다이렉트 패스 전술 이해 차이')
