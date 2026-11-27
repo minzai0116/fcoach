@@ -152,6 +152,10 @@ def guide_answer(message: str) -> dict | None:
     if re.search(r'팀컬러|팀케미|팀캐미', text) and not parse_formation(message) and not re.search(
             r'내(?:가|팀|스쿼드|선수|공격진|피드)|지금쓰는|현재(?:팀|스쿼드)|누구', text):
         return _answer('팀컬러는 특정 조건을 만족하는 선수 조합에 능력치 효과를 주는 시스템이에요. 소속 팀컬러는 구단·국가 등의 소속, 특성 팀컬러는 지정된 조합, 강화 팀컬러는 강화 등급 조건을 봐요. 필요한 인원과 효과는 확인하려는 팀컬러의 공식 항목에서 볼 수 있어요.', _HANDBOOK, _TEAM_COLOR)
+    if '강화' in text and '복구' in text:
+        return _answer('강화 실패 후 복구 확률은 강화 대상과 동일한 선수를 재료로 사용했는지에 따라 다른 표가 적용돼요. 부스트 게이지는 복구 확률에 영향을 주지 않아요. 공지에서 현재 등급과 재료 조건에 해당하는 표를 확인하세요.', _ENHANCE_ODDS)
+    if '강화' in text and '크리티컬' in text:
+        return _answer('공식 확률 안내에서 크리티컬 강화는 1~4강 카드에서 동일 선수를 재료로 넣고 강화에 성공한 경우에 적용돼요. 공지의 크리티컬 확률은 강화에 성공한 시도 중 두 단계가 오를 확률이에요.', _ENHANCE_ODDS)
     if '확률' in text and ('강화' in text or re.search(r'\d+(?:강|카)', text)):
         grades = [int(grade) for grade in re.findall(r'(\d+)(?:강|카)', text)]
         if grades and 2 <= grades[-1] <= 13 and (len(grades) == 1 or len(grades) == 2 and grades[0] + 1 == grades[1]):
