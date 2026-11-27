@@ -10,14 +10,15 @@ export const SCREEN_LABELS: Record<ScreenKey, string> = {
   rankers: "랭커 비교",
   tracking: "최근 경기 추이",
   guide: "이용 방법",
+  coach: "AI 코치",
 };
 
-export const SCREEN_FLOW: { key: ScreenKey; label: string; icon: string }[] = [
-  { key: "search", label: SCREEN_LABELS.search, icon: "🔎" },
-  { key: "diagnosis", label: "경기 분석", icon: "📊" },
-  { key: "actions", label: SCREEN_LABELS.actions, icon: "🎯" },
-  { key: "tracking", label: SCREEN_LABELS.tracking, icon: "📈" },
-  { key: "rankers", label: SCREEN_LABELS.rankers, icon: "🏅" },
+export const SCREEN_FLOW: { key: ScreenKey; label: string }[] = [
+  { key: "search", label: SCREEN_LABELS.search },
+  { key: "diagnosis", label: "경기 분석" },
+  { key: "actions", label: SCREEN_LABELS.actions },
+  { key: "tracking", label: "경기 추이" },
+  { key: "rankers", label: SCREEN_LABELS.rankers },
 ];
 
 export const ANALYSIS_SCREENS = ["diagnosis", "players", "matches"] as const;
@@ -32,6 +33,7 @@ export const SCREEN_PATHS: Record<ScreenKey, string> = {
   guide: "/guide", search: "/search", diagnosis: "/diagnosis",
   players: "/players", matches: "/matches", habits: "/habits",
   actions: "/coaching", rankers: "/rankers", tracking: "/tracking",
+  coach: "/coach",
 };
 const PATH_TO_SCREEN = Object.fromEntries(
   Object.entries(SCREEN_PATHS).map(([key, path]) => [path, key]),

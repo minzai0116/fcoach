@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 ASSET_ROOT = 'https://fco.dn.nexoncdn.co.kr/live/externalAssets/common'
+GOLD_TRAIT_CODES = frozenset((50, 51, 52, 53, 54, 55, 56, 57, 59, 60, 62, 63, 64, 65, 66, 67, 68))
 
 
 @lru_cache(maxsize=1)

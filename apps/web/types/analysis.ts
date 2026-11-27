@@ -1,4 +1,4 @@
-export type ScreenKey = "search" | "diagnosis" | "players" | "matches" | "habits" | "actions" | "rankers" | "tracking" | "guide";
+export type ScreenKey = "search" | "diagnosis" | "players" | "matches" | "habits" | "actions" | "rankers" | "tracking" | "guide" | "coach";
 export type MatchType = 0 | 50 | 60 | 52;
 export type WindowSize = 5 | 10 | 30;
 
@@ -28,7 +28,18 @@ export type MatchSampleSelection = MatchSampleOptions & {
   available_count: number; eligible_count: number;
 };
 
+export type PlayStyle = {
+  status: "available" | "insufficient" | "undetermined";
+  official: number;
+  friendly: number;
+  id?: "left" | "right" | "second" | "control" | "tiki";
+  title?: string;
+  evidence?: Array<{ label: string; value: number; count?: number; total?: number }>;
+};
+
 export type AnalysisPayload = {
+  play_style?: PlayStyle;
+  scout_coach_analysis?: string;
   ranker_benchmark?: import("./comparison").RankerBenchmark;
   domain_scores?: import("./comparison").DomainScores;
   ranker_coaching?: import("./comparison").RankerCoaching;

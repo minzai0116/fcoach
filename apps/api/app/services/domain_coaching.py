@@ -52,10 +52,14 @@ def build_domain_coaching(rows: list[MatchStats], *, include_forfeits: bool = Fa
     completed = eligible_match_rows(rows, include_forfeits, include_forfeits)
     for row in completed:
         data, date = row.coaching_data, row.match_date
+        shoot = data.get('shoot', {})
         for key, (_, success_key, trials_key) in SHOT_PAIRS.items():
-            success, trials = number(data.get('shoot', {}), success_key), number(data.get('shoot', {}), trials_key)
+            success, trials = number(shoot, success_key), number(shoot, trials_key)
             if success is not None and trials is not None and success <= trials:
                 series[key].append((date, success, trials))
+        headers, all_shots = number(shoot, 'shootHeading'), number(shoot, 'shootTotal')
+        if headers is not None and all_shots is not None and headers <= all_shots:
+            series['heading_share'].append((date, headers, all_shots))
         for key, success_key, trials_key in (('team_tackle', 'tackleSuccess', 'tackleTry'), ('team_block', 'blockSuccess', 'blockTry')):
             success, trials = number(data.get('defence', {}), success_key), number(data.get('defence', {}), trials_key)
             if success is not None and trials is not None and success <= trials:
@@ -118,6 +122,9 @@ def build_domain_coaching(rows: list[MatchStats], *, include_forfeits: bool = Fa
                 series['late_conceded'].append((date, sum(s['minute'] >= 60 for s in goals), len(goals)))
 
     metrics = {key: _metric(key, label, series[key], 20, guide='shoot') for key, (label, *_) in SHOT_PAIRS.items()}
+    heading_share = _metric('heading_share', '헤딩 슈팅 비중', series['heading_share'])
+    metrics['heading']['usage_share'] = heading_share['value']
+    metrics['heading']['usage_sample'] = {key: heading_share[key] for key in ('success', 'trials', 'observed_matches')}
     type_keys = {f'shot_type_{code}' for code in SHOT_TYPES} | {key for _, group in shot_groups for key in group}
     total_detail_shots = sum(v[1] for _, group in shot_groups for v in group.values())
     total_detail_misses = total_detail_shots - sum(v[0] for _, group in shot_groups for v in group.values())

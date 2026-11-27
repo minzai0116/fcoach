@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import os
 import hashlib
+import hmac
 import json
 import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict, deque
+from ipaddress import ip_address
+from logging import getLogger
 from typing import Any
 from urllib.parse import urlsplit
 
 import requests
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import FastAPI, Header, HTTPException, Path, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.db import (
@@ -21,7 +24,7 @@ from app.db import (
     save_user_lookup,
     upsert_matches,
 )
-from app.models import AnalysisRunRequest, BeforeAfterRequest, EventTrackRequest, ExperimentCreateRequest, UserSearchResponse
+from app.models import AnalysisRunRequest, BeforeAfterRequest, EventTrackRequest, ExperimentCreateRequest, ScoutCoachRequest, UserSearchResponse
 from app.analytics_schema import PRODUCTION_HOSTS
 from app.services.analysis import (
     create_experiment,
@@ -34,12 +37,19 @@ from app.services.analysis import (
 )
 from app.services.match_review import get_match_review
 from app.services.before_after import run_before_after
-from app.services.cache import CacheClient
+from app.services.cache import CacheClient, shared_coach_state_required
 from app.services.analytics_store import get_analytics_summary, record_analytics_event
 from app.services.analysis_utils import normalize_nickname
 from app.services.analysis_errors import AnalysisRequestError
 from app.services.openapi_client import NexonOpenApiClient, OpenApiRateLimitError, UserNotFoundError
 from app.services.squad_feed import SquadFeedError, search_public_feeds, get_public_feed
+from app.services.player_datacenter import DatacenterError, card_ability, card_price
+from app.services.squad_scout import PRIORITIES, recommend_replacements, scout_squad
+from app.services import scout_coach
+from app.services import scout_benchmark
+from app.services.scout_inference import CoachUnavailable
+from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
+from app.services.attack_search import AttackSearchBusy, get_search, start_search
 from app.services.ranker_source import ensure_official_rankers, fetch_official_rankers, list_official_rankers
 
 
@@ -150,6 +160,8 @@ def _allowed_origins() -> list[str]:
     default_origins = [
         "http://127.0.0.1:3000",
         "http://localhost:3000",
+        "http://127.0.0.1:3010",
+        "http://localhost:3010",
         "https://fcoach.fun",
         "https://www.fcoach.fun",
         "https://fcoach.com",
@@ -168,40 +180,49 @@ def _allowed_origin_regex() -> str | None:
     raw = os.getenv("HABIT_LAB_CORS_ORIGIN_REGEX", "").strip()
     if raw:
         return raw
-    if _is_truthy(os.getenv("HABIT_LAB_ALLOW_VERCEL_PREVIEW_ORIGIN", "1")):
+    if _is_truthy(os.getenv("HABIT_LAB_ALLOW_VERCEL_PREVIEW_ORIGIN", "0")):
         return r"^https://.*\.vercel\.app$"
     return None
 
 
 def _client_ip(request: Request) -> str:
-    forwarded_for = (request.headers.get("x-forwarded-for") or "").strip()
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip() or "unknown"
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+    trusted = request.headers.get("x-vercel-forwarded-for") if os.getenv('VERCEL') == '1' else None
+    address = trusted or (request.client.host if request.client else '')
+    try:
+        return str(ip_address(address.split(',')[0].strip()))
+    except ValueError:
+        return 'unknown'
 
 
 def _enforce_rate_limit(request: Request, scope: str, max_requests: int, window_sec: int) -> None:
+    client = hashlib.sha256(_client_ip(request).encode()).hexdigest()[:32]
+    key = f'http-rate:v1:{scope}:{client}'
+    if (retry_after := cache.rate_retry_after(key, max_requests, window_sec)) is not None:
+        if retry_after:
+            _rate_limited(retry_after)
+        return
     now = time.time()
-    key = f"{scope}:{_client_ip(request)}"
     with _RATE_LIMIT_LOCK:
+        if key not in _RATE_LIMIT_BUCKETS and len(_RATE_LIMIT_BUCKETS) >= 5000:
+            stale_keys = [name for name, entries in _RATE_LIMIT_BUCKETS.items()
+                          if not entries or entries[-1] <= now - 300]
+            for stale_key in stale_keys:
+                _RATE_LIMIT_BUCKETS.pop(stale_key, None)
+            if len(_RATE_LIMIT_BUCKETS) >= 5000:
+                _rate_limited(30)
         bucket = _RATE_LIMIT_BUCKETS[key]
         cutoff = now - window_sec
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
         if len(bucket) >= max_requests:
             retry_after = max(1, int(window_sec - (now - bucket[0])) + 1)
-            raise HTTPException(
-                status_code=429,
-                detail=f"요청이 너무 많습니다. 약 {retry_after}초 후 다시 시도해주세요.",
-            )
+            _rate_limited(retry_after)
         bucket.append(now)
-        if len(_RATE_LIMIT_BUCKETS) > 5000:
-            stale_keys = [name for name, entries in _RATE_LIMIT_BUCKETS.items() if not entries]
-            for stale_key in stale_keys[:1000]:
-                _RATE_LIMIT_BUCKETS.pop(stale_key, None)
 
+
+def _rate_limited(retry_after: int) -> None:
+    raise HTTPException(status_code=429, headers={'Retry-After': str(retry_after)},
+                        detail=f'요청이 너무 많습니다. 약 {retry_after}초 후 다시 시도해주세요.')
 
 def _is_analytics_summary_enabled() -> bool:
     return _is_truthy(os.getenv("HABIT_LAB_ENABLE_ANALYTICS_SUMMARY", "0"))
@@ -447,6 +468,208 @@ def squad_feed_detail(request: Request, feed_id: str) -> dict:
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
 
 
+def _enable_squad_scout(request: Request, scope: str, max_requests: int = 10) -> None:
+    if not _is_truthy(os.getenv('HABIT_LAB_ENABLE_SQUAD_SCOUT', '0')):
+        raise HTTPException(status_code=404, detail='스쿼드 보강 미리보기를 사용할 수 없습니다.')
+    _enforce_rate_limit(request, scope=scope, max_requests=max_requests, window_sec=60)
+
+
+@app.get('/attack-scout/team-colors')
+def attack_scout_colors(request: Request) -> dict:
+    _enable_squad_scout(request, 'attack_scout_colors')
+    try:
+        return comparison_colors()
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@app.get('/attack-scout/traits')
+def attack_scout_traits(request: Request) -> dict:
+    _enable_squad_scout(request, 'attack_scout_traits')
+    return {'traits': attack_trait_catalog()}
+
+
+@app.post('/attack-scout/warmup')
+def attack_scout_warmup(request: Request) -> dict:
+    _enable_squad_scout(request, 'attack_scout_warmup')
+    key = 'attack-scout:warmup:default:v1'
+    if (cached := cache.get_json(key)) is not None:
+        return {**cached, 'cached': True}
+    lock_key = f'{key}:lock'
+    token = cache.acquire_lock(lock_key, ttl_sec=180, shared_only=shared_coach_state_required())
+    if token is None:
+        return {'status': 'running'}
+    try:
+        if (cached := cache.get_json(key)) is not None:
+            return {**cached, 'cached': True}
+        result = warm_default_attack_cards()
+        failed = result['failed_lists']
+        payload = {'status': 'partial' if failed else 'ready', **result}
+        cache.set_json(key, payload, ttl_sec=30 if failed else 150)
+        return payload
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    finally:
+        cache.release_lock(lock_key, token)
+
+
+@app.get('/attack-scout/recommend')
+def attack_scout_recommend(request: Request,
+                           budget_bp: str = Query(..., pattern=r'^[1-9][0-9]{0,19}$'),
+                           grade: int = Query(8, ge=8, le=11),
+                           focus: str = Query('both', max_length=6),
+                           team_color_id: list[int] | None = Query(None),
+                           max_grade: int | None = Query(None, ge=8, le=11),
+                           trait_code: list[int] | None = Query(None),
+                           preferred_trait: int | None = Query(None),
+                           all_colors: bool = Query(False),
+                           formation: str = Query('4-2-2-2', pattern=r'^[1-5](?:-[1-5]){2,4}$')) -> dict:
+    _enable_squad_scout(request, 'attack_scout_recommend')
+    try:
+        settings = dict(budget=int(budget_bp), grade=grade, focus=focus, color_ids=team_color_id, formation=formation,
+                        max_grade=max_grade, trait_codes=trait_code, preferred_trait=preferred_trait)
+        return start_search(**settings) if all_colors and team_color_id is None else recommend_attack(**settings)
+    except AttackSearchBusy as error:
+        raise HTTPException(status_code=429, detail=str(error)) from error
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.get('/attack-scout/searches/{search_id}')
+def attack_scout_progress(request: Request, search_id: str = Path(..., pattern=r'^[a-f0-9]{32}$')) -> dict:
+    _enable_squad_scout(request, 'attack_scout_progress', max_requests=40)
+    if (search := get_search(search_id)) is not None:
+        return search
+    raise HTTPException(status_code=404, detail='검색이 만료되었습니다. 다시 시작해주세요.')
+
+
+@app.get('/scout-cards/{sp_id}')
+def scout_card_details(request: Request, sp_id: int, grade: int = Query(..., ge=1, le=13)) -> dict:
+    _enable_squad_scout(request, 'scout_card_details')
+    if not 1 <= sp_id <= 2_147_483_647:
+        raise HTTPException(status_code=400, detail='선수 카드 번호를 확인해주세요.')
+    try:
+        ability = card_ability(sp_id, grade)
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    try:
+        price = card_price(sp_id, grade)['bp']
+    except DatacenterError:
+        price = None
+    return {'ability': ability, 'bp': price, 'gold_traits': ability['gold_traits']}
+
+
+@app.get('/scout-cards/{sp_id}/intrinsic-traits')
+def scout_card_intrinsic_traits(request: Request, response: Response, sp_id: int = Path(..., ge=1, le=2_147_483_647),
+                                grade: int = Query(..., ge=1, le=13)) -> dict:
+    _enable_squad_scout(request, 'scout_card_intrinsic_traits', max_requests=40)
+    try:
+        traits = card_ability(sp_id, grade)['intrinsic_traits']
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    response.headers['Cache-Control'] = 'private, max-age=3600'
+    return {'traits': traits}
+
+
+@app.get('/squad-feeds/{feed_id}/scout')
+def squad_scout(request: Request, feed_id: str, sp_id: int | None = Query(None, ge=1, le=2_147_483_647),
+                grade: int | None = Query(None, ge=1, le=13)) -> dict:
+    _enable_squad_scout(request, 'squad_scout')
+    if (sp_id is None) != (grade is None):
+        raise HTTPException(status_code=400, detail='선수와 강화 단계를 함께 선택해주세요.')
+    try:
+        return scout_squad(feed_id, sp_id, grade)
+    except SquadFeedError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.get('/squad-feeds/{feed_id}/replacements')
+def squad_replacements(request: Request, feed_id: str, sp_id: int = Query(..., ge=1, le=2_147_483_647),
+                       position: str = Query(..., min_length=2, max_length=3),
+                       budget_bp: str | None = Query(None, pattern=r'^[1-9][0-9]{0,19}$'),
+                       priority: str = Query('dribble', max_length=10), keep_feature: bool = True,
+                       allow_higher_grade: bool = True, max_grade: int | None = Query(None, ge=10, le=11),
+                       coach_analysis: str | None = Query(None, pattern=r'^[a-f0-9]{32}$')) -> dict:
+    _enable_squad_scout(request, 'squad_replacements')
+    if priority not in PRIORITIES:
+        raise HTTPException(status_code=400, detail='보강할 능력치를 선택해주세요.')
+    budget = int(budget_bp) if budget_bp is not None else None
+    grade_options = {'allow_higher_grade': allow_higher_grade}
+    if max_grade is not None:
+        grade_options['max_grade'] = max_grade
+    try:
+        if scout_coach.enabled():
+            return scout_coach.recommendation_context(feed_id, sp_id, position, budget, priority, keep_feature, coach_analysis,
+                                                       **grade_options)
+        return recommend_replacements(feed_id, sp_id, position, budget, priority, keep_feature, **grade_options)
+    except SquadFeedError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post('/squad-feeds/{feed_id}/scout-coach')
+def squad_coach(request: Request, feed_id: str, req: ScoutCoachRequest) -> dict:
+    return _scout_coach(request, req, feed_id)
+
+
+@app.post('/scout-coach')
+def standalone_scout_coach(request: Request, req: ScoutCoachRequest) -> dict:
+    return _scout_coach(request, req, req.feed_id)
+
+
+@app.post('/internal/scout-coach/benchmark/{case}', include_in_schema=False)
+def benchmark_scout_coach(
+    request: Request, case: int, authorization: str | None = Header(default=None),
+) -> dict:
+    key = os.getenv('HABIT_LAB_SCOUT_BENCHMARK_KEY', '').strip()
+    if not key or not hmac.compare_digest((authorization or '').encode(), f'Bearer {key}'.encode()):
+        raise HTTPException(status_code=404, detail='Not Found')
+    if not 0 <= case < len(scout_benchmark.CASES):
+        raise HTTPException(status_code=400, detail='unknown_case')
+    _enforce_rate_limit(request, scope='scout_coach_benchmark', max_requests=360, window_sec=60)
+    started = time.perf_counter()
+    try:
+        result = scout_benchmark.run_case(case)
+    except CoachUnavailable as error:
+        raise HTTPException(status_code=503, detail=error.reason) from None
+    return {
+        **result,
+        'api_ms': round((time.perf_counter() - started) * 1000),
+        'region': os.getenv('VERCEL_REGION'),
+    }
+
+
+def _scout_coach(request: Request, req: ScoutCoachRequest, feed_id: str | None) -> dict:
+    _enable_squad_scout(request, 'squad_coach')
+    if not scout_coach.enabled():
+        raise HTTPException(status_code=404, detail='스쿼드 코치를 사용할 수 없습니다.')
+    try:
+        if not req.message.strip():
+            raise ValueError('질문을 입력해주세요.')
+        return scout_coach.answer(feed_id, req.context, req.message.strip(), req.conversation, req.analysis)
+    except AttackSearchBusy as error:
+        raise HTTPException(status_code=429, detail=str(error)) from error
+    except SquadFeedError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    except CoachUnavailable as error:
+        if error.reason == 'model_busy':
+            raise HTTPException(status_code=429, detail='AI 코치 요청이 몰리고 있어요. 잠시 후 다시 시도해주세요.',
+                                headers={'Retry-After': '3'}) from error
+        getLogger(__name__).warning('Scout model unavailable: %s', error.reason)
+        raise HTTPException(status_code=503, detail=str(error), headers={'Retry-After': '10'}) from error
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
 @app.post("/analysis/run")
 def analysis_run(request: Request, req: AnalysisRunRequest) -> dict[str, Any]:
     from app.services.analysis_progress import track_analysis_progress
@@ -491,6 +714,8 @@ def _analysis_run(request: Request, req: AnalysisRunRequest) -> dict[str, Any]:
             end_match_id=req.end_match_id,
         )
         result["request_fingerprint"] = request_fingerprint
+        if scout_coach.enabled() and (coach_key := scout_coach.remember_analysis(result)):
+            result['scout_coach_analysis'] = coach_key
         cache.set_json(
             cache_key,
             result,

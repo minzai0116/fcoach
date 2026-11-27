@@ -45,7 +45,7 @@ export type RankerCoaching = {
   advice: Array<{ metric_id: string; title: string; comparison: RankerFinding;
     play: string; tactic: string; context?: string | null; check: string;
     setting?: { label: string; value: number | string } | null;
-    players: Array<{ label: string; name: string; position: string; success: number; trials: number; note: string }>;
+    players: Array<{ label: string; name: string; position: string; success: number; trials: number }>;
   }>;
 };
 

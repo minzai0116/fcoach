@@ -1,0 +1,104 @@
+import { priceText } from "../../lib/formatScoutPrice";
+import styles from "./SquadScoutPanel.module.css";
+
+type ShopLine = { name: string; quantity: number; url?: string; unit_fc?: number };
+type Plan = {
+  paid_won: number; remaining_fc: number; spent_fc: number; guaranteed_bp: string; expected_bp: string | null;
+  estimated?: boolean; incomplete?: boolean; items: ShopLine[];
+};
+type Special = {
+  kind: "keys" | "pachinko"; label: string; url: string;
+  plan: { expected_bp: string; estimated: boolean; spent_fc: number; items: ShopLine[]; note: string;
+    details: { label: string; text?: string; bp?: string }[] } | null;
+};
+type ItemEstimate = { name: string; url: string; price_fc: number; expected_bp: string; estimated: boolean; incomplete: boolean };
+export type ShopComparison = {
+  status: "ready" | "maintenance" | "unavailable" | "no_topup";
+  budget_won: number; checked_at: string; fc_budget?: number;
+  guaranteed: Plan | null; expected: Plan | null; partial: boolean;
+  unpriced?: { name: string; url: string }[];
+  item_estimates?: ItemEstimate[];
+  special?: Special[];
+};
+
+const number = new Intl.NumberFormat("ko-KR");
+const checkedAt = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+function expectedText(result: { expected_bp: string | null; estimated?: boolean }) {
+  if (result.expected_bp === null) return "산정 불가";
+  if (!result.estimated) return priceText(result.expected_bp);
+  const amount = BigInt(result.expected_bp);
+  const unit = amount >= 1_000_000_000n ? 10_000_000n : amount >= 1_000_000n ? 10_000n : amount >= 100_000n ? 1_000n : 1n;
+  return "약 " + priceText(String(((amount + unit / 2n) / unit) * unit));
+}
+
+function ShopItems({ items }: { items: ShopLine[] }) {
+  return <ul className={styles.shopItems}>{items.map(item => <li key={item.url || item.name}>
+    {item.url ? <a href={item.url} target="_blank" rel="noreferrer">{item.name}</a> : <span>{item.name}</span>}
+    <span>{number.format(item.quantity)}개</span>
+  </li>)}</ul>;
+}
+
+export function ScoutShopComparison({ data }: { data: ShopComparison }) {
+  const categories = [
+    { label: "일반 패키지", kind: "retail", plan: data.expected, url: "" },
+    ...(data.special ?? []),
+  ];
+  const highest = categories.reduce((best, row) => {
+    const value = BigInt(row.plan?.expected_bp ?? "0");
+    return value > best ? value : best;
+  }, 0n);
+  return <section className={styles.shopComparison} aria-label="웹샵 상품 비교">
+    <div className={styles.shopHeading}>
+      <h3>{number.format(data.budget_won)}원 예산 비교</h3>
+      <span>{checkedAt.format(new Date(data.checked_at))} 확인</span>
+    </div>
+    {data.status === "ready" && <>
+      <p>최대 <strong>{number.format(data.fc_budget ?? 0)} FC</strong> · 일반 충전 · 기존 보유분과 개인 할인 제외</p>
+      <div className={styles.shopPlans}>
+        {categories.map(({ label, kind, plan, url }) => {
+          const leading = categories.length > 1 && highest > 0n && categories.every(row => row.plan) &&
+            !(plan && "incomplete" in plan && plan.incomplete) && BigInt(plan?.expected_bp ?? "0") === highest;
+          return <article className={styles.shopPlan} key={kind} data-leading={leading}>
+            <div className={styles.shopCardHeading}>
+              <h4>{label}</h4>
+              {leading && <span>기댓값 1위</span>}
+            </div>
+            {plan ? <>
+              <strong className={styles.shopAmount}>{expectedText(plan)}</strong>
+              {"incomplete" in plan && plan.incomplete && <p>가치를 확인한 보상 기준</p>}
+              <p>{number.format(plan.spent_fc)} FC 사용</p>
+              {"details" in plan && <dl className={styles.shopDetails}>
+                {plan.details.map(detail => <div key={detail.label}><dt>{detail.label}</dt>
+                  <dd>{detail.text}{detail.text && detail.bp && " · "}{detail.bp && expectedText({ expected_bp: detail.bp, estimated: true })}</dd>
+                </div>)}
+              </dl>}
+              <details><summary>구매 구성{kind !== "retail" && "과 계산 기준"}</summary>
+                <ShopItems items={plan.items} />
+                {"note" in plan && <p>{plan.note}</p>}
+                {kind === "retail" && "incomplete" in plan && plan.incomplete &&
+                  <p>가치를 확인하지 못한 교환 재료와 보상을 제외했어요.</p>}
+                {url && <a href={url} target="_blank" rel="noreferrer">공식 상점 안내 ↗</a>}
+              </details>
+            </> : <p>보상 가치를 충분히 확인하지 못해 기댓값을 표시할 수 없어요.</p>}
+          </article>;
+        })}
+      </div>
+      {data.guaranteed && <details className={styles.shopExtra}>
+        <summary>일반 패키지 즉시 확정 BP · {priceText(data.guaranteed.guaranteed_bp)}</summary>
+        <ShopItems items={data.guaranteed.items} />
+      </details>}
+      {!!data.item_estimates?.length && <details className={styles.shopExtra}>
+        <summary>일반 상품별 기댓값</summary>
+        <ul className={styles.shopItems}>{data.item_estimates.map(item => <li key={item.url}>
+          <div><a href={item.url} target="_blank" rel="noreferrer">{item.name}</a>
+            <p>{number.format(item.price_fc)} FC{item.incomplete && " · 확인된 보상만"}</p>
+          </div>
+          <strong>{expectedText(item)}</strong>
+        </li>)}</ul>
+      </details>}
+      {(data.partial || !!data.unpriced?.length) && <p>판매 정보나 보상 가치를 확인한 일반 상품으로 비교했어요.</p>}
+      <p>선수팩은 수수료 차감 전 데이터센터 기준가로 환산했어요. 실제 개봉 결과와 선정 명단에 따라 달라질 수 있어요.</p>
+    </>}
+  </section>;
+}

@@ -4,13 +4,12 @@ import { useId, useMemo, useState } from "react";
 import type { ShotPoint } from "../../types/analysis";
 import { shotTypeLabel, filterShotsByType, filterShotsByPlayer, shotPlayerKey } from "../../lib/shotTypes";
 import { shotPosition } from "../../lib/footballDisplay";
-import { placeShotMapLabels } from "../../lib/shotMapLabels";
 import { SHOT_MAP_ZONES, groupShotsByZone, shotZoneLabel, summarizeShotZones } from "../../lib/shotZones";
 import { ShotPitchLines } from "./ShotPitchLines";
+import { ShotMapScene } from "./ShotMapScene";
 
 const outcome = (point: ShotPoint) => point.is_goal || point.result === 3 ? "득점" : point.result === 1 ? "유효 슈팅" : point.result === 2 ? "골문 밖 슈팅" : "슈팅";
 const shooter = (point: ShotPoint) => `${point.player_name || "선수 정보 미제공"}${point.sp_grade ? ` +${point.sp_grade}` : ""}`;
-const shotColor = (point: ShotPoint) => outcome(point) === "득점" ? "#177452" : point.result === 2 ? "#fff7e6" : "#2563eb";
 
 function ShotZoneSummary({ zones, selectedZone }: { zones: ReturnType<typeof summarizeShotZones>; selectedZone?: string }) {
   if (!zones.length) return null;
@@ -52,16 +51,6 @@ export function InteractiveShotMap({ points }: { points: ShotPoint[] }) {
   const assist = selected && outcome(selected) === "득점" ? selected.assist : undefined;
   const showFullPitch = fullPitch || (assist !== undefined && assist.x < .5);
   const height = showFullPitch ? 352 : 202;
-  const assistOrigin = assist ? shotPosition(assist, showFullPitch) : null;
-  const selectedPosition = selected ? shotPosition(selected, showFullPitch) : null;
-  const sceneLabels = placeShotMapLabels([
-    ...(selected?.player_name && selectedPosition ? [{ point: selectedPosition, role: outcome(selected) === "득점" ? "득점" : "슈팅", name: selected.player_name }] : []),
-    ...(assist?.player_name && assistOrigin ? [{ point: assistOrigin, role: "도움", name: assist.player_name }] : []),
-  ], showFullPitch ? 334 : 176, SHOT_MAP_ZONES.filter(({ y }) => y < 176 || showFullPitch)
-    .map(({ x, y, label }) => zoneShots.has(label)
-      ? { x: x - 11, y: y - 8, width: 22, height: 16 }
-      : { x: x - 4, y: y - 5, width: 8, height: 10 }));
-  const arrowId = `${tooltipId}-assist`;
   const chooseZone = (zone: string) => setActive(current => current?.zone === zone ? current : { zone, shot: 0 });
   return <section className="shot-location-map">
     <div className="shot-map-heading"><h6>슈팅 위치 <span>{visible.length}회</span></h6>
@@ -94,32 +83,7 @@ export function InteractiveShotMap({ points }: { points: ShotPoint[] }) {
             </g>
           </g>;
         })}
-        {assistOrigin && selectedPosition && <g aria-label="도움 위치에서 슈팅 위치까지" pointerEvents="none">
-          <defs><marker id={arrowId} markerWidth="4" markerHeight="4" refX="4" refY="2" orient="auto"><path d="M0 0 L4 2 L0 4 Z" fill="#693cb1" /></marker></defs>
-          <line x1={assistOrigin.x} y1={assistOrigin.y} x2={selectedPosition.x} y2={selectedPosition.y} stroke="#fff" strokeWidth="3" />
-          <line x1={assistOrigin.x} y1={assistOrigin.y} x2={selectedPosition.x} y2={selectedPosition.y} stroke="#693cb1" strokeWidth="1.5" strokeDasharray="3 3" strokeLinecap="round" markerEnd={`url(#${arrowId})`} />
-          <circle cx={assistOrigin.x} cy={assistOrigin.y} r="6" fill="#693cb1" opacity=".18" />
-          <circle cx={assistOrigin.x} cy={assistOrigin.y} r="3.5" fill="#693cb1" stroke="#fff" strokeWidth="1.2" />
-        </g>}
-        {selected && selectedPosition && <g pointerEvents="none">
-          <circle cx={selectedPosition.x} cy={selectedPosition.y} r="7" fill={shotColor(selected)} opacity=".22" />
-          <circle cx={selectedPosition.x} cy={selectedPosition.y} r="4.5"
-            fill={shotColor(selected)} stroke="#fff" strokeWidth="1.4" />
-        </g>}
-        {sceneLabels.map(({ role, name, point, x, y, width, height }) => {
-          const variant = role === "도움" ? "assist" : role === "득점" ? "goal" : "shot";
-          const color = variant === "assist" ? "#693cb1" : variant === "goal" ? "#177452" : "#174a78";
-          return <g key={role} pointerEvents="none" aria-label={`${role} ${name}`}>
-            <line x1={point.x} y1={point.y} x2={Math.max(x, Math.min(x + width, point.x))}
-              y2={Math.max(y, Math.min(y + height, point.y))} stroke={color} strokeWidth=".8" />
-            <foreignObject x={x} y={y} width={width} height={height}>
-              <div className={`shot-field-player ${variant}`}>
-                <span className="shot-field-icon" aria-hidden="true">{variant === "assist" ? "↗" : ""}</span>
-                <div className="shot-field-identity"><span>{role}</span><strong>{name}</strong></div>
-              </div>
-            </foreignObject>
-          </g>;
-        })}
+        {selected && <ShotMapScene point={selected} showFullPitch={showFullPitch} occupied={zoneShots} />}
       </svg>
     </div>
     {!visible.length && <p className="shot-empty">해당 조건의 슈팅 기록이 없습니다.</p>}

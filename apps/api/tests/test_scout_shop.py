@@ -1,0 +1,170 @@
+from decimal import Decimal
+from unittest import TestCase
+from unittest.mock import patch
+
+from bs4 import BeautifulSoup
+
+from app.services import scout_coach, scout_shop as shop, scout_shop_market as market, scout_shop_sources as sources
+from app.services import scout_shop_special as special
+
+
+def product(pid, name, price, *, currency='FC', fc=None, limit=None):
+    return {'id': pid, 'name': name, 'price': price, 'currency': currency,
+            'fc': fc, 'limit': limit, 'components': []}
+
+
+class ScoutShopTest(TestCase):
+    def test_published_shop_format_preserves_dates_price_and_purchase_limit(self):
+        page = BeautifulSoup('''
+          <img alt="BP 묶음"><span>구매제한 계정 2회</span><h3>BP 묶음</h3>
+          <p>2026.11.26(목) 12:00 ~ 01.01(금) 00:00</p>
+          <del>1,500</del><strong>1,000</strong><span>FC</span>
+          <p>수량</p><button>구매하기 (0/2)</button>
+          <h4>구성품</h4><img alt="BP 카드 1만"><span>x 3</span><b>BP 카드 1만</b>
+          <p>구매 유의 사항</p>
+        ''', 'lxml')
+        row = sources._product(page, 900001)
+        self.assertEqual((row['price'], row['currency'], row['limit']), (1000, 'FC', 2))
+        self.assertEqual(row['components'], [('BP 카드 1만', 3)])
+        self.assertEqual(row['end'], '2027-01-01T00:00:00+09:00')
+
+    def test_regular_fc_cash_bundle_and_official_list_links(self):
+        page = BeautifulSoup('''
+          <img alt="3,000 (+180) FC"><h3><span>3,000</span> (+180) FC</h3>
+          <p>2018.08.16(목) 00:00 ~</p><strong>30,000 CASH</strong>
+          <p>수량</p><button>구매하기</button>
+        ''', 'lxml')
+        row = sources._product(page, 519225)
+        self.assertEqual((row['name'], row['price'], row['fc'], row['end']),
+                         ('3,000 (+180) FC', 30_000, 3_180, None))
+
+    def test_shop_catalog_uses_public_listing_tabs_and_stops_at_empty_page(self):
+        def listing(url):
+            params = sources.parse_qs(sources.urlsplit(url).query)
+            self.assertEqual((params['n1TabType'], params['strSType']), (['1'], ['[]']))
+            if params['n1PageNo'] == ['2']:
+                body = '<li class="none">상품 정보가 없습니다.</li>'
+            else:
+                body = '''<li><div class="product-inner"><p class="text">BP 카드 1만</p>
+                  <a class="bt-view-product-03" href="/Shop/View?strPid=48227">상세</a></div></li>
+                  <li><div class="product-inner"><p class="text">[멤버십] 상품</p>
+                  <a class="bt-view-product-03" href="/Shop/View?strPid=519225">상세</a></div></li>'''
+            return BeautifulSoup(f'<section class="list-product"><ul class="product">{body}</ul></section>', 'lxml')
+
+        with patch.object(sources, '_html', side_effect=listing) as reader:
+            self.assertEqual(sources._listed_products(1), ({48227}, False))
+            self.assertEqual(reader.call_count, 2)
+
+    def test_official_nested_bp_odds_track_minimum_and_weighted_average(self):
+        leaf = BeautifulSoup('''<h3 class="name">행운의 BP 카드</h3><table><tbody>
+          <tr><td class="rating" rowspan="2">BP</td><td class="name">10000</td>
+          <td class="amount">1</td><td class="percent">25%</td></tr>
+          <tr><td class="name">20000</td><td class="amount">1</td><td class="percent">75%</td></tr>
+        </tbody></table>''', 'lxml')
+        url = sources.ODDS + '?sn=999991'
+        with (patch.object(sources, '_html', return_value=leaf), patch.object(sources, '_CACHE') as cache):
+            cache.get_json.return_value = None
+            reward = shop.Rewards({sources.item_key('행운의 BP 카드'): url}).item('행운의 BP 카드')
+        self.assertEqual((reward.guaranteed, reward.expected, reward.sources), (10_000, Decimal(17_500), {url}))
+
+    def test_immediate_bp_is_not_a_fallback_expected_value(self):
+        rows = [product(519225, '3,000 FC', 30_000, currency='CASH', fc=3000),
+                product(900001, 'BP 카드 50만', 1000, limit=1),
+                product(900002, '확률 보상이 있는 선수팩', 1100)]
+        with (patch.object(shop, 'active_products', return_value=(rows, False, '2026-11-27T12:00:00+09:00')),
+              patch.object(shop, 'probability_index', side_effect=sources.ShopSourceError('unavailable')),
+              patch.object(shop, 'available_special_shops', return_value=[])):
+            result = shop.shop_answer('3만원 현질')['shop_comparison']
+        self.assertIsNone(result['expected'])
+        self.assertEqual(result['guaranteed']['guaranteed_bp'], '500000')
+
+    def test_30k_recommendation_uses_full_card_prices_without_exposing_odds(self):
+        rows = [product(519225, '3,000 (+180) FC', 30_000, currency='CASH', fc=3180),
+                product(519224, '1,000 (+40) FC', 10_000, currency='CASH', fc=1040),
+                product(900001, 'BP 카드 100만', 1000, limit=2),
+                product(900002, '선수팩', 1050, limit=2),
+                product(900003, '시세 없는 보상', 1200)]
+        odds = {'선수팩': sources.ODDS + '?sn=999999'}
+        outcomes = [[{'name': 'SPT 리베리 8강', 'rating': '', 'quantity': 1, 'probability': '1'}]]
+        with (patch.object(shop, 'active_products', return_value=(rows, False, '2026-11-26T12:00:00+09:00')),
+              patch.object(shop, 'probability_index', return_value=odds),
+              patch.object(shop, 'probability_groups', return_value=outcomes),
+              patch.object(shop, '_season_meta_map', return_value={100: {'image': '/SPT.png'}}),
+              patch.object(shop.player_name_catalog, 'get', return_value={100001111: '리베리'}),
+              patch.object(shop, 'card_price', return_value={'bp': '3000000'}),
+              patch.object(shop, 'available_special_shops', return_value=[]),
+              patch.object(scout_coach, '_ask_model') as model):
+            reply = scout_coach.answer(None, None, '3만 원이면 뭐 사는 게 좋아?')
+        model.assert_not_called()
+        comp = reply['shop_comparison']
+        self.assertEqual((comp['budget_won'], comp['fc_budget'], comp['unpriced_count']), (30_000, 3180, 1))
+        self.assertEqual(comp['guaranteed']['guaranteed_bp'], '2000000')
+        self.assertEqual((comp['expected']['expected_bp'], comp['expected']['guaranteed_bp']), ('7000000', '1000000'))
+        self.assertEqual(comp['expected']['items'][0]['quantity'], 1)
+        self.assertFalse(any(source['url'].startswith(sources.ODDS + '?') for source in reply['sources']))
+
+    def test_rank_pricing_uses_official_weights_and_eligible_strengthened_prices(self):
+        rows = [
+            {'name': '개봉일 0~1시 사이 기준가 TOP 1', 'rating': 'SPT', 'quantity': 1, 'probability': '0.25'},
+            {'name': '개봉일 0~1시 사이 기준가 TOP 2', 'rating': 'SPT', 'quantity': 1, 'probability': '0.75'},
+        ]
+        cards = [
+            (867000001, 108, {'1': 1000, '5': 50, '6': 200}),
+            (867000002, 110, {'5': 100}),
+            (867000003, 105, {'5': 2000}),
+        ]
+        with (patch.object(market, '_seasons', return_value={'SPT': 867}),
+              patch.object(market, '_season_cards', return_value=cards)):
+            value = market.RankedMarket().estimate('SPT Top Price 2 (5~6강, 106+)', rows)
+        self.assertEqual(value, Decimal(125))
+
+    def test_unknown_rewards_keep_their_probability_in_the_total(self):
+        rows = [
+            {'name': 'BP 카드 1만', 'rating': '', 'quantity': 2, 'probability': '0.4'},
+            {'name': '교환 재료', 'rating': '', 'quantity': 1, 'probability': '0.6'},
+        ]
+        reward = shop.Rewards({})._group('보상 상자', rows, ())
+        self.assertEqual((reward.guaranteed, reward.expected, reward.partial), (0, Decimal(8000), True))
+
+    def test_key_boost_and_exchange_use_each_realized_balance(self):
+        with patch.object(special, '_KEY_TRIALS', 2):
+            counts = special._key_counts(11, [(1, 1), (3, 0), (20, 0), (800, 0)], 2)
+        self.assertEqual(counts, {12: 2})
+        exchange = special._exchange_table(13, [(1, 2, None), (6, 50, 1)])
+        self.assertEqual((exchange[5], exchange[6], exchange[13]), (10, 50, 64))
+
+    def test_sss_coin_selection_replaces_items_and_seventh_draw_earns_bonus(self):
+        result = special._sss_returns(7, [0] * 5, [(1, 2, None)], 9)
+        direct, coin_bp, coins, bonus = result[7]
+        self.assertEqual((direct, bonus), (0, 9))
+        self.assertAlmostEqual(coins, 7 * 93 / 49)
+        self.assertAlmostEqual(coin_bp, coins * 2)
+        self.assertEqual(result[6][3], 0)
+
+    def test_discounted_ticket_bundle_limit_applies(self):
+        choices = (special.Bundle('할인', 90, 1, 1), special.Bundle('일반', 100, 1))
+        self.assertEqual(special._ticket_options(choices, 280)[2], (190, (1, 1)))
+        self.assertNotIn(3, special._ticket_options(choices, 280))
+
+    def test_published_ranked_pack_price_skips_live_season_scan(self):
+        name = 'SPT Top Price 1 (8강)'
+        key = sources.item_key(name)
+        rows = [{'name': '개봉일 0~1시 사이 기준가 TOP 1', 'rating': 'SPT', 'quantity': 1, 'probability': '1'}]
+        rewards = shop.Rewards({key: sources.ODDS + '?sn=1'}, {key: [rows]}, {key: '750000000'})
+        with (patch.object(rewards.market, 'warm') as warm, patch.object(rewards.market, 'estimate') as estimate):
+            rewards.prepare({name})
+            self.assertEqual(rewards.item(name).expected, Decimal('750000000'))
+        warm.assert_not_called()
+        estimate.assert_not_called()
+
+    def test_maintenance_and_missing_market_prices_never_rank_unpriced_packs(self):
+        with patch.object(shop, 'active_products', side_effect=sources.ShopMaintenance('점검 중')):
+            reply = shop.shop_answer('30000원이면 뭐 사는 게 좋아?')
+        self.assertEqual(reply['shop_comparison']['status'], 'maintenance')
+        self.assertIsNone(reply['shop_comparison']['expected'])
+        url = sources.ODDS + '?sn=999990'
+        with patch.object(shop, 'probability_groups', return_value=[[{'name': '기준가 TOP 1', 'rating': '',
+                                                                       'quantity': 1, 'probability': '1'}]]):
+            unknown = shop.Rewards({'순위상품': url}).item('순위 상품')
+        self.assertIsNone(unknown.expected)
+        self.assertEqual(shop._best_pack_plan([], 100, True), None)

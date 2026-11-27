@@ -1,4 +1,5 @@
 from app.services.comparison_evidence import MIN_MATCHES
+from app.services.metric_catalog import RARE_DISCIPLINE
 
 # 제안은 실제 차이를 점검하는 선택지이며, 설정이 원인이라는 판정이 아니다.
 PLANS = {
@@ -48,8 +49,7 @@ def _players(coaching, metric):
         if measurement and measurement['observed_matches'] >= MIN_MATCHES:
             candidates.append((measurement['trials'] - measurement['success'], player, measurement))
     candidates.sort(key=lambda item: item[0], reverse=True)
-    return [{'name': p['player_name'], 'position': p['position_name'], 'success': m['success'], 'trials': m['trials'], 'label': m.get('label', metric),
-             'note': '선수의 전체 유형 합산 기록에서 실패가 많은 자리입니다. 위의 특정 패스·슈팅 유형만의 기록이 아니며, 개인을 팀 평균과 직접 비교한 판정은 아닙니다.'}
+    return [{'name': p['player_name'], 'position': p['position_name'], 'success': m['success'], 'trials': m['trials'], 'label': m.get('label', metric)}
             for failures, p, m in candidates[:2] if failures > 0]
 
 
@@ -74,9 +74,20 @@ def build_ranker_coaching(groups, benchmark, coaching):
             status = 'strength' if (side == 'higher') == (mine['direction'] == 'higher') else 'weakness'
             gap = value - reference['value']
             scale = reference.get('spread') or abs(reference['value']) or 1
+            score = abs(gap) / scale
+            if status == 'weakness' and mine['id'].split(':')[-1] in RARE_DISCIPLINE:
+                most = mine.get('largest_match_total')
+                total = mine.get('total')
+                if most is None or total is None or mine['matches'] <= 1:
+                    continue
+                # A single match must not determine the coaching priority for rare events.
+                remaining_rate = (total - most) / (mine['matches'] - 1)
+                if remaining_rate <= reference['q3']:
+                    continue
+                score = (remaining_rate - reference['q3']) / max(scale, 1 / (mine['matches'] - 1))
             findings.append({'id': mine['id'], 'label': mine['label'], 'group': group['id'],
                 'mine': mine, 'reference': reference, 'gap': gap, 'status': status,
-                'score': abs(gap) / scale, 'family': family(mine['id'])})
+                'score': score, 'family': family(mine['id'])})
     findings.sort(key=lambda item: item['score'], reverse=True)
     by_group = {}
     for group in groups:
@@ -111,11 +122,19 @@ def build_ranker_coaching(groups, benchmark, coaching):
             tactic = '피드에 저장된 빌드업 ‘긴 패스’를 ‘밸런스’로 바꿔 가까운 지원 경로를 늘려 보세요. 다른 설정은 우선 유지하고 긴 패스 시도·성공률과 슈팅 기회를 함께 비교하세요.'
         if finding['family'] == 'defense' and setting:
             tactic = f"피드의 수비 깊이 {setting['value']}는 우선 유지하고, 수비형 미드필더 한 명의 후방 대기·중앙 커버와 풀백의 복귀 역할부터 조정해 보세요."
+        label = finding['label']
+        unit = finding['mine']['unit']
+        if unit == 'rate':
+            check = f'{label}과 성공·시도 횟수를 함께 확인하세요.'
+        elif finding['mine'].get('total') is not None:
+            check = f'다음 경기들의 ‘{label}’ 수치를 집계 경기 수와 함께 확인하세요.'
+        else:
+            check = f'다음 경기 기록에서 {label}의 변화를 확인하세요.'
         advice.append({'metric_id': finding['id'], 'title': title, 'comparison': finding,
             'play': play, 'tactic': tactic, 'context': context, 'players': [] if finding['family'] == 'creation' else _players(coaching, player_metric),
             'setting': {'label': setting['label'], 'value': setting['value']} if setting else None,
-            'check': f"{finding['label']}의 성공·시도 수와 슈팅·실점을 함께 확인하세요. 랭커 평균은 실측 비교값이며 반드시 맞춰야 하는 목표값은 아닙니다."})
+            'check': check})
     return {'status': benchmark.get('status', 'unavailable'), 'ranker_count': benchmark.get('ranker_count', 0),
             'record_count': benchmark.get('record_count', 0), 'strengths': strengths, 'weaknesses': weaknesses, 'by_group': by_group, 'advice': advice,
             'method': 'outside_ranker_interquartile_range',
-            'note': '내 최근 30경기(공식·친선 합산)의 기록이 확인된 기록과 랭커 공식경기 평균을 비교합니다. 랭커별 실제 지표의 가운데 50% 범위 밖인 항목을 우선 표시합니다. 경기 모드·상대·선수 구성이 달라 수치 차이의 원인이나 실력 차이를 단정하지 않습니다.'}
+            'note': ''}

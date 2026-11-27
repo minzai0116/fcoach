@@ -64,7 +64,7 @@ function TrendChart({ metric, points, baseline }: { metric: TrendMetric; points:
   </div>;
 }
 
-export function MatchTrendPanel({ analysis, loading, onRefresh, onSearch, nickname = "" }: { analysis: AnalysisPayload | null; loading: boolean; onRefresh: () => void; onSearch: () => void; nickname?: string }) {
+export function MatchTrendPanel({ analysis, loading, onSearch, onAsk, nickname = "" }: { analysis: AnalysisPayload | null; loading: boolean; onSearch: () => void; onAsk?: (message: string) => void; nickname?: string }) {
   const data = analysis?.match_trends;
   const [category, setCategory] = useState("overview"), [selection, setSelection] = useState("");
   const [baselineKey, setBaselineKey] = useState("");
@@ -77,15 +77,19 @@ export function MatchTrendPanel({ analysis, loading, onRefresh, onSearch, nickna
   const latest = metric?.history.at(-1)?.value ?? null;
   const gap = metric ? comparisonGap(latest, first, metric.unit) : null;
   const change = metric ? trendChangePresentation(latest, first, metric.unit, metric.direction) : null;
-  return <section className="panel match-trend-panel"><div className="coaching-section-heading"><div><h2 className="section-title">최근 경기 추이</h2><p>최근 30경기의 기록 변화를 시간순으로 확인하세요.</p></div><div className="button-row">{data && <ShareImageButton input={{kind: "comparison", nickname, period: sharePeriod(data.points.map(p => p.date)), matches: data.points.length, trends: data, baseline}} label={baseline === null ? "변화 이미지 저장" : "전후 비교 저장"} />}<button type="button" className="btn" onClick={analysis ? onRefresh : onSearch} disabled={loading}>{loading ? "최근 경기 불러오는 중…" : analysis ? "최근 경기로 갱신" : "경기 분석 시작하기"}</button></div></div>
+  return <section className="panel match-trend-panel"><div className="coaching-section-heading"><h2 className="section-title">경기 추이</h2><div className="button-row">{data && <ShareImageButton input={{kind: "comparison", nickname, period: sharePeriod(data.points.map(p => p.date)), matches: data.points.length, trends: data, baseline}} label={baseline === null ? "경기 추이 이미지 저장" : "전후 비교 이미지 저장"} />}{!data && <button type="button" className="btn" onClick={onSearch} disabled={loading}>{loading ? "불러오는 중…" : "경기 검색"}</button>}</div></div>
     {data && <><label className="trend-baseline-control">기준 경기<select aria-label="기준 경기" value={baseline === null ? "" : baselineKey} disabled={!canCompare} onChange={event => setBaselineKey(event.target.value)}><option value="">기준 경기 선택 안 함</option>{data.points.slice(1).map((point, i) => <option key={`${point.date}:${point.match_type}`} value={`${point.date}:${point.match_type}`}>{i + 2}번째 · {new Date(point.date).toLocaleString("ko-KR", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})} · {pointResult(point)}</option>)}</select></label>
-      {!canCompare && <p>‘최근 경기로 갱신’을 누르면 기준 경기를 선택할 수 있습니다.</p>}
+      {!canCompare && <p>기준 경기 비교에 필요한 기록이 부족합니다.</p>}
       {baseline !== null && <small className="trend-baseline-scope">선택한 경기부터 변경 후 · 그래프는 최근 30경기 집계, 전후 비교는 표시된 경기의 실제 기록</small>}
       <ChangeHighlights data={data} onSelect={(group, metric) => { setCategory(group); setSelection(metric); }} /><nav className="comparison-domain-nav" aria-label="최근 경기 추이 지표">{data.groups.filter(group => group.metrics.length).map(group => <button key={group.id} aria-pressed={category === group.id} onClick={() => { setCategory(group.id); setSelection(""); }}>{group.label}</button>)}</nav>
       {group && <label className="trend-metric-select">분석 지표<select aria-label="최근 경기 추이 분석 지표" value={metric?.id ?? ""} onChange={event => setSelection(event.target.value)}>{group.metrics.map(metric => <option key={metric.id} value={metric.id}>{metric.label}</option>)}</select></label>}
-      {metric && <article className="trend-metric-card"><header><div><span>{metric.label}</span><strong>{comparisonValue(latest, metric.unit)}</strong></div>{gap && <div><span>첫 표시 시점 대비</span><b style={{ color: change?.color }}>{change?.label} {gap}</b></div>}</header><TrendChart metric={metric} points={data.points} baseline={baseline} /></article>}
+      {metric && <article className="trend-metric-card"><header><div><span>{metric.label}</span><strong>{comparisonValue(latest, metric.unit)}</strong></div>{gap && <div><span>첫 표시 시점 대비</span><b style={{ color: change?.color }}>{change?.label} {gap}</b></div>}</header><TrendChart metric={metric} points={data.points} baseline={baseline} />
+        {onAsk && <button type="button" className="btn secondary" onClick={() => onAsk(
+          `최근 경기 추이에서 ‘${group?.label}’의 ‘${metric.label}’ 변화${baseline === null ? "" : `를 기준 경기 ${baseline + 1}번째 전후로`} 설명해줘.`
+        )}>AI 코치에게 이 지표 묻기</button>}
+      </article>}
       <TrendBaselineComparison data={data} baseline={baseline} category={group?.id} />
     </>}
-    {!data && !loading && analysis && <p>‘최근 경기로 갱신’을 누르면 최근 30경기의 흐름을 볼 수 있습니다.</p>}
+    {!data && !loading && analysis && <p>경기 추이를 표시할 기록이 없습니다.</p>}
   </section>;
 }

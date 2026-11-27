@@ -388,16 +388,18 @@ test('지도 숫자는 고정 구역에 놓이고 같은 구역의 각 슈팅 �
 });
 
 test('도움 분포는 좌표가 있는 득점만 세고 도움의 출발 구역을 사용한다', () => {
-  const {summarizeAssistOrigins} = load('../../lib/shotZones');
+  const {groupAssistsByOrigin, summarizeAssistOrigins} = load('../../lib/shotZones');
   const assist = {x:.4,y:.5,sp_id:1};
-  const rows = summarizeAssistOrigins([
-    {x:.9,y:.5,result:3,assist}, {x:.9,y:.5,result:3,assist}, {x:.9,y:.5,result:2,assist},
+  const points = [
+    {x:.9,y:.5,result:3,assist}, {x:.8,y:.6,result:3,assist}, {x:.9,y:.5,result:2,assist},
     {x:.9,y:.5,result:3}, {x:.9,y:.5,result:3,assist:{...assist,x:.7,y:.2}},
-  ]);
+  ];
+  const rows = summarizeAssistOrigins(points);
   assert.deepEqual(JSON.parse(JSON.stringify(rows)), [
     {label:'하프라인 뒤',count:2,ratio:2/3},
     {label:'박스 밖 · 좌측',count:1,ratio:1/3},
   ]);
+  assert.equal(groupAssistsByOrigin(points).get('하프라인 뒤')[1], points[1]);
 });
 
 test('팀 지표의 비교값은 m 단위와 실제 랭커 사용 비중을 보존한다', () => {

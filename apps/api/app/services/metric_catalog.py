@@ -3,6 +3,7 @@ from app.services.domain_coaching import build_domain_coaching
 from app.services.passing_coaching import build_passing_coaching
 
 LOWER = {'goals_against', 'shots_against', 'offside', 'foul', 'yellow', 'red', 'yellow_cards', 'red_cards', 'own_goals'}
+RARE_DISCIPLINE = {'red', 'red_cards', 'own_goals'}
 NEUTRAL = {'possession', 'team_distance', 'dribble_distance', 'corner', 'injury', 'shootout_shots', 'defending_actions', 'intercept', 'late_conceded'}
 GROUP_ORDER = ('overview', 'passing', 'shooting', 'defending', 'carrying', 'discipline')
 
@@ -22,9 +23,12 @@ def metric_catalog(rows, *, include_forfeits=True):
                 'value': round(value * factor, 6) if value is not None else None,
                 'success': metric.get('success'), 'trials': metric.get('trials'),
                 'usage_share': metric.get('usage_share'),
+                **({'usage_sample': metric['usage_sample']} if 'usage_sample' in metric else {}),
                 'attempts_per_match': metric.get('trials', 0) / metric['observed_matches'] if metric.get('trials') is not None and metric['observed_matches'] and key not in NEUTRAL else None,
                 'total': metric['total'] * factor if 'total' in metric else None,
                 'matches': metric['observed_matches'],
+                **({'largest_match_total': max((row['value'] for row in metric['history']), default=0)}
+                   if key in RARE_DISCIPLINE else {}),
                 'direction': 'lower' if key in LOWER else 'neutral' if key in NEUTRAL else 'higher'})
         groups[domain['id']] = {'id': domain['id'], 'label': domain['label'], 'metrics': metrics}
     passing = build_passing_coaching(rows, 50, include_forfeits=include_forfeits)

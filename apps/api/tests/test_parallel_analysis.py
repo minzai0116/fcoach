@@ -11,6 +11,21 @@ from test_openapi_client import StubOpenApiClient, _match_payload
 
 
 class ParallelAnalysisTest(unittest.TestCase):
+    def test_freed_detail_slot_is_reused_before_a_slow_request_finishes(self):
+        next_request = threading.Event()
+        ids = [str(index) for index in range(6)]
+        client = StubOpenApiClient(ids, {})
+
+        def detail(key):
+            if key == '0':
+                self.assertTrue(next_request.wait(timeout=2))
+            if key == '4':
+                next_request.set()
+            return key
+
+        client.fetch_match_detail = detail
+        self.assertEqual(client._fetch_match_details(ids), ids)
+
     def test_details_overlap_keep_order_and_do_not_fetch_past_the_target(self):
         ids = [f'match{i}' for i in range(9)]
         client = StubOpenApiClient(ids, {key: _match_payload('user', 1) for key in ids})

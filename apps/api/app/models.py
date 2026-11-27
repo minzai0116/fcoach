@@ -30,6 +30,14 @@ class AnalysisRunRequest(BaseModel):
         return self
 
 
+class ScoutCoachRequest(BaseModel):
+    context: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
+    conversation: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
+    analysis: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
+    feed_id: str | None = Field(default=None, pattern=r'^[A-Za-z0-9]{8,32}$')
+    message: str = Field(min_length=1, max_length=240)
+
+
 class ExperimentCreateRequest(BaseModel):
     ouid: str
     match_type: MatchType

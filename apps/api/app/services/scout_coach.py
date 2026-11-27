@@ -1,0 +1,459 @@
+from __future__ import annotations
+
+import os
+import re
+import time
+from collections import OrderedDict
+from threading import Lock
+from uuid import uuid4
+
+from app.services.attack_scout import chat_attack_summary, recommend_attack
+from app.services.attack_search import start_search
+from app.services.cache import CacheClient
+from app.services.scout_attack_chat import attack_followup, attack_settings, parse_budget, prefers_gold_grades
+from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup
+from app.services.scout_insights import ranker_insight, trend_insight
+from app.services.scout_inference import CoachUnavailable, infer, model_name, remote_enabled
+from app.services.scout_lineup import describe_lineup, lineup_question, parse_formation
+from app.services.scout_notices import mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
+from app.services.scout_review import build_review, review_choices
+from app.services.scout_shop import shop_answer, shop_question
+from app.services.scout_price import format_bp
+from app.services.scout_traits import advise_trait, trait_addition_question
+from app.services.scout_tactics import crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics, tactic_question
+from app.services.scout_upgrade import grade_policy, upgrade_question, upgrade_settings
+from app.services.squad_feed import get_public_feed
+from app.services.squad_scout import METRIC_PRIORITIES, recommend_replacements
+
+
+_EOK = 100_000_000
+_TTL = 1800
+_contexts = OrderedDict()
+_lock = Lock()
+_cache = CacheClient()
+
+
+def enabled() -> bool:
+    return remote_enabled() or os.getenv('HABIT_LAB_ENABLE_LOCAL_SCOUT_COACH') == '1'
+
+
+def _store(value: dict) -> str:
+    key = uuid4().hex
+    if remote_enabled() and _cache.redis_enabled:
+        _cache.set_json(f'scout-coach:v1:{key}', value, ttl_sec=_TTL)
+        if _cache.redis_enabled:
+            return key
+    now = time.monotonic()
+    with _lock:
+        while _contexts and (len(_contexts) >= 128 or next(iter(_contexts.values()))[0] <= now):
+            _contexts.popitem(last=False)
+        _contexts[key] = (now + _TTL, value)
+    return key
+
+
+def _load(key: str | None) -> dict:
+    if key is None or not re.fullmatch(r'[0-9a-f]{32}', key):
+        return {}
+    if remote_enabled() and _cache.redis_enabled:
+        value = _cache.get_json(f'scout-coach:v1:{key}')
+        if value is not None:
+            return value
+    with _lock:
+        item = _contexts.get(key)
+        return item[1] if item and item[0] > time.monotonic() else {}
+
+
+def remember_analysis(payload: dict) -> str | None:
+    coaching = payload.get('coaching') or {}
+    feed = coaching.get('squad_feed') or {}
+    ranker = payload.get('ranker_coaching') or {}
+    if not coaching and not ranker:
+        return None
+    snapshot = (feed.get('snapshot') or {}) if feed.get('author_status') == feed.get('mode_status') == 'matched' else {}
+    feed_id = snapshot.get('feed_id')
+    records, players = {}, []
+    for player in coaching.get('players', []):
+        measurements = sorted(player.get('measurements', []), key=_measurement_priority)
+        metrics = {m['metric']: {**{k: m[k] for k in ('label', 'success', 'trials', 'value')},
+                                 'trend': (m.get('comparison') or {}).get('status'),
+                                 'matches': m.get('observed_matches')}
+                   for m in measurements
+                   if m['status'] == 'sufficient' and m['trials'] and m['value'] is not None}
+        if metrics:
+            records[f"{player['sp_id']}:{player['sp_grade']}:{player['position_name']}"] = metrics
+            players.append({'sp_id': player['sp_id'], 'grade': player['sp_grade'], 'position': player['position_name'],
+                            'name': player.get('player_name', '선수'), 'appearances': player.get('appearances', 0), 'metrics': metrics})
+    ranker = {key: ranker[key] for key in ('strengths', 'weaknesses', 'advice', 'by_group', 'ranker_count', 'record_count', 'note') if key in ranker}
+    benchmark = payload.get('ranker_benchmark') or {}
+    formation = parse_formation(snapshot.get('formation') or '') if feed_id else None
+    return _store({'feed_id': feed_id, 'formation': formation, 'records': records, 'players': players, 'ranker': ranker,
+                   'play_style': payload.get('play_style'),
+                   'crossing_settings': crossing_feed_settings(snapshot),
+                   'trends': payload.get('match_trends'), 'own_groups': (payload.get('comparison_metrics') or {}).get('all'),
+                   'ranker_groups': benchmark.get('groups') if benchmark.get('status') == 'available' else None})
+
+
+def _measurement_priority(item: dict) -> tuple[bool, float]:
+    comparison = item.get('comparison') or {}
+    lower = comparison.get('status') == 'lower'
+    return not lower, (comparison.get('gap_pp') or 0) if lower else 0
+
+
+def recommendation_context(feed_id: str, sp_id: int, position: str, budget: int | None, priority: str, keep_feature: bool,
+                           analysis_key: str | None, allow_higher_grade: bool = True, max_grade: int | None = None) -> dict:
+    return _recommend({'feed_id': feed_id, 'sp_id': sp_id, 'position': position, 'budget': budget, 'priority': priority,
+                       'keep_feature': keep_feature, 'required_trait': None, 'analysis_key': analysis_key,
+                       'allow_higher_grade': allow_higher_grade, **({'max_grade': max_grade} if max_grade else {})})
+
+
+def _recommend(settings: dict) -> dict:
+    result = recommend_replacements(**{k: v for k, v in settings.items() if k != 'analysis_key'})
+    return {**result, 'coach_context': _store({'settings': settings, 'result': result}),
+            'budget_eok': str(settings['budget'] // _EOK) if settings['budget'] is not None else None, 'keep_feature': settings['keep_feature'],
+            'required_trait': trait_name(settings['required_trait']) if settings['required_trait'] else None}
+
+
+def _ask_model(message: str, candidates: list[dict], notices: list[dict], plans: list[dict],
+               *, remote: bool | None = None) -> tuple[dict, dict]:
+    choices = list(range(len(candidates) + 1))
+    schema = {'type': 'object', 'properties': {
+        'intent': {'type': 'string', 'enum': ['explain', 'change', 'patch', 'lineup', 'attack_compare', 'card_compare', 'upgrade', 'review', 'unknown']},
+        'candidate': {'type': 'integer', 'enum': choices},
+        'emphasis': {'type': 'string', 'enum': ['stats', 'price', 'traits']},
+        'focus': {'type': 'string', 'enum': ['auto', 'value', *FOCUS_STATS]},
+        'review_metric': {'type': 'string', 'enum': ['auto', *(plan['metric_id'] for plan in plans)]},
+    }, 'required': ['intent', 'candidate', 'emphasis', 'focus', 'review_metric'], 'additionalProperties': False}
+    candidate_list = ', '.join(f"{i}번 {card['ability']['name']}" for i, card in enumerate(candidates, 1)) or '없음'
+    references = ' '.join(f"{notice['trait']}: {notice['summary']}" for notice in notices)
+    plan_labels = ', '.join(f"{plan['metric_id']}={plan['title']}" for plan in plans) or '없음'
+    system = ('FC 온라인 스쿼드 코치다. 사용자 질문을 읽고 설명 없이 JSON 객체 하나만 출력한다. '
+              '정확한 출력 형식은 {"intent":"unknown","candidate":0,"emphasis":"stats","focus":"auto","review_metric":"auto"} 이다. '
+              'explain은 현재 후보의 추천 이유, 시세, 장단점을 묻는 질문이다. '
+              'change는 예산, 팀컬러, 필수 특성을 지정해 다시 선수를 찾는 요청이다. '
+              'lineup은 포메이션, 여러 자리, 스쿼드 차원의 특성이나 적용 팀컬러를 묻는 질문이다. '
+              'attack_compare는 지원 포메이션의 공격진을 예산과 팀컬러 조건에 맞춰 새로 짜달라는 요청이다. '
+              'card_compare는 두 선수·시즌·강화 카드를 비교하는 요청, upgrade는 내 선발 한 자리 보강, review는 내 경기 랭커 대비 분석이다. '
+              'patch는 특성 효과나 패치를 확인하는 질문이다. 관련 없는 요청은 unknown이다. '
+              'candidate는 사용자가 가리킨 후보의 번호다. 지목한 후보가 없으면 0이다. '
+              'emphasis는 먼저 설명할 항목으로 능력치는 stats, 시세는 price, 특성은 traits다. 기본은 stats다. '
+              'focus는 카드 비교의 경기 역할이다. 침투 pace, 골결 finish, 볼 운반 control, 측면 크로스 cross, 패스 pass, 수비 defence, 선방 keeper, 가성비 value, 특별한 조건 없으면 auto. '
+              'review_metric은 선택한 플레이 제안의 지표 코드다. 사용자가 지표를 특정하지 않으면 auto. '
+              '예시: "2번을 왜 골랐어?" → explain, 2, stats. '
+              '"스피드스터 있는 선수만 다시 부탁해" → change, 0, traits. '
+              '"프랑스 4-2-2-2 공격진 10강으로 500억 안에서 짜줘" → attack_compare, 0, traits. '
+              '"두심에 패치 들어갔어?" → patch, 0, traits. '
+              f'현재 후보: {candidate_list}. 확인된 공식 공지: {references}. 가능한 플레이 제안: {plan_labels}.')
+    messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': message}]
+    return infer(messages, schema, remote=remote_enabled() if remote is None else remote)
+
+
+def _classify(message: str, candidates: list[dict], traits: set[int], plans: list[dict]) -> tuple[dict, dict]:
+    candidate_traits = {t['code'] for card in candidates for t in card['relevant_traits']}
+    notices = patch_notices(message, traits) or retrieve_notices(candidate_traits if not traits else set())
+    return _ask_model(message, candidates, notices[:3], plans)
+
+
+def _preferred_emphasis(message: str) -> str:
+    text = normalized(message)
+    if any(term in text for term in ('시세', '가성비', '가격', '저렴')):
+        return 'price'
+    if any(term in text for term in ('특성', '장착')):
+        return 'traits'
+    return 'stats'
+
+
+def _changed_settings(settings: dict, message: str, traits: set[int]) -> tuple[dict, str | None]:
+    text = normalized(message)
+    budget = parse_budget(message)
+    if (('예산' in text or '이하' in text or '미만' in text or 'BP' in message.upper()) and budget is None
+            and not re.search(r'예산(?:은|도)?(?:그대로|유지)', text)):
+        return {}, '예산을 1,000억 또는 1조 500억처럼 적어주세요.'
+    if '미만' in text or re.search(r'\d+\s*(?:조|억)\s*(?:이상|부터|에서)', message):
+        return {}, '구매 예산의 상한을 “1,000억 이하”처럼 알려주세요.'
+    higher_grade = grade_policy(message)
+    gold_team = prefers_gold_grades(message)
+    if re.search(r'급여|약발|주발|몸무게|포지션|키\s*(?:는|가|\d)', message) or ('강화' in text and higher_grade is None and not gold_team):
+        return {}, '채팅에서 바꿀 수 있는 조건은 구매 예산, 같은 강화 또는 상위 강화, 특성 팀컬러, 필수 금색 특성입니다.'
+    changes = {}
+    if higher_grade is not None:
+        changes['allow_higher_grade'] = higher_grade
+        if settings.get('allow_11_fallback'):
+            changes['allow_11_fallback'] = False
+        if settings.get('max_grade') is not None:
+            changes['max_grade'] = 11 if higher_grade else None
+    elif gold_team:
+        changes.update(max_grade=10, allow_11_fallback=True)
+    if budget is not None:
+        changes['budget'] = budget
+    allow_feature = re.search(r'(?:팀컬러|팀캐미).{0,10}(?:허용|포기|빼|풀|깨|안돼도|안해도|상관없|없어도|유지하지않|유지하지말)', text)
+    keep_feature = re.search(r'(?:팀컬러|팀캐미).{0,8}(?:유지|유지만|지켜|살려|그대로)', text)
+    if allow_feature:
+        if '소속' in text:
+            return {}, '소속 팀컬러는 유지합니다. 특성 팀컬러의 변경만 허용할 수 있습니다.'
+        changes['keep_feature'] = False
+    elif keep_feature:
+        changes['keep_feature'] = True
+    if re.search(r'(?:필수(?:금색)?특성|특성조건).{0,6}(?:해제|취소|없애|빼|초기화|상관없)', text):
+        changes['required_trait'] = None
+    elif len(traits) == 1:
+        code = next(iter(traits))
+        names = [alias for alias in (normalized(trait_name(code)), '두심' if code == 55 else '', '스스' if code == 63 else '') if alias]
+        if any(re.search(re.escape(name) + r'.{0,5}(?:없이|없는|제외|빼고|말고|빼줘|필요없)', text) for name in names):
+            return {}, '특성 제외 조건은 아직 지원하지 않습니다. “필수 특성 해제”로 기존 조건을 풀 수 있습니다.'
+        changes['required_trait'] = code
+    elif len(traits) > 1:
+        return {}, '필수 금색 특성은 한 번에 하나만 선택할 수 있습니다.'
+    if not changes or all(settings.get(key, True if key == 'allow_higher_grade' else None) == value for key, value in changes.items()):
+        return {}, '바꿀 조건을 알려주세요. 예를 들어 “예산 1,000억 이하, 특성 팀컬러 변경 허용”으로 입력할 수 있습니다.'
+    return {**settings, **changes}, None
+
+
+def _record(settings: dict, grade: int) -> dict | None:
+    analysis = _load(settings['analysis_key'])
+    if analysis.get('feed_id') != settings['feed_id']:
+        return None
+    metrics = analysis.get('records', {}).get(f"{settings['sp_id']}:{grade}:{settings['position']}", {})
+    return next((value for metric, value in metrics.items() if METRIC_PRIORITIES.get(metric) == settings['priority']), None)
+
+
+def _candidate_number(message: str, candidates: list[dict]) -> int:
+    if number := re.search(r'(?<!\d)(\d{1,2})\s*번(?!째\s*경기)', message):
+        return int(number[1])
+    text = normalized(message)
+    for i, card in enumerate(candidates, 1):
+        if normalized(card['ability']['name']) in text:
+            return i
+    return next((i for i, key in enumerate(('첫', '두', '세'), 1)
+                 if re.search(f'{key}(?:번)?째', text)), 0)
+
+
+def _clear_intent(message: str, number: int) -> str | None:
+    text = normalized(message)
+    upgrade = upgrade_question(message)
+    new_attack = (parse_formation(message) or re.search(r'공격진|전방', text)) and re.search(r'추천|짜줘|구성해|예산|\d+(?:억|조)', text)
+    explicit_comparison = re.search(r'\bvs\b|비교|중\s*(?:에(?:서)?\s*)?(?:뭐|누구|어느|어떤)', message, re.I)
+    ranker_versus = re.search(r'\bvs\s*랭커|랭커\s*vs\b', message, re.I)
+    if new_attack and re.search(r'공격진|전방', text) and re.search(r'짜줘|구성해|예산|\d+(?:억|조)', text):
+        return 'attack_compare'
+    if not upgrade and not new_attack and trait_addition_question(message, mentioned_traits(message)):
+        return 'trait_advice'
+    if re.search(r'\bvs\b', message, re.I) and not ranker_versus:
+        return 'card_compare'
+    if crossing_tactic_question(message):
+        return 'crossing_tactics'
+    if tactic_question(message):
+        return 'tactics'
+    if re.search(r'추천(?:한)?이유|왜(?:이|추천|골랐|좋은)|장단점', text) and (number or '후보' in text):
+        return 'explain'
+    if re.search(r'종합코칭|맞춤코칭|내경기강점|내경기보완점|플레이제안', text):
+        return 'review'
+    if ranker_versus or re.search(r'랭커비교|랭커평균|랭커랑|랭커와|랭커보다|랭커에비해|랭커기준', text) or (
+            '랭커대비' in text and re.search(r'패스|슈팅|수비|드리블|경합|운영|승률|실점|득점', text)):
+        return 'ranker_insight'
+    if re.search(r'최근경기추이|경기추이|기준경기|기록전후|전후비교', text) or (
+            re.search(r'최근경기|최근기록|최근에|초반보다|예전보다', text)
+            and re.search(r'바뀌|좋아|떨어|변했|어때|올랐|줄었|늘었', text)):
+        return 'trend_insight'
+    if '랭커대비' in text:
+        return 'review'
+    if comparison_question(message) and (not upgrade or explicit_comparison):
+        return 'card_compare'
+    other_colors = re.search(r'(?:다른|새로운|타팀|새)(?:팀컬러|팀캐미|스쿼드)', text)
+    attack_scope = re.search(r'공격진|전방|위[쪽에]?[34]명', text) or parse_formation(message)
+    if attack_scope and (other_colors or re.search(r'비교|추천|짜줘|구성해|\d+(?:억|조)', text)):
+        return 'attack_compare'
+    if upgrade:
+        return 'upgrade'
+    if re.search(r'(?:8|9|10|11)강|금카|백금', text) and re.search(r'특성.{0,8}(?:장착|추가|몇개|슬롯)|몇개.{0,6}특성', text):
+        return 'trait_slots'
+    if lineup_question(message):
+        return 'lineup'
+    if re.search(r'(?:다시|재)(?:추천|검색|조회|찾)|(?:선수|카드|후보)(?:만)?(?:으로)?(?:추천|찾아)', text):
+        return 'change'
+    if re.search(r'패치|업데이트|정기점검|어떻게바뀌었|발동조건|무슨효과', text):
+        return 'patch'
+    if number or re.search(r'추천(?:한)?이유|왜(?:이|추천|골랐|좋은)|장단점', text):
+        return 'explain'
+    return None
+
+
+def _explanation(candidate: dict, settings: dict, emphasis: str) -> str:
+    price = int(candidate['price']['bp'])
+    price_text = f'데이터센터 시세는 {format_bp(price)}입니다.'
+    if settings.get('budget') is not None:
+        price_text = f'데이터센터 시세 {format_bp(price)}로 구매 예산 이내입니다.'
+    price_text += f" 급여 차이는 {candidate['salary_delta']:+d}입니다."
+    deltas = sorted(candidate['focus_stats'], key=lambda row: -row['delta'])
+    upgrades = [f"{row['label']} {row['current']} → {row['candidate']} ({row['delta']:+d})" for row in deltas if row['delta'] > 0]
+    downs = [row for row in deltas if row['delta'] < 0] or candidate['tradeoffs']
+    stats_text = f"교체 시 {', '.join(upgrades[:3])}입니다." if upgrades else '보강 능력치 합계는 같고 현재 카드에 없는 관련 특성이 있습니다.'
+    if downs:
+        row = downs[0]
+        stats_text += f" {row['label']} {row['current']} → {row['candidate']} ({abs(row['delta'])}점 감소)."
+    traits = ', '.join(t['label'] for t in candidate['relevant_traits'])
+    trait_intro = '대체 특성은' if candidate.get('trait_alternative') else '관련 금색 특성은'
+    sections = {'stats': stats_text, 'price': price_text, 'traits': f'{trait_intro} {traits}입니다.' if traits else ''}
+    record = _record(settings, candidate.get('base_grade', candidate['grade']))
+    match_text = (f"내 경기의 {settings['position']} {record['label']}은 "
+                  f"{record['success']:g}/{record['trials']:g}회 ({record['value']:.1%})였습니다." if record else '')
+    return '\n\n'.join(text for text in [f"{candidate['ability']['name']} 추천 근거", sections.pop(emphasis),
+                                         *sections.values(), match_text] if text)
+
+
+def _empty_recommendation(result: dict, grades: str | None = None) -> str:
+    if result.get('missing_prices'):
+        return '조건에 맞을 수 있는 카드의 시세를 확인하지 못했어요. 잠시 후 같은 조건으로 다시 조회해주세요.'
+    if result.get('search_partial'):
+        return '일부 카드 정보가 누락돼 조건에 맞는 선수가 있는지 확인하지 못했어요. 잠시 후 다시 조회해주세요.'
+    if result.get('keep_feature'):
+        return '특성 팀컬러를 유지하는 후보가 없어요. 변경을 허용하면 같은 예산과 강화 범위로 다시 찾을 수 있어요.'
+    return f"{grades + ' 검색에서 ' if grades else ''}현재 조건에 맞는 교체 후보를 찾지 못했어요."
+
+
+def answer(feed_id: str | None, context_key: str | None, message: str, conversation_key: str | None = None,
+           analysis_key: str | None = None) -> dict:
+    if shop_question(message):
+        return {'model': model_name(), 'timings_ms': {}, **shop_answer(message)}
+    context = _load(context_key)
+    settings = context.get('settings')
+    if settings and settings['feed_id'] != feed_id:
+        settings = None
+    analysis_key = analysis_key or (settings or {}).get('analysis_key')
+    profile = _load(analysis_key)
+    if feed_id and profile.get('feed_id') not in (None, feed_id):
+        profile = {}
+    plans = review_choices(profile.get('ranker', {}))
+    candidates = context['result']['candidates'] if settings else []
+    traits = mentioned_traits(message)
+    number = _candidate_number(message, candidates)
+    clear_intent = _clear_intent(message, number)
+    if clear_intent == 'crossing_tactics':
+        return {'model': model_name(), 'timings_ms': {}, 'answer': '', 'tactics': crossing_tactics(profile, message),
+                'sources': [{'title': '넥슨 팀·개인 전술 안내', 'url': 'https://fconline.nexon.com/news/notice/view?n4ArticleSN=4279'}]}
+    if clear_intent == 'tactics':
+        text, tactics = recommend_tactics(feed_id, profile, message)
+        return {'model': model_name(), 'timings_ms': {}, 'sources': [], 'answer': text, 'tactics': tactics}
+    if clear_intent == 'trait_advice':
+        return {'model': model_name(), 'timings_ms': {}, **advise_trait(message, traits)}
+    if clear_intent == 'patch':
+        return {'model': model_name(), 'timings_ms': {}, **patch_answer(message, traits)}
+    if clear_intent in ('ranker_insight', 'trend_insight'):
+        result = ranker_insight if clear_intent == 'ranker_insight' else trend_insight
+        text, insight = result(profile, message)
+        return {'model': model_name(), 'timings_ms': {}, 'sources': [], 'answer': text, 'insight': insight}
+    session = _load(conversation_key)
+    last_attack = session.get('attack_settings')
+    original_comparison = session.get('compare_question')
+    saved_cards = session.get('compare_cards')
+    last_upgrade = session.get('upgrade_settings') if session.get('feed_id') == feed_id else None
+    if settings is None and last_upgrade is not None and clear_intent in (None, 'change') and not number and (
+            parse_budget(message) or grade_policy(message) is not None or prefers_gold_grades(message) or re.search(r'예산|더\s*써|비싼\s*카드', message)
+            or any(position in message.upper().split() for position in ('LM', 'RM', 'LS', 'RS', 'CB', 'GK'))):
+        clear_intent = 'upgrade'
+    if clear_intent is None and original_comparison and not saved_cards and (refined := refine_comparison(original_comparison, message)):
+        clear_intent, message = 'card_compare', refined
+    grade = shared_grade_followup(message) if saved_cards and original_comparison else None
+    if grade is not None:
+        clear_intent, message = 'card_compare', original_comparison
+        confirmed_cards = [(sp_id, grade) for sp_id in saved_cards]
+        decision, timings = {'intent': 'card_compare', 'focus': session.get('compare_focus')}, {}
+    elif (settings is None and last_attack is not None and clear_intent in (None, 'change') and not number
+          and '교체' not in message and attack_followup(message)):
+        confirmed_cards = None
+        clear_intent = 'attack_compare'
+        decision, timings = {'intent': clear_intent}, {}
+    elif clear_intent in ('lineup', 'attack_compare', 'trait_slots', 'upgrade', 'card_compare', 'explain', 'change'):
+        confirmed_cards = None
+        decision, timings = {'intent': clear_intent, 'emphasis': _preferred_emphasis(message), 'candidate': 0}, {}
+    else:
+        confirmed_cards = None
+        try:
+            decision, timings = _classify(message, candidates, traits, plans)
+        except CoachUnavailable:
+            if clear_intent != 'review':
+                raise
+            decision, timings = {'intent': 'review'}, {}
+    intent = clear_intent or decision['intent']
+    reply = {'model': model_name(), 'timings_ms': timings, 'sources': []}
+    if intent == 'card_compare':
+        feed = get_public_feed(feed_id) if feed_id else None
+        focus = decision.get('focus')
+        comparison = compare_cards(message, profile, feed, focus, confirmed_cards=confirmed_cards)
+        cards = comparison.get('card_comparison', {}).get('cards', [])
+        comparison.pop('needs_card_details', None)
+        return {**reply, **comparison, 'conversation': _store({'compare_question': message,
+                'compare_cards': [card['sp_id'] for card in cards] or (saved_cards if confirmed_cards else None), 'compare_focus': focus})}
+    if intent == 'review':
+        handoff = re.search(r'맞춤 코칭(?:의|에서) ‘([^’]+)’(?: 제안이 나온|로 안내한) 이유', message)
+        metric = next((plan['metric_id'] for plan in plans if handoff and plan['title'] == handoff[1]), None)
+        text, review = build_review(profile, metric or decision.get('review_metric'))
+        return {**reply, 'answer': text, 'review': review}
+    if intent == 'upgrade':
+        if feed_id is None:
+            return {**reply, 'answer': '지금 쓰는 팀의 한 자리를 보강하려면 경기 검색에서 공개 피드를 연결해 주세요. 피드를 연결한 뒤 보강할 자리와 구매 예산을 알려주면, 그 자리의 경기 기록과 팀컬러를 기준으로 찾을 수 있어요.'}
+        selection, error = upgrade_settings(get_public_feed(feed_id), message, profile, last_upgrade)
+        reply['conversation'] = _store({'feed_id': feed_id, 'upgrade_settings': selection})
+        if error:
+            return {**reply, 'answer': error}
+        settings = {'feed_id': feed_id, 'analysis_key': analysis_key, **selection}
+        result = _recommend(settings)
+        low, high = result['grade_range']
+        grades = f'{low}강' if low == high else f'{low}~{high}강'
+        if result['candidates']:
+            text = f"{selection['position']} 자리의 {grades} 카드에서 교체 후보 {len(result['candidates'])}명을 찾았어요."
+            text += '\n\n' + _explanation(result['candidates'][0], settings, decision['emphasis'])
+        else:
+            text = _empty_recommendation(result, grades)
+        return {**reply, 'answer': text, 'recommendation': result}
+    if intent == 'attack_compare':
+        conditions, clarification = attack_settings(message, last_attack)
+        reply['conversation'] = _store({'attack_settings': conditions})
+        if clarification:
+            return {**reply, 'answer': clarification}
+        if conditions.get('all_colors') and conditions.get('color_ids') is None:
+            search = start_search(**{key: value for key, value in conditions.items() if key != 'all_colors'})
+            return {**reply, 'answer': '공식 소속 팀컬러 전체에서 찾아볼게요.', 'attack_search': search}
+        attack = recommend_attack(**conditions)
+        description = chat_attack_summary(attack)
+        if re.search(r'급여.{0,8}(?:\d|이하|한도)', message):
+            description = '공격진 조합은 예산으로 검색해요. 급여는 비교 결과에서 참고할 수 있습니다.\n\n' + description
+        return {**reply, 'answer': description, 'attack': attack}
+    if intent == 'trait_slots':
+        return {**reply, 'answer': '8강 이상 공격수는 강화로 신규 특성 한 개를 추가로 장착할 수 있어요. 11강 이상에서 제공되는 집중 훈련은 별도 혜택입니다.'}
+    if intent == 'lineup':
+        if feed_id is None:
+            return {**reply, 'answer': '내 스쿼드의 특성이나 팀컬러는 경기 검색에서 공개 피드를 연결하고 분석하면 확인할 수 있어요. 새 공격진은 포메이션과 예산을 알려주면 추천할 수 있어요.'}
+        description, sources = describe_lineup(get_public_feed(feed_id), message, traits)
+        return {**reply, 'answer': description, 'sources': sources}
+    if intent == 'change':
+        if not settings:
+            return {**reply, 'answer': '한 자리를 다시 추천하려면 스쿼드 보강에서 후보를 찾고 카드의 “AI 코치에게 묻기”를 눌러주세요. 새 공격진을 원하면 포메이션과 예산을 알려주세요.'}
+        changed, error = _changed_settings(settings, message, traits)
+        if error:
+            return {**reply, 'answer': error}
+        result = _recommend(changed)
+        text = (f"교체 후보 {len(result['candidates'])}명을 찾았어요." if result['candidates'] else _empty_recommendation(result))
+        return {**reply, 'answer': text,
+                'sources': retrieve_notices({changed['required_trait']}) if changed['required_trait'] else [],
+                'recommendation': result}
+    if intent == 'patch':
+        return {**reply, **patch_answer(message, traits)}
+    if intent == 'explain':
+        if not candidates:
+            return {**reply, 'answer': ('현재 조건에 맞는 후보가 없습니다. 예산이나 특성 팀컬러 조건을 바꿔볼 수 있어요.'
+                                        if settings else '스쿼드 보강에서 교체 후보를 찾고 카드의 “AI 코치에게 묻기”를 누르면 해당 선수의 추천 근거를 확인할 수 있어요.')}
+        index = (number or decision['candidate']) if clear_intent == 'explain' else 0
+        if not index:
+            if clear_intent == 'explain' and len(candidates) == 1:
+                index = 1
+            elif clear_intent == 'explain':
+                return {**reply, 'answer': '어떤 후보가 궁금한가요? 선수 이름이나 후보 번호를 알려주세요.'}
+            else:
+                return {**reply, 'answer': '어떤 선수나 스쿼드 구성이 궁금한지 알려주세요. 예를 들어 “1번 후보 추천 이유”나 “현재 공격진의 스피드스터와 팀컬러”를 물어볼 수 있어요.'}
+        if index > len(candidates):
+            return {**reply, 'answer': f"현재 후보는 {len(candidates)}명입니다. 화면에 있는 후보 번호로 골라주세요."}
+        candidate = candidates[index - 1]
+        codes = {t['code'] for t in candidate['relevant_traits']}
+        sources = retrieve_notices(codes & traits if traits else codes)[:2]
+        return {**reply, 'answer': _explanation(candidate, settings, decision['emphasis']), 'sources': sources}
+    return {**reply, 'answer': '현재 스쿼드의 특성·팀컬러, 교체 후보의 추천 이유, 패치 내용이나 조건 변경을 물어볼 수 있어요. 어떤 부분이 궁금한가요?'}

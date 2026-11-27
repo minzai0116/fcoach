@@ -39,6 +39,19 @@ class RankerCoachTest(unittest.TestCase):
         self.assertEqual(result['advice'][0]['title'], '슈팅 기회 늘리기')
         self.assertIn('평균 이상', result['advice'][0]['context'])
 
+    def test_single_red_card_match_cannot_drive_coaching_but_recurring_cards_can(self):
+        red = {**metric('discipline:red', 1 / 30, 'lower', 'average'), 'total': 1, 'largest_match_total': 1}
+        finishing = metric('shooting:shot_type_9', .375, trials=32)
+        ref = benchmark(metric(red['id'], .0017, 'lower', 'average'), metric(finishing['id'], .70))
+        ref['groups'][0]['metrics'][0].update(q3=.002, spread=.001)
+        isolated = coach(red, finishing, reference=ref)
+        self.assertEqual(isolated['advice'][0]['metric_id'], finishing['id'])
+        self.assertNotIn(red['id'], [item['id'] for item in isolated['weaknesses']])
+        repeated = {**red, 'value': 3 / 30, 'total': 3, 'largest_match_total': 1}
+        patterns = coach(repeated, finishing, reference=ref)
+        self.assertEqual(patterns['advice'][0]['metric_id'], finishing['id'])
+        self.assertIn(red['id'], [item['metric_id'] for item in patterns['advice']])
+
     def test_saved_settings_are_used_only_when_author_and_mode_match(self):
         feed = {'status': 'available', 'author_status': 'matched', 'mode_status': 'matched', 'snapshot': {'team_tactics': [
             {'key': 'offensive_style_buildup', 'label': '빌드업', 'status': 'present', 'value': '긴 패스'}]}}
@@ -55,7 +68,7 @@ class RankerCoachTest(unittest.TestCase):
         result = coach(metric('passing:overall', .5), reference=benchmark(metric('passing:overall', .9)), players=players)
         player = result['advice'][0]['players'][0]
         self.assertEqual((player['position'], player['success'], player['trials']), ('LM', 35, 48))
-        self.assertIn('직접 비교한 판정은 아닙니다', player['note'])
+        self.assertNotIn('note', player)
 
     def test_low_assists_do_not_infer_a_finishing_problem(self):
         result = coach(metric('shooting:assists', 1, unit='average'),

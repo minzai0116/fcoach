@@ -61,6 +61,16 @@ class DomainCoachingTest(unittest.TestCase):
         self.assertEqual(result['conversion']['status'], 'insufficient')
         self.assertEqual(result['heading']['observed_matches'], 0)
 
+    def test_heading_share_uses_shots_from_the_same_valid_matches(self):
+        rows = [row({'shoot': {'shootHeading': 2, 'shootTotal': 3}}),
+                row({'shoot': {'shootHeading': 0, 'shootTotal': 9}}),
+                row({'shoot': {'shootTotal': 8}}),
+                row({'shoot': {'shootHeading': 4, 'shootTotal': 1, 'goalHeading': 1}})]
+        heading = metrics(rows, 'shooting')['heading']
+        self.assertEqual(heading['usage_sample'], {'success': 2, 'trials': 12, 'observed_matches': 2})
+        self.assertAlmostEqual(heading['usage_share'], 2 / 12, places=5)
+        self.assertEqual(metrics([rows[1]], 'shooting')['heading']['usage_share'], 0)
+
     def test_shot_types_preserve_same_date_games_unknown_codes_and_valid_results(self):
         shots = [{'type': 2, 'result': 3}, {'type': 2, 'result': 1}, {'type': 2, 'result': 2},
                  {'type': 13, 'result': 3}, {'type': 2, 'result': True}, {'type': 2, 'result': 0}]

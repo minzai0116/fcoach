@@ -2150,6 +2150,7 @@ def run_analysis(
     from app.services.ranker_benchmark import get_ranker_benchmark
     from app.services.ranker_coaching import build_ranker_coaching
     from app.services.domain_scores import build_domain_scores
+    from app.services.play_style import diagnose_play_style
     from app.services.score_sampling import score_metric_groups
     update_progress('rankers')
     benchmark_snapshot = get_ranker_benchmark()
@@ -2158,6 +2159,7 @@ def run_analysis(
     result = {
         "ranker_benchmark": benchmark_snapshot,
         "ranker_coaching": ranker_coaching,
+        "play_style": diagnose_play_style(selected, _position_name_map()),
         "domain_scores": build_domain_scores(score_metric_groups(selected, current_comparison), benchmark_snapshot,
             scope={'matches': len(selected), 'completed_matches': sum(row.match_end_type == 0 for row in selected),
                    'official_matches': sum(row.match_type == 50 for row in selected), 'friendly_matches': sum(row.match_type == 60 for row in selected),

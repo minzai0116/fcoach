@@ -61,17 +61,22 @@ export function groupShotsByZone(points: ShotPoint[]) {
   return zones;
 }
 
-export function summarizeAssistOrigins(points: ShotPoint[]) {
-  const counts = new Map<string, number>();
-  let total = 0;
+export function groupAssistsByOrigin(points: ShotPoint[]) {
+  const groups = new Map<string, ShotPoint[]>();
   for (const point of points) {
     if (!point.assist || (point.result !== 3 && !point.is_goal)) continue;
     const label = shotZoneLabel(point.assist);
-    counts.set(label, (counts.get(label) ?? 0) + 1);
-    total++;
+    const group = groups.get(label);
+    if (group) group.push(point);
+    else groups.set(label, [point]);
   }
-  return [...counts].sort((a, b) => b[1] - a[1])
-    .map(([label, count]) => ({ label, count, ratio: count / total }));
+  return groups;
+}
+
+export function summarizeAssistOrigins(points: ShotPoint[]) {
+  const counts = [...groupAssistsByOrigin(points)].map(([label, goals]) => ({ label, count: goals.length }));
+  const total = counts.reduce((sum, zone) => sum + zone.count, 0);
+  return counts.sort((a, b) => b.count - a.count).map(zone => ({ ...zone, ratio: zone.count / total }));
 }
 
 export function summarizeShotZones(points: ShotPoint[]) {

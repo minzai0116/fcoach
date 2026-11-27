@@ -2,8 +2,10 @@
 import { useEffect, useState } from "react";
 import { requestApi } from "../../lib/apiClient";
 import { currentTierLabel, tierDateLabel, type UserDivisions } from "../../lib/userDivisions";
+import type { PlayStyle } from "../../types/analysis";
+import { TeamPlayStyle } from "./TeamPlayStyle";
 
-export function TeamTierSummary({ ouid }: {ouid: string}) {
+export function TeamTierSummary({ ouid, playStyle }: { ouid: string; playStyle?: PlayStyle }) {
   const [state, setState] = useState<{ouid: string; data: UserDivisions | null} | null>(null);
   useEffect(() => {
     let active = true;
@@ -14,7 +16,7 @@ export function TeamTierSummary({ ouid }: {ouid: string}) {
   }, [ouid]);
   const loaded = state?.ouid === ouid;
   const data = loaded ? state.data : null;
-  return <aside className="team-tier-summary" aria-label="1대1 공식경기 티어" aria-busy={!loaded}>
+  return <aside className="team-tier-summary" data-play-style={!!playStyle} aria-label={playStyle ? "티어와 플레이스타일" : "1대1 공식경기 티어"} aria-busy={!loaded}>
     {([['current', '현재 티어'], ['highest', '최고 티어']] as const).map(([key, label]) => {
       const tier = data?.[key];
       const date = tierDateLabel(tier?.as_of);
@@ -24,5 +26,6 @@ export function TeamTierSummary({ ouid }: {ouid: string}) {
         <small>{key === 'current' ? `이번 시즌 공식경기${date ? ` · ${date} 기준` : ''}` : `공식경기 최고${date ? ` · ${date} 달성` : ''}`}</small>
       </div>;
     })}
+    {playStyle && <TeamPlayStyle style={playStyle} />}
   </aside>;
 }

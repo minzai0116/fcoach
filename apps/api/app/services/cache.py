@@ -6,7 +6,13 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
+
+
+def shared_coach_state_required() -> bool:
+    default = '1' if os.getenv('VERCEL_ENV') == 'production' else '0'
+    return os.getenv('HABIT_LAB_REQUIRE_SHARED_COACH_STATE', default) == '1'
 
 
 @dataclass
@@ -15,32 +21,96 @@ class _MemoryValue:
     expire_at: float
 
 
+@lru_cache(maxsize=4)
+def _connection(url: str):
+    import redis
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+
+    return redis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=0.6,
+                                socket_timeout=0.8, retry=Retry(NoBackoff(), 0))
+
+
+_RATE_WINDOW = """
+local now = redis.call('TIME')
+local ms = now[1] * 1000 + math.floor(now[2] / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ms - tonumber(ARGV[1]))
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then
+    local first = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+    return math.max(1, math.ceil((tonumber(first[2]) + tonumber(ARGV[1]) - ms) / 1000))
+end
+redis.call('ZADD', KEYS[1], ms, ARGV[3])
+redis.call('PEXPIRE', KEYS[1], ARGV[1])
+return 0
+"""
+
+_MODEL_SLOT = """
+if redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+local now = tonumber(redis.call('TIME')[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
+redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[3])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]) + 1)
+return 1
+"""
+
+
 class CacheClient:
     def __init__(self) -> None:
         self._memory: dict[str, _MemoryValue] = {}
         self._memory_lock = threading.Lock()
         self._redis = None
+        self._redis_retry_at = 0.0
+        namespace = os.getenv('HABIT_LAB_CACHE_NAMESPACE', '').strip()
+        self._prefix = f'{namespace}:' if namespace else ''
         redis_url = os.getenv("REDIS_URL", "").strip()
         if redis_url:
             try:
-                import redis
-
-                self._redis = redis.Redis.from_url(redis_url, decode_responses=True)
-                self._redis.ping()
+                self._redis = _connection(redis_url)
             except Exception:
                 self._redis = None
 
     @property
     def redis_enabled(self) -> bool:
-        return self._redis is not None
+        return self._redis is not None and time.monotonic() >= self._redis_retry_at
+
+    def _defer_redis(self) -> None:
+        self._redis_retry_at = time.monotonic() + 2
+
+    def rate_retry_after(self, key: str, limit: int, window_sec: int) -> int | None:
+        if self.redis_enabled:
+            try:
+                return int(self._redis.eval(_RATE_WINDOW, 1, self._prefix + key,
+                                            window_sec * 1000, limit, uuid.uuid4().hex))
+            except Exception:
+                self._defer_redis()
+        return None
+
+    def acquire_model_slot(self, token: str, limit: int, ttl_sec: int) -> int | None:
+        if self.redis_enabled:
+            try:
+                return int(self._redis.eval(_MODEL_SLOT, 2, self._prefix + 'scout-model:active',
+                                            self._prefix + 'scout-model:disabled', limit, ttl_sec, token))
+            except Exception:
+                self._defer_redis()
+        return None
+
+    def release_model_slot(self, token: str) -> None:
+        if self.redis_enabled:
+            try:
+                self._redis.zrem(self._prefix + 'scout-model:active', token)
+            except Exception:
+                self._defer_redis()
 
     def get_json(self, key: str) -> Any | None:
-        if self._redis is not None:
+        key = self._prefix + key
+        if self.redis_enabled:
             try:
                 payload = self._redis.get(key)
-                return json.loads(payload) if payload else None
+                if payload:
+                    return json.loads(payload)
             except Exception:
-                self._redis = None
+                self._defer_redis()
         with self._memory_lock:
             cached = self._memory.get(key)
             if cached is None or cached.expire_at < time.time():
@@ -49,25 +119,37 @@ class CacheClient:
             return json.loads(cached.value)
 
     def set_json(self, key: str, value: Any, ttl_sec: int = 120) -> None:
+        key = self._prefix + key
         payload = json.dumps(value, ensure_ascii=True)
-        if self._redis is not None:
+        if self.redis_enabled:
             try:
                 self._redis.setex(key, ttl_sec, payload)
+                with self._memory_lock:
+                    self._memory.pop(key, None)
                 return
             except Exception:
-                self._redis = None
+                self._defer_redis()
         with self._memory_lock:
+            if len(self._memory) >= 4096:
+                now = time.time()
+                for stale in [key for key, item in self._memory.items() if item.expire_at <= now]:
+                    self._memory.pop(stale)
+                if len(self._memory) >= 4096:
+                    self._memory.pop(next(iter(self._memory)))
             self._memory[key] = _MemoryValue(value=payload, expire_at=time.time() + ttl_sec)
 
-    def acquire_lock(self, key: str, ttl_sec: int = 30) -> str | None:
+    def acquire_lock(self, key: str, ttl_sec: int = 30, *, shared_only: bool = False) -> str | None:
+        key = self._prefix + key
         token = uuid.uuid4().hex
         ttl_sec = max(1, ttl_sec)
-        if self._redis is not None:
+        if self.redis_enabled:
             try:
                 ok = self._redis.set(key, token, nx=True, ex=ttl_sec)
                 return token if ok else None
             except Exception:
-                self._redis = None
+                self._defer_redis()
+        if shared_only:
+            return None
 
         now = time.time()
         with self._memory_lock:
@@ -80,17 +162,19 @@ class CacheClient:
     def release_lock(self, key: str, token: str | None) -> None:
         if not token:
             return
-        if self._redis is not None:
+        key = self._prefix + key
+        if self.redis_enabled:
             try:
-                self._redis.eval(
+                deleted = self._redis.eval(
                     "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
                     1,
                     key,
                     token,
                 )
-                return
+                if deleted:
+                    return
             except Exception:
-                self._redis = None
+                self._defer_redis()
         with self._memory_lock:
             cached = self._memory.get(key)
             if cached and cached.value == token:

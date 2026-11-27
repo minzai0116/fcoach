@@ -102,6 +102,7 @@ def normalize_player(data: dict) -> dict | None:
     return {'sp_id': sp_id, 'grade': integer(data.get('buildUp'), 1, 13), 'position': role,
             'portrait_img': player_image(data.get('thumb_custom'), sp_id) or player_image(data.get('thumb'), sp_id),
             'overall': integer(data.get('ovr'), 1, 300), 'salary': integer(data.get('pay'), 1, 100),
+            'ability_team_colors': player_ability_colors(data.get('teamColor')),
             'pitch_position': pitch_position, 'season_code': season,
             'season_img': f'https://ssl.nexon.com/s2/game/fc/online/obt/externalAssets/new/season/{season}.png' if season else '',
             'lineup_role': 'starter' if state == 1 else 'substitute' if state == 0 else 'unknown',
@@ -110,6 +111,24 @@ def normalize_player(data: dict) -> dict | None:
             'intrinsic_features': field(intrinsic['status'], intrinsic_features(intrinsic['value']) if intrinsic['value'] is not None else None),
             'training_coach': features(data, 'trainer', 'training'),
             'personal_tactics': personal_tactics(data, role), 'participation': participation}
+
+
+def player_ability_colors(raw: Any) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    result = {}
+    for key, category in (('teamColor1', 'affiliation'), ('teamColor2', 'feature'), ('teamColor3', 'enhance')):
+        entry = raw.get(key)
+        if not isinstance(entry, dict):
+            return None
+        if entry:
+            color_id, level = integer(entry.get('id'), 1, 999_999_999), integer(entry.get('lv'), 1, 20)
+            if color_id is None or level is None:
+                return None
+            result[category] = {'id': color_id, 'level': level}
+            if (minimum := integer(entry.get('min'), 1, 11)) is not None:
+                result[category]['minimum'] = minimum
+    return result
 
 
 DEFENSE = ('후퇴', '밸런스', '볼 터치 실수 시 압박', '공 뺏긴 직후 압박', '지속적인 압박')
@@ -133,7 +152,7 @@ def normalize_team_colors(raw: Any) -> list[dict]:
         entries = raw.get(category)
         if not isinstance(entries, dict):
             continue
-        for item in list(entries.values())[:16]:
+        for key, item in list(entries.items())[:16]:
             if not isinstance(item, dict):
                 continue
             name = item.get('name')
@@ -147,7 +166,12 @@ def normalize_team_colors(raw: Any) -> list[dict]:
                 value = integer(effect.get('value'), 0, 100)
                 if value is not None:
                     effects.append({'type': effect['type'][:40], 'value': value})
+            color_id = int(key) if isinstance(key, str) and re.fullmatch(r'[1-9]\d{0,8}', key) else None
+            members = item.get('playerlist')
+            member_ids = [integer(value, 1, 2_147_483_647) for value in members] if isinstance(members, list) and len(members) <= 50 else []
+            valid_members = len(member_ids) == players and len(set(member_ids)) == players and None not in member_ids
             colors.append({'category': category, 'name': name.strip()[:100], 'level': level,
+                           'id': color_id, 'member_ids': member_ids if valid_members else None,
                            'players': players, 'effects': effects[:10]})
     return colors
 
@@ -160,6 +184,7 @@ def normalize_snapshot(data: dict, feed_id: str, fetched_at: str, summary: dict 
     summary = summary if summary and summary.get('author') == author else {}
     players = [p for raw in squad['players'] if isinstance(raw, dict) and (p := normalize_player(raw)) is not None]
     return {'feed_id': feed_id, 'title': str(squad.get('squadName') or '제목 없음')[:200], 'author': author,
+            'adaptation': integer(squad.get('adap'), 0, 5),
             'created_at': summary.get('created_at'), 'fetched_at': fetched_at, 'last_modified_at': None,
             'formation': str(squad.get('formation') or '미제공')[:30], 'mode': integer(squad.get('mode'), 1, 2),
             'source': 'nexon_public_squad_feed', 'source_url': f'https://fconline.nexon.com/SquadMaker/feed/all?feedId={feed_id}',

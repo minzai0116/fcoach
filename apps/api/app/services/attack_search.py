@@ -1,0 +1,92 @@
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from logging import getLogger
+import json
+import os
+from time import monotonic, time
+from uuid import uuid4
+
+from app.services.attack_scout import recommend_attack
+from app.services.cache import CacheClient, shared_coach_state_required
+from app.services.player_datacenter import DatacenterError
+
+
+_pool = ThreadPoolExecutor(max_workers=1)
+_cache = CacheClient()
+_log = getLogger(__name__)
+_LEASE = 'attack-search:v2:active'
+_JOB_TTL = 300
+
+
+class AttackSearchBusy(Exception):
+    pass
+
+
+def _key(search_id: str) -> str:
+    return f'attack-search:v2:status:{search_id}'
+
+
+def get_search(search_id: str) -> dict | None:
+    result = _cache.get_json(_key(search_id))
+    if result is None:
+        return None
+    updated = result.pop('updated', 0)
+    if result['status'] == 'searching' and time() - updated > 45:
+        return {**result, 'status': 'failed', 'error': '팀컬러 검색 연결이 끊겼어요. 다시 시도해주세요.'}
+    return result
+
+
+def _matching_job(signature: str) -> dict | None:
+    if (search_id := _cache.get_json(signature)) and (job := get_search(search_id)):
+        if job['status'] in ('searching', 'complete'):
+            return job
+    return None
+
+
+def start_search(**settings) -> dict:
+    digest = sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+    signature = f'attack-search:v5:settings:{digest}'
+    if job := _matching_job(signature):
+        return job
+    token = _cache.acquire_lock(_LEASE, ttl_sec=130, shared_only=shared_coach_state_required())
+    if token is None:
+        if job := _matching_job(signature):
+            return job
+        raise AttackSearchBusy('팀컬러 검색을 시작할 수 없어요. 잠시 후 다시 시도해주세요.')
+
+    search_id = uuid4().hex
+    view = {'id': search_id, 'status': 'searching', 'checked': 0, 'total': None}
+    last_update = 0.0
+
+    def update(**fields):
+        nonlocal last_update
+        view.update(fields)
+        last_update = monotonic()
+        _cache.set_json(_key(search_id), {**view, 'updated': time()}, ttl_sec=_JOB_TTL)
+
+    def progress(checked, total):
+        view.update(checked=checked, total=total)
+        if monotonic() - last_update >= .8:
+            update()
+
+    def run():
+        try:
+            result = recommend_attack(**settings, all_colors=True, progress=progress)
+            update(status='complete', result=result)
+        except (DatacenterError, ValueError) as error:
+            update(status='failed', error=str(error))
+        except Exception:
+            _log.exception('Attack team-color search failed')
+            update(status='failed', error='전체 팀컬러 검색을 완료하지 못했습니다.')
+        finally:
+            _cache.release_lock(_LEASE, token)
+        return view.copy()
+
+    update()
+    _cache.set_json(signature, search_id, ttl_sec=_JOB_TTL)
+    if os.getenv('VERCEL') == '1':
+        # Keep long-running work inside a live invocation; other instances can read progress from Redis.
+        return run()
+    initial = view.copy()
+    _pool.submit(run)
+    return initial

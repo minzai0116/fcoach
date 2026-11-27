@@ -4,7 +4,7 @@ import hashlib
 import os
 import threading
 import time
-from concurrent.futures import wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from datetime import datetime, timezone
 from math import isfinite
 from typing import Any
@@ -69,20 +69,29 @@ class NexonOpenApiClient:
         if not match_ids:
             return []
         self._worker_local = threading.local()
-        futures = []
+        pending = {}
+        indexed_ids = iter(enumerate(match_ids))
+        payloads = [None] * len(match_ids)
+
+        def submit_next():
+            if (item := next(indexed_ids, None)) is not None:
+                index, match_id = item
+                pending[DETAIL_POOL.submit(self.fetch_match_detail, match_id)] = index
+
         try:
-            payloads = []
-            for offset in range(0, len(match_ids), 4):
-                futures = [DETAIL_POOL.submit(self.fetch_match_detail, key) for key in match_ids[offset:offset + 4]]
-                try:
-                    payloads.extend(future.result() for future in futures)
-                except Exception:
-                    for future in futures:
-                        future.cancel()
-                    raise
+            for _ in range(min(4, len(match_ids))):
+                submit_next()
+            while pending:
+                completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in completed:
+                    payloads[pending.pop(future)] = future.result()
+                for _ in completed:
+                    submit_next()
             return payloads
         finally:
-            wait(futures)
+            for future in pending:
+                future.cancel()
+            wait(pending)
             for session in getattr(self, '_worker_sessions', []):
                 session.close()
             self._worker_sessions = []

@@ -2,7 +2,7 @@
 
 import { matchScoreText } from "../lib/footballDisplay";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FCoachLogo } from "./FCoachLogo";
 import {
   actionGuide,
@@ -12,6 +12,7 @@ import {
 } from "../lib/actionPlan";
 import { requestApi, trackEvent } from "../lib/apiClient";
 import { requestAnalysis, type AnalysisProgress } from "../lib/analysisRequest";
+import { revealSection } from "../lib/revealSection";
 import { AnalysisProgressPanel } from "./coaching/AnalysisProgressPanel";
 import { analyticsError, trackFeedConnection } from "../lib/analytics";
 import {
@@ -64,6 +65,8 @@ import { DomainScorePanel } from "./coaching/DomainScorePanel";
 import { PrescriptionPanel } from "./coaching/PrescriptionPanel";
 import { MatchReviewPanel } from "./coaching/MatchReviewPanel";
 import { PositionCoachingPanel } from "./coaching/PositionCoachingPanel";
+import { ScoutCoachChat, type CoachingPrompt } from "./coaching/ScoutCoachChat";
+import { AttackLineupScout } from "./coaching/AttackLineupScout";
 import { MatchTrendPanel } from "./coaching/MatchTrendPanel";
 import { PlayerAnalysisLayout } from "./coaching/PlayerAnalysisLayout";
 import { RankerComparisonPanel } from "./coaching/RankerComparisonPanel";
@@ -607,11 +610,19 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
   const [ouidInput, setOuidInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null);
+  const analysisProgressTarget = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (loading) return revealSection(analysisProgressTarget.current);
+  }, [loading]);
   const [analysisStartedAt, setAnalysisStartedAt] = useState(0);
   const [analysisLoadingMode, setAnalysisLoadingMode] = useState<"quick" | null>(null);
   const [notice, setNotice] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [analysis, setAnalysis] = useState<AnalysisPayload | null>(null);
+  const [coachingPrompt, setCoachingPrompt] = useState<CoachingPrompt & { scope: string }>();
+  const [coachView, setCoachView] = useState<"chat" | "attack">("chat");
+  const [coachEntry, setCoachEntry] = useState(0);
+  const [scoutSelection, setScoutSelection] = useState<{ feedId: string; context: string; analysisKey?: string }>();
   const [actions, setActions] = useState<ActionCard[]>([]);
 
   const appliedTactic: CurrentTactic | null = null;
@@ -634,6 +645,36 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
 
   const analysisSampleCount = Number(analysis?.sample_count ?? analysisWindowSize);
   const feedContext = analysis?.coaching?.squad_feed;
+  const scoutEnabled = process.env.NEXT_PUBLIC_ENABLE_SQUAD_SCOUT === "1";
+  const screenFlow = scoutEnabled ? [...SCREEN_FLOW, { key: "coach" as const, label: SCREEN_LABELS.coach }] : SCREEN_FLOW;
+  const lastScoutWarmup = useRef(0);
+  const warmAttackScout = useCallback(() => {
+    if (!scoutEnabled || Date.now() - lastScoutWarmup.current < 120_000) return;
+    lastScoutWarmup.current = Date.now();
+    void requestApi("/attack-scout/warmup", { method: "POST" }, { timeoutMs: 90_000 })
+      .catch(() => { lastScoutWarmup.current = 0; });
+  }, [scoutEnabled]);
+  const shouldWarmScout = Boolean(analysis) || (screen === "coach" && coachView === "attack");
+  useEffect(() => {
+    if (!shouldWarmScout) return;
+    const timer = window.setTimeout(warmAttackScout, 600);
+    return () => window.clearTimeout(timer);
+  }, [shouldWarmScout, warmAttackScout]);
+  const coachAnalysisKey = analysis?.scout_coach_analysis;
+  const coachFeedId = feedContext?.status === "available" ? feedContext.snapshot.feed_id : undefined;
+  const coachScope = coachAnalysisKey ?? coachFeedId ?? "standalone";
+  const coachSelection = scoutSelection?.feedId === coachFeedId && scoutSelection?.analysisKey === coachAnalysisKey
+    ? scoutSelection : undefined;
+  const openCoachChat = () => {
+    setCoachView("chat");
+    setCoachEntry(entry => entry + 1);
+    goToScreen("coach");
+  };
+  const prepareCoachQuestion = (message: string) => {
+    setCoachingPrompt({ scope: coachScope, message });
+    openCoachChat();
+  };
+  const askAboutAnalysis = scoutEnabled && coachAnalysisKey ? prepareCoachQuestion : undefined;
   const savedPortraits = useMemo(() => feedPortraits(feedContext?.status === "available" ? feedContext : undefined), [feedContext]);
   const preferredPortrait = (spId: number) => savedPortraits.get(spId) || savedPortraits.get(spId % 1_000_000);
   const hasContextualFeed = feedContext?.status === "available" && !!feedContext.rule_version && feedContext.summary.linked > 0;
@@ -729,22 +770,7 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     [playerRows, playerSortDirection, playerSortMetric],
   );
 
-  const currentContextLabel = useMemo(
-    () => `${MATCH_LABELS[analysisMatchType]} · ${analysis ? `${analysisSampleCount}경기` : "최근 30경기"}${analysis?.sample_selection?.start_match_date ? ` · ${formatDate(analysis.sample_selection.start_match_date)} ~ ${formatDate(analysis.sample_selection.end_match_date || analysis.latest_match_date || undefined)}` : ""}${analysis?.sample_selection ? ` · 정상 ${analysis.sample_selection.normal_count} / 몰수승 ${analysis.sample_selection.forfeit_win_count} / 몰수패 ${analysis.sample_selection.forfeit_loss_count}` : ""}`,
-    [analysisMatchType, analysisSampleCount, analysis],
-  );
-
-  const completedScreenSet = useMemo(() => {
-    const completed = new Set<ScreenKey>();
-    if (ouidInput.trim().length >= 8) completed.add("search");
-    if (analysis) {
-      completed.add("diagnosis");
-      if (playerRows.length > 0) completed.add("players");
-      completed.add("habits");
-    }
-    if (actions.length > 0) completed.add("actions");
-    return completed;
-  }, [actions.length, analysis, ouidInput, playerRows.length]);
+  const sampleSelection = analysis?.sample_selection;
 
 
 
@@ -790,7 +816,8 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     return found.ouid;
   }
 
-  async function onQuickRun(nextScreen: ScreenKey = "diagnosis") {
+  async function onQuickRun(nextScreen: "diagnosis" | "rankers" = "diagnosis") {
+    if (loading) return;
     const targetNickname = nicknameInput.trim();
     if (targetNickname.length < 2) {
       setError("감독명을 2글자 이상 입력해주세요.");
@@ -802,10 +829,9 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     setLoading(true);
     setError("");
     setNotice("");
-    if (nextScreen !== "tracking") {
-      setAnalysis(null);
-      setActions([]);
-    }
+    if (screen === "search") warmAttackScout();
+    setAnalysis(null);
+    setActions([]);
     let targetOuid = "";
     try {
       targetOuid = await resolveOuidFromNickname("quick");
@@ -836,7 +862,7 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
       if (selectedFeed) trackFeedConnection(payload.coaching?.squad_feed, matchType);
     } catch (quickRunError) {
       const errorMessage = normalizeErrorMessage(quickRunError, "빠른 실행 실패");
-      setError(nextScreen === "tracking" && analysis ? `${errorMessage} 이전 분석 결과를 표시합니다.` : errorMessage);
+      setError(errorMessage);
       if (targetOuid) {
         trackEvent("run_analysis_failed", {
           screen: "search",
@@ -882,26 +908,23 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
 
 
   return (
-    <div className="container grid">
+    <div className="container grid app-workspace">
       <header className="app-header">
         <FCoachLogo onNavigate={() => { goToScreen("search"); window.scrollTo({ top: 0, behavior: "auto" }); }} />
         <button type="button" className="link-like help-link" onClick={() => goToScreen("guide")} aria-current={screen === "guide" ? "page" : undefined}>이용 방법</button>
-        {screen === "guide" && <p className="subtitle">
-          FC온라인 감독명으로 최근 경기의 선수·플레이를 분석하고, 전술 코칭과 최근 경기 추이를 제공합니다.
-        </p>}
       </header>
 
       <section className="panel grid app-navigation">
-        <nav className="flow-rail" aria-label="주 메뉴">
-          {SCREEN_FLOW.map((item) => (
+        <nav className={`flow-rail${scoutEnabled ? " has-coach" : ""}`} aria-label="주 메뉴">
+          {screenFlow.map((item) => (
             <button
               key={item.key}
-              className={`flow-step ${primaryScreen(screen) === item.key ? "active" : ""} ${completedScreenSet.has(item.key) ? "done" : ""}`}
-              aria-label={item.label}
+              type="button"
+              className="flow-step"
               aria-current={primaryScreen(screen) === item.key ? "page" : undefined}
-              title={item.label}
               onClick={() => {
-                goToScreen(item.key);
+                if (item.key === "coach") openCoachChat();
+                else goToScreen(item.key);
                 trackEvent("tab_click", {
                   screen: item.key,
                   matchType,
@@ -909,30 +932,52 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
                 });
               }}
             >
-              <span className="flow-icon">{item.icon}</span>
               <span className="flow-title">{item.label}</span>
             </button>
           ))}
         </nav>
         {isAnalysisScreen(screen) && <div className="analysis-navigation">
-          <h2 className="section-title">경기 분석</h2>
           <nav className="analysis-tabs" aria-label="경기 분석 메뉴">{ANALYSIS_SCREENS.map(key => <button key={key} type="button" aria-current={screen === key ? "page" : undefined} onClick={() => { goToScreen(key); trackEvent("tab_click", { screen: key, matchType, properties: { from_screen: screen } }); }}>{SCREEN_LABELS[key]}</button>)}</nav>
         </div>}
-        {!["search", "tracking", "guide", "rankers"].includes(screen) && <div className="context-banner">현재 분석 기준: {currentContextLabel}</div>}
+        {analysis && (isAnalysisScreen(screen) || screen === "actions") && <div className="analysis-context">
+          <span>{MATCH_LABELS[analysisMatchType]} · <b>{analysisSampleCount}경기</b></span>
+          {sampleSelection && <details className="analysis-context-details" key={screen}>
+            <summary>분석 범위</summary>
+            <div>
+              {sampleSelection.start_match_date && <p>{formatDate(sampleSelection.start_match_date)} ~ {formatDate(sampleSelection.end_match_date || analysis.latest_match_date || undefined)}</p>}
+              <p>정상 {sampleSelection.normal_count} · 몰수승 {sampleSelection.forfeit_win_count} · 몰수패 {sampleSelection.forfeit_loss_count}</p>
+            </div>
+          </details>}
+        </div>}
         {!!notice && !notice.startsWith("완료:") && !notice.startsWith("선택한 조건에 맞는 경기") && <div className="notice ok">{notice}</div>}
         {!!error && <div className="notice error">{error}</div>}
 
       </section>
 
-      {screen !== "search" && loading && analysisProgress && <AnalysisProgressPanel progress={analysisProgress} startedAt={analysisStartedAt} />}
+      {scoutEnabled && <div className="coach-workspace" hidden={screen !== "coach"}>
+        <nav className="analysis-section-nav scout-coach-nav" aria-label={`${SCREEN_LABELS.coach} 메뉴`}>
+          <button type="button" aria-pressed={coachView === "chat"} onClick={openCoachChat}>질문하기</button>
+          <button type="button" aria-pressed={coachView === "attack"} onClick={() => setCoachView("attack")}>공격진 추천</button>
+        </nav>
+        <div hidden={coachView !== "chat"}>
+          <ScoutCoachChat key={coachScope} feedId={coachFeedId} selection={coachSelection}
+            active={screen === "coach" && coachView === "chat"} entry={coachEntry}
+            analysis={coachAnalysisKey}
+            prompt={coachingPrompt?.scope === coachScope ? coachingPrompt : undefined} />
+        </div>
+        <div hidden={coachView !== "attack"}><AttackLineupScout active={screen === "coach" && coachView === "attack"} /></div>
+      </div>}
+      {screen !== "search" && loading && analysisProgress && <div ref={analysisProgressTarget}><AnalysisProgressPanel progress={analysisProgress} startedAt={analysisStartedAt} /></div>}
       {screen === "search" && (
-        <section className="panel grid">
-          <h2 className="section-title">경기 검색</h2>
-          <p>공식경기·공식 친선 최근 30경기를 분석합니다. 몰수승·몰수패도 포함합니다.</p>
-          <div className="form-row single">
+        <section className="panel match-search">
+          <header><h2 className="section-title">경기 검색</h2>
+            <p>공식경기·공식 친선 최근 30경기</p></header>
+          <form className="match-search-form" onSubmit={event => { event.preventDefault(); void onQuickRun(); }}>
+            <label htmlFor="match-search-nickname">감독명</label>
             <input
-              placeholder="감독명"
-              aria-label="분석할 감독명"
+              id="match-search-nickname"
+              placeholder="감독명 입력"
+              autoComplete="off"
               disabled={loading}
               value={nicknameInput}
               onChange={(event) => {
@@ -946,40 +991,39 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
                 }
               }}
             />
-          </div>
-          <SquadFeedSelector key={nicknameInput.trim()} nickname={nicknameInput} selected={selectedFeed} disabled={loading} onChange={setSelectedFeed} onLoadingChange={setFeedLoading} />
-          <div className="button-row">
-            <button className="btn" onClick={() => void onQuickRun()} disabled={loading || feedLoading || nicknameInput.trim().length < 2}>
+            <button className="btn" type="submit" disabled={loading || feedLoading || nicknameInput.trim().length < 2}>
               {loading && analysisLoadingMode === "quick" ? (
                 <span className="btn-loading">
                   <span className="spinner" />
-                  {analysisProgress?.label ?? "분석을 준비하고 있어요"}
+                  분석 중…
                 </span>
               ) : (
-                selectedFeed ? "연결된 피드를 통해 경기 분석 시작" : "감독명을 통해 경기 분석 시작"
+                "분석 시작"
               )}
             </button>
-          </div>
-          {loading && analysisProgress && <AnalysisProgressPanel progress={analysisProgress} startedAt={analysisStartedAt} />}
-
+          </form>
+          {loading && analysisProgress && <div ref={analysisProgressTarget}><AnalysisProgressPanel progress={analysisProgress} startedAt={analysisStartedAt} /></div>}
+          <SquadFeedSelector key={nicknameInput.trim()} nickname={nicknameInput} selected={selectedFeed} disabled={loading} onChange={setSelectedFeed} onLoadingChange={setFeedLoading} />
         </section>
       )}
 
-      {screen === "diagnosis" && !analysis && <section className="panel"><p>아직 분석한 경기 내역이 없습니다. 경기 검색에서 감독명으로 경기를 불러와 분석해주세요.</p><button className="btn" onClick={() => goToScreen("search")}>경기 검색으로 이동</button></section>}
+      {(isAnalysisScreen(screen) || screen === "actions" || screen === "tracking") && !analysis && !loading &&
+        <section className="panel screen-empty">
+          <h2 className="section-title">{SCREEN_LABELS[screen]}</h2>
+          <p>경기를 분석하면 여기에 결과가 표시돼요.</p>
+          <button type="button" className="btn" onClick={() => goToScreen("search")}>경기 검색</button>
+        </section>}
       {screen === "diagnosis" && analysis && (
-        <PositionCoachingPanel key="team" section="team" ouid={analysis.ouid} rankerCoaching={analysis.ranker_coaching} comparisonGroups={analysis.comparison_metrics?.all} benchmark={analysis.ranker_benchmark} coaching={analysis.coaching} renderOverview={() => <section className="grid grid-3">
+        <PositionCoachingPanel key="team" section="team" ouid={analysis.ouid} playStyle={analysis.play_style} rankerCoaching={analysis.ranker_coaching} comparisonGroups={analysis.comparison_metrics?.all} benchmark={analysis.ranker_benchmark} coaching={analysis.coaching} renderOverview={() => <section className="grid grid-3">
           <DomainScorePanel data={analysis.domain_scores} share={{ nickname: resolvedUser?.nickname ?? "", period: sharePeriod((analysis.selected_matches ?? analysis.recent_matches ?? []).map(match => match.match_date)), matches: analysisSampleCount }} />
           <OpponentComparisonPanel comparison={analysis.opponent_comparison} modeCounts={analysis.mode_counts} />
           <FeedConnectionSummary context={analysis?.coaching?.squad_feed} onOpen={() => goToScreen("actions")} />
           {topRecommendedAction && !hasContextualFeed && (
             <article className="panel span-3 diagnosis-action-cta">
               <div>
-                <p className="action-title">이번 분석의 1순위 처방</p>
+                <p className="action-title">우선 보완할 플레이</p>
                 <h3>{topRecommendedAction.title}</h3>
                 <p className="focus-line">{topRecommendedPrescription}</p>
-                <p className="muted compact">
-                  추천 내용을 적용한 뒤 최근 경기 추이에서 기록의 변화를 확인하세요.
-                </p>
               </div>
               <div className="button-row">
                 <button className="btn secondary" type="button" onClick={() => goToScreen("actions")}>
@@ -1051,7 +1095,7 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
                   </div>
                 </div>
                 <div className="zone-card">
-                  <p className="action-title">득점 슈팅 타입 분포</p>
+                  <p className="action-title">득점 슈팅 유형</p>
                   {goalTypeFor.length === 0 && <p className="muted compact">확인된 득점 슈팅 종류가 없습니다.</p>}
                   {goalTypeFor.length > 0 && (
                     <ul className="list compact">
@@ -1070,14 +1114,22 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
         </section>} />
       )}
 
-      {screen === "matches" && <section className="panel"><h3 className="section-title">경기별 분석</h3>{analysis ? <MatchReviewPanel key={`${analysis.ouid}:${analysis.created_at}`} analysis={analysis} /> : <><p>아직 분석한 경기 내역이 없습니다. 경기 검색에서 먼저 경기를 분석해주세요.</p><button className="btn" onClick={() => goToScreen("search")}>경기 검색으로 이동</button></>}</section>}
+      {screen === "matches" && analysis && <section className="panel match-review-screen">
+        <h2 className="section-title">경기별 분석</h2>
+        <MatchReviewPanel key={`${analysis.ouid}:${analysis.created_at}`} analysis={analysis} />
+      </section>}
 
-      {screen === "players" && (
+      {screen === "players" && analysis && (
         <PlayerAnalysisLayout active={!!analysis?.coaching}>
-          <PositionCoachingPanel key="players" section="players" nickname={resolvedUser?.nickname} coaching={analysis?.coaching} reportPlayers={playerRows} renderReport={() => <>
+          <PositionCoachingPanel key="players" section="players" nickname={resolvedUser?.nickname} coaching={analysis?.coaching}
+            scoutCoachAnalysis={analysis?.scout_coach_analysis} onOpenScoutCoach={(context, message) => {
+              if (!coachFeedId) return;
+              setScoutSelection({ feedId: coachFeedId, context, analysisKey: coachAnalysisKey });
+              prepareCoachQuestion(message);
+            }} reportPlayers={playerRows} renderReport={() => <>
           {playerRows.length === 0 && (
             <article className="panel">
-              <p className="muted">선수 리포트 데이터가 없습니다. 경기 검색에서 먼저 경기 분석을 시작해주세요.</p>
+              <p className="muted">표시할 선수 성과 기록이 없어요.</p>
             </article>
           )}
 
@@ -1289,123 +1341,125 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
         </PlayerAnalysisLayout>
       )}
 
-      {screen === "actions" && (
-        <section className="grid">
-          <PrescriptionPanel rankerCoaching={analysis?.ranker_coaching} coaching={analysis?.coaching} onOpenAnalysis={() => goToScreen("players")} />
-          {!!primaryActions.length && <h3 className="section-title">팀 지표에서 확인된 개선 제안</h3>}
-          {primaryActions.map((action) => {
-            const benchmarkCompare = getBenchmarkCompare(action.evidence);
-            const metricGapTable = getMetricGapTable(action.evidence);
-            const similarRankers = getSimilarRankers(action.evidence);
-            const confidenceInfo = confidenceBand(action.confidence);
-            const gapValue = Number(benchmarkCompare?.gap_value ?? 0);
-            const guide = actionGuide(action.actionCode, gapValue, action.tacticDelta, tacticInputKnown);
-            const coachExplanation = getCoachExplanation(action.evidence);
-            const safeAdjustments = tacticAdjustmentLines(action.tacticDelta, appliedTactic);
-            const focusPrescription = coachExplanation?.execution_checklist?.[0] || oneLinePrescription(
-              ISSUE_LABELS[action.actionCode] ?? action.actionCode,
-              safeAdjustments,
-              tacticInputKnown,
-            );
-            const kpiTargets = buildCoachTargets(action.actionCode, metricGapTable, benchmarkCompare, similarRankers);
-            return (
-              <article key={`${action.rank}-${action.actionCode}`} className="panel">
-                <div className="coaching-handoff">
-                  <div className="coaching-handoff-copy">
-                    <span>먼저 점검할 플레이</span>
-                    <strong>{ISSUE_LABELS[action.actionCode] ?? action.actionCode}</strong>
-                    {kpiTargets[0] && (
-                      <small>
-                        {kpiTargets[0].metricLabel} {kpiTargets[0].currentText} → {kpiTargets[0].targetText}
-                      </small>
-                    )}
-                  </div>
-                  <button className="btn secondary" onClick={() => goToScreen("players")}>
-                    선수 분석 보기
-                  </button>
-                </div>
-                <h3 className="section-title">
-                  이번 교정안{" "}
-                  <span className="pill">
-                    {action.evidence?.benchmark_meta && String((action.evidence.benchmark_meta as Record<string, unknown>).source) === "own_history_v1" ? "내 이전 경기 비교" : <>신뢰도 {formatFixed(action.confidence, 2)} · <span className={confidenceInfo.className}>{confidenceInfo.label}</span></>}
-                  </span>
-                </h3>
-                <div className="coach-focus-grid single">
-                  <div className="focus-card primary">
-                    <p className="action-title">이번에 바꿀 핵심</p>
-                    <p className="focus-line">{focusPrescription}</p>
-                    <p className="muted compact">{guide.doNow}</p>
-                  </div>
-                  <div className="focus-card">
-                    <p className="action-title">전술 설정</p>
-                    <ul className="list compact">
-                      {safeAdjustments.slice(0, 4).map((line) => (
-                        <li key={line}>{line}</li>
-                      ))}
-                    </ul>
-                    <p className="muted compact">방향: {TACTIC_DIRECTION_KO[action.actionCode] ?? action.tacticDirection}</p>
-                  </div>
-                  <div className="focus-card">
-                    <p className="action-title">경기 중 체크</p>
-                    {(coachExplanation?.execution_checklist ?? []).length === 0 && <p className="muted compact">{guide.doNow}</p>}
-                    {(coachExplanation?.execution_checklist ?? []).length > 0 && (
-                      <ul className="list compact">
-                        {(coachExplanation?.execution_checklist ?? []).slice(0, 3).map((line) => (
-                          <li key={line}>{line}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                </div>
-                <div className="coaching-verify-strip">
-                  <div className="guide-title">바뀌었는지 확인할 지표</div>
-                  {kpiTargets.length === 0 && <p className="muted compact">목표 지표를 계산할 데이터가 부족합니다.</p>}
-                  {kpiTargets.length > 0 && (
-                    <div className="coaching-verify-list">
-                      {kpiTargets.slice(0, 2).map((target) => (
-                        <div key={target.metricName}>
-                          <span>{target.metricLabel}</span>
-                          <strong>{target.currentText} → {target.targetText}</strong>
-                        </div>
-                      ))}
+      {screen === "actions" && analysis && (
+        <PrescriptionPanel rankerCoaching={analysis?.ranker_coaching} coaching={analysis?.coaching}
+          onOpenAnalysis={() => goToScreen("players")}
+          onAsk={askAboutAnalysis ? advice => askAboutAnalysis(`맞춤 코칭의 ‘${advice.title}’ 제안이 나온 이유와 다음 경기에서 실천할 방법을 알려줘.`) : undefined}>
+          {!!primaryActions.length && <details className="detail-block" open={!analysis?.ranker_coaching?.advice.length}>
+            <summary>내 이전 경기와 비교한 추가 교정안</summary>
+            <div className="detail-content grid">
+              {primaryActions.map((action) => {
+                const benchmarkCompare = getBenchmarkCompare(action.evidence);
+                const metricGapTable = getMetricGapTable(action.evidence);
+                const similarRankers = getSimilarRankers(action.evidence);
+                const confidenceInfo = confidenceBand(action.confidence);
+                const gapValue = Number(benchmarkCompare?.gap_value ?? 0);
+                const guide = actionGuide(action.actionCode, gapValue, action.tacticDelta, tacticInputKnown);
+                const coachExplanation = getCoachExplanation(action.evidence);
+                const safeAdjustments = tacticAdjustmentLines(action.tacticDelta, appliedTactic);
+                const focusPrescription = coachExplanation?.execution_checklist?.[0] || oneLinePrescription(
+                  ISSUE_LABELS[action.actionCode] ?? action.actionCode,
+                  safeAdjustments,
+                  tacticInputKnown,
+                );
+                const kpiTargets = buildCoachTargets(action.actionCode, metricGapTable, benchmarkCompare, similarRankers);
+                return (
+                  <article key={`${action.rank}-${action.actionCode}`} className="panel">
+                    <div className="coaching-handoff">
+                      <div className="coaching-handoff-copy">
+                        <span>먼저 점검할 플레이</span>
+                        <strong>{ISSUE_LABELS[action.actionCode] ?? action.actionCode}</strong>
+                        {kpiTargets[0] && (
+                          <small>
+                            {kpiTargets[0].metricLabel} {kpiTargets[0].currentText} → {kpiTargets[0].targetText}
+                          </small>
+                        )}
+                      </div>
+                      <button className="btn secondary" onClick={() => goToScreen("players")}>
+                        선수 분석 보기
+                      </button>
                     </div>
-                  )}
-                  <p className="muted compact">{coachExplanation?.expected_effect || guide.verify}</p>
-                </div>
-                <details className="detail-block">
-                  <summary>이전 경기 비교 근거 보기</summary>
-                  <div className="detail-content">
-                    <p className="muted compact">비교값: 내 이전 정상 종료 경기의 실측 기록</p>
-                    <ul className="list compact">
-                      {kpiTargets.slice(0, 2).map((target) => (
-                        <li key={target.metricName}>
-                          {target.metricLabel}: 내 값 {target.currentText} / 기준 {target.benchmarkText}
-                          {target.similarText ? ` / 유사 랭커 ${target.similarText}` : ""}
-                        </li>
-                      ))}
-                    </ul>
-                    {(coachExplanation?.failure_patterns ?? []).length > 0 && (
-                      <p className="muted compact">주의: {(coachExplanation?.failure_patterns ?? []).slice(0, 2).join(" / ")}</p>
-                    )}
-                  </div>
-                </details>
-                <div className="button-row">
-                  <button className="btn" onClick={() => goToScreen("tracking")} disabled={loading}>
-                    최근 경기 추이 보기
-                  </button>
-                </div>
-                <p className="muted compact">
-                  플레이를 바꾼 뒤 최근 경기 추이에서 최근 30경기 기록의 변화를 확인하세요.{" "}
-                </p>
-              </article>
-            );
-          })}
-        </section>
+                    <h3 className="section-title">
+                      이번 교정안{" "}
+                      <span className="pill">
+                        {action.evidence?.benchmark_meta && String((action.evidence.benchmark_meta as Record<string, unknown>).source) === "own_history_v1" ? "내 이전 경기 비교" : <>신뢰도 {formatFixed(action.confidence, 2)} · <span className={confidenceInfo.className}>{confidenceInfo.label}</span></>}
+                      </span>
+                    </h3>
+                    <div className="coach-focus-grid single">
+                      <div className="focus-card primary">
+                        <p className="action-title">이번에 바꿀 핵심</p>
+                        <p className="focus-line">{focusPrescription}</p>
+                        <p className="muted compact">{guide.doNow}</p>
+                      </div>
+                      <div className="focus-card">
+                        <p className="action-title">전술 설정</p>
+                        <ul className="list compact">
+                          {safeAdjustments.slice(0, 4).map((line) => (
+                            <li key={line}>{line}</li>
+                          ))}
+                        </ul>
+                        <p className="muted compact">방향: {TACTIC_DIRECTION_KO[action.actionCode] ?? action.tacticDirection}</p>
+                      </div>
+                      <div className="focus-card">
+                        <p className="action-title">경기 중 체크</p>
+                        {(coachExplanation?.execution_checklist ?? []).length === 0 && <p className="muted compact">{guide.doNow}</p>}
+                        {(coachExplanation?.execution_checklist ?? []).length > 0 && (
+                          <ul className="list compact">
+                            {(coachExplanation?.execution_checklist ?? []).slice(0, 3).map((line) => (
+                              <li key={line}>{line}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                    <div className="coaching-verify-strip">
+                      <div className="guide-title">바뀌었는지 확인할 지표</div>
+                      {kpiTargets.length === 0 && <p className="muted compact">목표 지표를 계산할 데이터가 부족합니다.</p>}
+                      {kpiTargets.length > 0 && (
+                        <div className="coaching-verify-list">
+                          {kpiTargets.slice(0, 2).map((target) => (
+                            <div key={target.metricName}>
+                              <span>{target.metricLabel}</span>
+                              <strong>{target.currentText} → {target.targetText}</strong>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <p className="muted compact">{coachExplanation?.expected_effect || guide.verify}</p>
+                    </div>
+                    <details className="detail-block">
+                      <summary>이전 경기 비교 근거 보기</summary>
+                      <div className="detail-content">
+                        <p className="muted compact">비교값: 내 이전 정상 종료 경기의 실측 기록</p>
+                        <ul className="list compact">
+                          {kpiTargets.slice(0, 2).map((target) => (
+                            <li key={target.metricName}>
+                              {target.metricLabel}: 내 값 {target.currentText} / 기준 {target.benchmarkText}
+                              {target.similarText ? ` / 유사 랭커 ${target.similarText}` : ""}
+                            </li>
+                          ))}
+                        </ul>
+                        {(coachExplanation?.failure_patterns ?? []).length > 0 && (
+                          <p className="muted compact">주의: {(coachExplanation?.failure_patterns ?? []).slice(0, 2).join(" / ")}</p>
+                        )}
+                      </div>
+                    </details>
+                    <div className="button-row">
+                      <button className="btn" onClick={() => goToScreen("tracking")} disabled={loading}>
+                        최근 경기 추이 보기
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </details>}
+        </PrescriptionPanel>
       )}
 
-      {screen === "rankers" && <RankerComparisonPanel analysis={analysis} loading={loading} onRefresh={() => void onQuickRun("rankers")} onSearch={() => goToScreen("search")} />}
+      {screen === "rankers" && <RankerComparisonPanel analysis={analysis} loading={loading} onRefresh={() => void onQuickRun("rankers")} onSearch={() => goToScreen("search")} onAsk={askAboutAnalysis} />}
 
-      {screen === "tracking" && <MatchTrendPanel analysis={analysis} loading={loading} nickname={resolvedUser?.nickname} onRefresh={() => void onQuickRun("tracking")} onSearch={() => goToScreen("search")} />}
+      {screen === "tracking" && analysis && <MatchTrendPanel analysis={analysis} loading={loading} nickname={resolvedUser?.nickname} onSearch={() => goToScreen("search")} onAsk={askAboutAnalysis} />}
 
       {screen === "guide" && (
         <GuideScreen

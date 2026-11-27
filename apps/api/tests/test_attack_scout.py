@@ -1,0 +1,372 @@
+import unittest
+from unittest.mock import patch
+
+from app.services import attack_scout as scout
+from app.services import scout_attack_chat, scout_coach
+from app.services.player_datacenter import DatacenterError
+from app.services import player_datacenter
+
+
+def card(sp_id, bp, salary, **positions):
+    return {'sp_id': sp_id, 'name': str(sp_id), 'season_code': 'PTG',
+            'bp': str(bp), 'salary': salary, 'positions': positions}
+
+
+class AttackScoutTest(unittest.TestCase):
+    def setUp(self):
+        self.pick_rates = self.enterContext(patch.object(scout, 'attack_ranker_pick_rates', return_value=(None, {})))
+        self.pick_counts = self.enterContext(patch.object(scout, 'attack_ranker_counts', return_value={}))
+
+    def test_card_detail_supplies_gold_and_regular_intrinsic_traits(self):
+        page = player_datacenter.BeautifulSoup('''
+          <div class="skill_wrap">
+            <img src="/traits/trait_icon_65.png" alt="트릭스터">
+            <img src="/traits/trait_icon_13.png" alt="예리한 감아차기">
+            <img src="/traits/trait_icon_13.png" alt="예리한 감아차기">
+            <img src="/trainingTrait/training_trait_icon_065.png" alt="훈련 특성">
+          </div>
+          <img src="/traits/trait_icon_55.png" alt="다른 카드 특성">
+        ''', 'html.parser')
+        traits = player_datacenter._card_traits(page)
+        self.assertEqual([(trait['code'], trait['is_gold'], trait['label']) for trait in traits],
+                         [(65, True, '트릭스터'), (13, False, '예리한 감아차기')])
+
+    def test_analysis_warmup_loads_only_shared_default_card_lists(self):
+        teams = [{'id': 2002}, {'id': 40399}]
+
+        def fetch(color, grade, positions, trait):
+            if color == 40399 and trait == scout.HEARTS:
+                raise DatacenterError('unavailable')
+            return {'cards': []}
+
+        with (patch.object(scout, 'affiliation_colors', return_value=teams),
+              patch.object(scout, 'attack_cards', side_effect=fetch) as load):
+            result = scout.warm_default_attack_cards()
+        self.assertEqual(result, {'team_colors': 2, 'failed_lists': 1})
+        self.assertEqual({(call.args[0], call.args[1], call.args[3]) for call in load.call_args_list},
+                         {(team['id'], 8, trait) for team in teams for trait in (None, *scout.DEFAULT_TRAITS)})
+        self.assertTrue(all({'ST', 'LW', 'RW'}.issubset(call.args[2]) for call in load.call_args_list))
+
+    def test_player_list_parses_position_variant_and_reports_valid_empty_result(self):
+        markup = """
+        <div class="tr">
+          <div class="info_top"><div class="name">선수</div><input name="Strong100001001" value="8/17"></div>
+          <div class="info_middle"><span class="position fw"><span class="txt">ST</span>
+            <span class="skillData_100001001">130</span></span><div class="foot">L4 - <strong>R5</strong></div></div>
+          <span class="pay">25</span><span class="span_bp8" title="100,000">10만</span>
+        </div>"""
+        with (patch.object(player_datacenter._cache, 'get_json', return_value=None),
+              patch.object(player_datacenter._cache, 'set_json'),
+              patch.object(player_datacenter, '_markup', side_effect=[markup, '<div class="tr empty">검색 결과가 없습니다.</div>'])):
+            rows = player_datacenter.attack_cards(1001, 8, ('ST',), None)['cards']
+            empty = player_datacenter.attack_cards(1001, 8, ('ST',), scout.HEARTS)
+        self.assertEqual(rows[0]['positions'], {'ST': 130})
+        self.assertEqual(rows[0]['grade_prices'], {'8': '100000'})
+        self.assertEqual(rows[0]['feet']['dominant_foot'], 'R')
+        self.assertEqual(empty, {'cards': [], 'limit_reached': False})
+
+    def test_new_trait_slot_adds_only_one_and_prioritizes_missing_trait(self):
+        row = card(10, 100, 24, LM=133, LW=136)
+        high = scout._option(row, 'LM', 8, scout.SPEED, frozenset({scout.SPEED}))
+        low = scout._option(row, 'LM', 7, scout.SPEED, frozenset({scout.SPEED}))
+        empty = scout._option(row, 'LM', 8, scout.HEARTS, frozenset())
+        self.assertEqual((high.position, high.overall, high.additional, high.score[:3]),
+                         ('LM', 133, scout.HEARTS, (1, 1, 1)))
+        self.assertIsNone(low.additional)
+        self.assertEqual((empty.additional, empty.score[:3]), (scout.HEARTS, (1, 1, 0)))
+        self.assertIsNone(scout._option(row, 'RS', 8, None, frozenset()))
+
+    def test_best_lineup_uses_budget_and_blocks_same_player_in_another_class(self):
+        cards = [card(100001001, 60, 32, ST=141), card(200001001, 10, 37, RM=150),
+                 card(100001002, 17, 24, CF=132), card(100001003, 19, 24, ST=134),
+                 card(100001004, 30, 27, LB=150, LW=128), card(100001005, 20, 20, RM=129),
+                 card(100001006, 12, 19, LM=114)]
+        team = [{'id': 1018, 'name': '레알 마드리드'}]
+
+        def search(color, grade, positions, trait):
+            if trait == scout.SPEED:
+                return {'cards': cards[:5]}
+            return {'cards': [] if trait else cards}
+
+        with (patch.object(scout, 'affiliation_colors', return_value=team),
+              patch.object(scout, 'attack_cards', side_effect=search)):
+            lineup = scout.recommend_attack(80, 8, 'both', [1018])['lineups'][0]
+            empty = scout.recommend_attack(29, 8, 'both', [1018])
+        self.assertEqual({p['sp_id'] for p in lineup['players']}, {200001001, 100001002, 100001003, 100001004})
+        self.assertEqual((lineup['total_bp'], lineup['total_salary'], lineup['covered'], lineup['dual']), ('76', 112, 4, 4))
+        self.assertEqual(empty['checked'][0]['status'], 'no_lineup')
+
+    def test_budget_concentration_is_penalized_and_weak_striker_can_be_upgraded(self):
+        budget = 10_000_000_000
+        mbappe = card(100001001, 2_340_000_000, 31, ST=137)
+        owen = card(100001002, 55_000_000, 30, ST=133)
+        left = card(100001003, 468_000_000, 31, LM=138)
+        expensive_right = card(100001004, 5_990_000_000, 32, RM=139)
+        balanced_right = card(100001005, 208_000_000, 29, RM=136)
+        eto = card(100001006, 833_000_000, 32, ST=140)
+        duplicate = card(200001001, 100_000_000, 35, ST=144)
+        expensive_striker = card(100001007, 8_500_000_000, 35, ST=146)
+        dual = [mbappe, owen, left, expensive_right, balanced_right]
+        pages = {None: {'cards': [*dual, eto, duplicate, expensive_striker]},
+                 scout.SPEED: {'cards': dual}, scout.HEARTS: {'cards': []}}
+        with (patch.object(scout, 'affiliation_colors', return_value=[{'id': 1018, 'name': '레알 마드리드'}]),
+              patch.object(scout, 'attack_cards', side_effect=lambda *args: pages[args[-1]]) as fetch):
+            lineup = scout.recommend_attack(budget, 8, 'speed', [1018])['lineups'][0]
+        self.assertEqual(lineup['dual'], 4)
+        self.assertEqual(lineup['total_overall'], 544)
+        self.assertEqual(lineup['players'][-1]['sp_id'], balanced_right['sp_id'])
+        original = next(player for player in lineup['players'] if player['sp_id'] == owen['sp_id'])
+        upgrade = lineup['weak_slot_upgrade']
+        self.assertEqual((upgrade['player']['sp_id'], upgrade['player']['slot']), (eto['sp_id'], original['slot']))
+        self.assertEqual((upgrade['player']['overall'], upgrade['player']['additional_trait']), (140, scout.SPEED))
+        self.assertEqual((upgrade['dual'], upgrade['total_bp']), (3, '3849000000'))
+        self.assertEqual(fetch.call_count, 3)
+
+    def test_invalid_team_and_partial_lookup_have_separate_outcomes(self):
+        teams = [{'id': 1018, 'name': '레알 마드리드'}, {'id': 2002, 'name': '프랑스'}]
+
+        def search(color, grade, positions, trait):
+            if color == 1018:
+                raise DatacenterError('upstream unavailable')
+            return {'cards': []}
+
+        with (patch.object(scout, 'affiliation_colors', return_value=teams),
+              patch.object(scout, 'attack_cards', side_effect=search)):
+            status = scout.recommend_attack(100, 8, 'both', [1018, 2002])['checked']
+            self.assertEqual([team['status'] for team in status], ['unavailable', 'no_lineup'])
+            with self.assertRaises(ValueError):
+                scout.recommend_attack(100, 8, 'both', [1])
+            with self.assertRaises(DatacenterError):
+                scout.recommend_attack(100, 8, 'both', [1018])
+
+    def test_bound_moment_is_excluded_from_base_and_trait_searches(self):
+        team = [{'id': 1016, 'name': 'FC 바르셀로나'}]
+        normal = card(100190042, 55, 43, ST=142)
+        bound = card(110190042, 1, 43, ST=142)
+        wings = [card(200001001, 12, 24, LW=130), card(200001002, 14, 24, RW=131)]
+        pages = {None: {'cards': [normal, bound, *wings]},
+                 scout.SPEED: {'cards': [normal, bound, card(110166124, 1, 41, LW=150)]},
+                 scout.HEARTS: {'cards': []}}
+        with (patch.object(scout, 'affiliation_colors', return_value=team),
+              patch.object(scout, 'attack_cards', side_effect=lambda *args: pages[args[-1]])):
+            result = scout.recommend_attack(100, 8, 'both', [1016], '4-1-2-3')
+            too_cheap = scout.recommend_attack(50, 8, 'both', [1016], '4-1-2-3')
+        lineup = result['lineups'][0]
+        self.assertEqual([row['sp_id'] for row in lineup['players']], [200001001, 100190042, 200001002])
+        self.assertEqual(lineup['total_bp'], '81')
+        self.assertEqual(too_cheap['checked'][0]['status'], 'no_lineup')
+
+    def test_chat_carries_named_team_grade_and_focus_until_budget_is_given(self):
+        catalog = {'colors': [{'id': 1016, 'name': 'FC 바르셀로나'}, {'id': 2002, 'name': '프랑스'}],
+                   'defaults': [1016, 2002]}
+        reply_value = {'lineups': []}
+        model = ({'intent': 'lineup', 'candidate': 0, 'emphasis': 'stats'}, {})
+        with (patch.object(scout_attack_chat, 'comparison_colors', return_value=catalog),
+              patch.object(scout_coach, 'recommend_attack', return_value=reply_value) as recommend,
+              patch.object(scout_coach, '_ask_model', return_value=model)):
+            first = scout_coach.answer(None, None, '4-2-2-2 바르사 공격진 추천, 9강 두심 우선')
+            self.assertIn('구매 예산', first['answer'])
+            recommend.assert_not_called()
+            partial = scout_coach.answer(None, None, '1조 500억 이하', first['conversation'])
+            self.assertEqual(partial['attack'], reply_value)
+            recommend.assert_called_once_with(budget=1_050_000_000_000, grade=9, focus='both', color_ids=[1016],
+                                              formation='4-2-2-2', trait_codes=[scout.HEARTS], preferred_trait=scout.HEARTS)
+            changed = scout_coach.answer(None, None, '그럼 프랑스 11카로 다시', partial['conversation'])
+            self.assertEqual(changed['attack'], reply_value)
+            self.assertEqual(recommend.call_args.kwargs,
+                             {'budget': 1_050_000_000_000, 'grade': 11, 'focus': 'both', 'color_ids': [2002], 'formation': '4-2-2-2',
+                              'trait_codes': [scout.HEARTS], 'preferred_trait': scout.HEARTS})
+
+    def test_hearts_only_question_favors_registered_positions_without_speedster(self):
+        team = [{'id': 1003, 'name': '첼시'}]
+        rows = [
+            card(100001001, 200_000_000, 30, LM=150),
+            card(100001002, 300_000_000, 30, LW=141),
+            card(100001003, 200_000_000, 30, CF=152),
+            card(100001004, 300_000_000, 30, ST=144),
+            card(100001005, 300_000_000, 30, RW=141),
+        ]
+        pages = {None: {'cards': rows}, scout.HEARTS: {'cards': rows[:1]}}
+        with (patch.object(scout, 'affiliation_colors', return_value=team),
+              patch.object(scout, 'popular_team_colors', return_value=[1003]),
+              patch.object(scout, 'attack_cards', side_effect=lambda *args: pages[args[-1]]) as fetch):
+            settings, error = scout_attack_chat.attack_settings(
+                '4-1-2-3 금카팀 공격진을 100억 이하로 짜줘. 두심 우선, 팀컬러는 알아서', None)
+            result = scout.recommend_attack(**settings)
+        self.assertIsNone(error)
+        lineup = result['lineups'][0]
+        self.assertEqual(lineup['trait_counts'], {str(scout.HEARTS): 3})
+        self.assertEqual([p['sp_id'] for p in lineup['players']], [100001002, 100001004, 100001005])
+        self.assertEqual({call.args[-1] for call in fetch.call_args_list}, {None, scout.HEARTS})
+
+    def test_wide_comparison_preserves_scope_and_named_trait_followup(self):
+        catalog = {'colors': [{'id': 1018, 'name': '레알 마드리드'}], 'defaults': [1018]}
+        with (patch.object(scout_attack_chat, 'comparison_colors', return_value=catalog),
+              patch.object(scout_coach, 'start_search', return_value={'id': 'wide'}) as search,
+              patch.object(scout_coach, '_ask_model') as classify):
+            first = scout_coach.answer(None, None, '전체 소속 팀컬러에서 4-1-2-3 공격진을 100억 이하, 8~10강, 두심 우선으로 짜줘. 레알보다 좋은 조합 있어?')
+            self.assertEqual(first['attack_search'], {'id': 'wide'})
+            self.assertIsNone(search.call_args.kwargs['color_ids'])
+            self.assertEqual((search.call_args.kwargs['budget'], search.call_args.kwargs['max_grade']), (10_000_000_000, 10))
+            scout_coach.answer(None, None, '그럼 크로스포처를 우선하고 트릭스터도', first['conversation'])
+            self.assertEqual(search.call_args.kwargs['trait_codes'], [51, 65])
+            self.assertEqual(search.call_args.kwargs['preferred_trait'], 51)
+            classify.assert_not_called()
+        self.assertEqual(scout_coach._clear_intent('4-1-2-3 공격진을 100억으로 파워 헤더와 크포 기준으로 추천해줘', 0), 'attack_compare')
+
+    def test_regular_traits_are_counted_only_on_cards_that_have_them(self):
+        team = [{'id': 1018, 'name': '레알 마드리드'}]
+        cards = [card(100001001, 20, 25, LW=132), card(100001002, 20, 25, ST=140), card(100001003, 20, 25, RW=135)]
+        pages = {None: {'cards': cards}, 0: {'cards': cards[:1]}, 51: {'cards': []}}
+        with (patch.object(scout, 'affiliation_colors', return_value=team),
+              patch.object(scout, 'attack_cards', side_effect=lambda *args: pages[args[-1]])):
+            result = scout.recommend_attack(100, 8, 'both', [1018], '4-1-2-3', trait_codes=[0, 51], preferred_trait=0)
+        lineup = result['lineups'][0]
+        self.assertEqual(lineup['trait_counts'], {'0': 1, '51': 3})
+        self.assertEqual(lineup['dual'], 1)
+        self.assertEqual([player['additional_trait'] for player in lineup['players']], [51, 51, 51])
+        eligible = {trait['code']: trait['can_equip'] for trait in scout.attack_trait_catalog()}
+        self.assertFalse(eligible[0])
+        self.assertTrue(eligible[51])
+        self.assertNotIn(68, eligible)
+
+    def test_chat_rejects_grades_outside_8_to_11_and_preserves_feed_questions(self):
+        self.assertIn('8강부터 11강', scout_attack_chat.attack_settings('4222 공격진 7강, 예산 1000억', None)[1])
+        self.assertIn('8강부터 11강', scout_attack_chat.attack_settings('4222 공격진 8~12강, 예산 1000억', None)[1])
+        settings, error = scout_attack_chat.attack_settings('4222 공격진 8~11강, 예산 1000억, 트릭스터 우선에 라인 브레이커', None)
+        self.assertIsNone(error)
+        self.assertEqual((settings['grade'], settings['max_grade'], settings['trait_codes'], settings['preferred_trait']), (8, 11, [65, 52], 65))
+        self.assertIn('4-2-2-2', scout_attack_chat.attack_settings('5-3-2 공격진, 예산 500억', None)[1])
+        self.assertEqual(scout_coach._clear_intent('4222포메이션으로 위 4명에서 두심 활용할 수 있는 팀컬러가 뭔지 알려줘', 0), 'lineup')
+
+    def test_gold_team_prefers_8_to_10_and_falls_back_only_when_needed(self):
+        team = [{'id': 1018, 'name': '레알 마드리드'}]
+        striker = {**card(100001001, 200_000_000, 28, ST=137), 'grade_prices': {'10': '200000000', '11': '250000000'}}
+        wings = [card(100001002, 180_000_000, 25, LW=133), card(100001003, 180_000_000, 25, RW=133)]
+        rows = [striker, *wings]
+
+        def search(*args):
+            return {'cards': rows if args[-1] in (None, scout.SPEED) else []}
+
+        with (patch.object(scout, 'affiliation_colors', return_value=team),
+              patch.object(scout, 'attack_cards', side_effect=search) as lookup):
+            settings, message = scout_attack_chat.attack_settings('100억 레알 4123 공격진 금카팀 추천', None)
+            self.assertIsNone(message)
+            self.assertEqual((settings['grade'], settings['max_grade']), (8, 10))
+            preferred = scout.recommend_attack(**settings)['lineups'][0]
+            self.assertFalse(preferred['uses_gold_fallback'])
+            self.assertEqual(preferred['players'][1]['grade'], 10)
+            self.assertEqual(lookup.call_count, 3)
+            striker['grade_prices'].pop('10')
+            fallback = scout.recommend_attack(**settings)['lineups'][0]
+            self.assertTrue(fallback['uses_gold_fallback'])
+            self.assertEqual(fallback['players'][1]['grade'], 11)
+            explicit, _ = scout_attack_chat.attack_settings('그럼 10강만', settings)
+            self.assertNotIn('allow_11_fallback', explicit)
+
+    def test_auto_colors_and_4123_only_fill_three_front_slots(self):
+        team = [{'id': 1018, 'name': '레알 마드리드'}, {'id': 1003, 'name': '첼시'}]
+        rows = [card(100001001, 20, 25, ST=141), card(100001002, 17, 24, LW=132), card(100001003, 19, 24, RW=134)]
+        with (patch.object(scout, 'affiliation_colors', return_value=team),
+              patch.object(scout, 'popular_team_colors', return_value=[1003, 1018, 999]),
+              patch.object(scout, 'attack_cards', return_value={'cards': rows})):
+            result = scout.recommend_attack(80, 8, 'both', formation='4-1-2-3')
+        self.assertEqual(result['team_scope'], 'daily')
+        self.assertEqual([color['id'] for color in result['checked']], [1003, 1018])
+        self.assertEqual(result['slot_count'], 3)
+        self.assertEqual([row['slot'] for row in result['lineups'][0]['players']], ['LW', 'ST', 'RW'])
+
+    def test_grade_range_keeps_card_unique_and_spends_more_on_equal_quality(self):
+        team = [{'id': 1016, 'name': 'FC 바르셀로나'}]
+        rows = [
+            {**card(100001001, 20, 27, LW=130), 'grade_prices': {'8': '20', '9': '31', '10': '75', '11': '99'}},
+            {**card(100001002, 20, 27, ST=132), 'grade_prices': {'8': '20', '10': '48', '11': '120'}},
+            {**card(100001003, 20, 27, RW=130), 'grade_prices': {'8': '20', '9': '70'}},
+            {**card(100001004, 21, 27, RW=130), 'grade_prices': {'8': '21'}},
+        ]
+        stats = {'percent': 0.5, 'position': 'ST', 'grade_specific': True}
+        self.pick_rates.return_value = ({'date': '2026.11.24'}, {(100001002, 10, 'ST'): stats})
+        pages = {None: {'cards': rows}, 65: {'cards': rows}, 52: {'cards': []}}
+        with (patch.object(scout, 'affiliation_colors', return_value=team),
+              patch.object(scout, 'attack_cards', side_effect=lambda *args: pages[args[-1]]) as fetch):
+            result = scout.recommend_attack(100, 8, 'both', [1016], '4-1-2-3', max_grade=11, trait_codes=[65, 52])
+        lineup = result['lineups'][0]
+        self.assertEqual([(p['sp_id'], p['grade'], p['overall']) for p in lineup['players']],
+                         [(100001001, 9, 132), (100001002, 10, 136), (100001004, 8, 130)])
+        self.assertEqual(lineup['total_bp'], '100')
+        self.assertEqual(lineup['trait_counts'], {'65': 3, '52': 3})
+        self.assertEqual(lineup['players'][1]['ranker_pick'], stats)
+        self.assertIsNone(lineup['players'][0]['ranker_pick'])
+        self.assertEqual({call.args[-1] for call in fetch.call_args_list}, {None, 65, 52})
+        self.assertEqual({call.args[1] for call in fetch.call_args_list}, {8})
+
+    def test_wide_search_includes_less_popular_team_and_reuses_season_count(self):
+        teams = [{'id': 1000 + index, 'name': str(index)} for index in range(9)]
+        rows = [card(100001001, 20, 25, ST=140), card(100001002, 17, 24, LW=132), card(100001003, 19, 24, RW=134)]
+        rows[0]['feet'] = {'left_foot': 4, 'right_foot': 5, 'dominant_foot': 'R'}
+        self.pick_counts.return_value = {rows[0]['sp_id']: {'date': '2026-11-24', 'appearances': 124}}
+        progress = []
+        def search(color, grade, positions, trait):
+            return {'cards': rows if color == 1008 else [], 'limit_reached': False}
+        with (patch.object(scout, 'affiliation_colors', return_value=teams),
+              patch.object(scout, 'popular_team_colors', return_value=list(range(1000, 1006))),
+              patch.object(scout, 'attack_cards', side_effect=search) as fetch):
+            result = scout.recommend_attack(80, 8, 'both', formation='4-1-2-3',
+                                            all_colors=True, progress=lambda checked, total: progress.append((checked, total)))
+        self.assertEqual((result['team_scope'], len(result['checked']), result['lineups'][0]['id']), ('all', 9, 1008))
+        self.assertEqual(progress, [(0, 9), (8, 9), (9, 9)])
+        self.assertEqual(fetch.call_count, 11)
+        starter = result['lineups'][0]['players'][1]
+        self.assertEqual(starter['feet']['right_foot'], 5)
+        self.assertIsNone(starter['ranker_pick'])
+        self.assertEqual(starter['ranker_appearances']['appearances'], 124)
+
+    def test_wide_value_lineups_require_affordable_realistic_cards_near_the_leading_quality(self):
+        teams = [{'id': i, 'name': str(i)} for i in range(1, 7)]
+        roles = ('LW', 'ST', 'RW')
+        def team_cards(team, price, overall, season=100):
+            return [card(season * 1_000_000 + 1000 * team + index, price, 29, **{role: overall})
+                    for index, role in enumerate(roles)]
+        rows = {
+            1: team_cards(1, 30_300, 117, 213),
+            2: team_cards(2, 100_000, 139),
+            3: team_cards(3, 200_000_000, 119),
+            4: team_cards(4, 100_000_000, 125),
+            5: team_cards(5, 1_700_000_000, 137),
+            6: team_cards(6, 1_000_000_000, 140),
+        }
+        self.assertFalse(player_datacenter.is_recruitable_card(216247396))
+        self.assertFalse(player_datacenter.is_recruitable_card(213247396))
+        with (patch.object(scout, 'affiliation_colors', return_value=teams),
+              patch.object(scout, 'popular_team_colors', return_value=[]),
+              patch.object(scout, 'attack_cards', side_effect=lambda color, *args: {'cards': rows[color]})):
+            result = scout.recommend_attack(10_000_000_000, 10, 'hearts', formation='4-1-2-3', all_colors=True,
+                                            trait_codes=[scout.HEARTS])
+        self.assertEqual({lineup['id'] for lineup in result['lineups']}, {4, 5, 6})
+        self.assertEqual([lineup['id'] for lineup in result['value_lineups']], [5])
+        self.assertEqual(result['value_lineups'][0]['total_bp'], '5100000000')
+        rows[5] = team_cards(5, 300_000_000, 137)
+        with (patch.object(scout, 'affiliation_colors', return_value=teams),
+              patch.object(scout, 'popular_team_colors', return_value=[]),
+              patch.object(scout, 'attack_cards', side_effect=lambda color, *args: {'cards': rows[color]})):
+            fallback = scout.recommend_attack(10_000_000_000, 10, 'hearts', formation='4-1-2-3', all_colors=True,
+                                              trait_codes=[scout.HEARTS])
+        self.assertEqual([lineup['id'] for lineup in fallback['value_lineups']], [6])
+
+    def test_value_search_checks_higher_spend_without_second_source_lookup(self):
+        prices = [(500_000_000, 2_200_000_000)] * 3
+        cards = [card(100000000 + i * 2 + tier + 1, prices[i][tier], 30,
+                      **{role: 141 - tier}) for i, role in enumerate(('LW', 'ST', 'RW')) for tier in range(2)]
+        teams = [{'id': 1001, 'name': '팀'}]
+        def query(color, grade, positions, trait):
+            return {'cards': cards if trait is None else cards[::2], 'limit_reached': False}
+        with (patch.object(scout, 'affiliation_colors', return_value=teams),
+              patch.object(scout, 'popular_team_colors', return_value=[]),
+              patch.object(scout, 'attack_cards', side_effect=query) as lookup):
+            result = scout.recommend_attack(10_000_000_000, 10, 'hearts', formation='4-1-2-3', all_colors=True,
+                                            trait_codes=[scout.HEARTS])
+        self.assertEqual(result['lineups'][0]['total_bp'], '1500000000')
+        self.assertEqual(result['value_lineups'][0]['total_bp'], '6600000000')
+        self.assertEqual(result['lineups'][0]['players'][0]['intrinsic_traits'], [scout.HEARTS])
+        self.assertEqual(result['value_lineups'][0]['players'][0]['additional_trait'], scout.HEARTS)
+        self.assertEqual(lookup.call_count, 2)

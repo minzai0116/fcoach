@@ -11,7 +11,7 @@ export default async function ScreenPage({ params }: ScreenPageProps) {
   const { screen } = await params;
   const initialScreen = screenFromPath(`/${screen}`);
 
-  if (!initialScreen) {
+  if (!initialScreen || (initialScreen === "coach" && process.env.NEXT_PUBLIC_ENABLE_SQUAD_SCOUT !== "1")) {
     notFound();
   }
 
