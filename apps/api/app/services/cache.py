@@ -114,12 +114,32 @@ class CacheClient:
                     return json.loads(payload)
             except Exception:
                 self._defer_redis()
+        return self._get_memory_json(key)
+
+    def _get_memory_json(self, key: str) -> Any | None:
         with self._memory_lock:
             cached = self._memory.get(key)
             if cached is None or cached.expire_at < time.time():
                 self._memory.pop(key, None)
                 return None
             return json.loads(cached.value)
+
+    def get_many_json(self, keys: list[str]) -> dict[str, Any]:
+        if not keys:
+            return {}
+        prefixed = [self._prefix + key for key in keys]
+        values = {}
+        if self.redis_enabled:
+            try:
+                with measure('redis_read'):
+                    payloads = self._redis.mget(prefixed)
+                values = {key: json.loads(payload) for key, payload in zip(keys, payloads) if payload is not None}
+            except Exception:
+                self._defer_redis()
+        for key, redis_key in zip(keys, prefixed):
+            if key not in values and (cached := self._get_memory_json(redis_key)) is not None:
+                values[key] = cached
+        return values
 
     def set_json(self, key: str, value: Any, ttl_sec: int = 120) -> None:
         key = self._prefix + key
@@ -133,6 +153,30 @@ class CacheClient:
                 return
             except Exception:
                 self._defer_redis()
+        self._set_memory_json(key, payload, ttl_sec)
+
+    def set_many_json(self, entries: dict[str, tuple[Any, int]]) -> None:
+        if not entries:
+            return
+        values = [(self._prefix + key, json.dumps(value, ensure_ascii=True), ttl)
+                  for key, (value, ttl) in entries.items()]
+        if self.redis_enabled:
+            try:
+                with self._redis.pipeline(transaction=False) as pipe:
+                    for key, payload, ttl in values:
+                        pipe.setex(key, ttl, payload)
+                    with measure('redis_write'):
+                        pipe.execute()
+                with self._memory_lock:
+                    for key, _, _ in values:
+                        self._memory.pop(key, None)
+                return
+            except Exception:
+                self._defer_redis()
+        for key, payload, ttl in values:
+            self._set_memory_json(key, payload, ttl)
+
+    def _set_memory_json(self, key: str, payload: str, ttl_sec: int) -> None:
         with self._memory_lock:
             if len(self._memory) >= 4096:
                 now = time.time()

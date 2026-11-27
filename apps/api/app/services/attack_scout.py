@@ -10,7 +10,8 @@ from time import perf_counter, thread_time
 from app.services.attack_timing import measure, profile_attack, submit_profiled
 from app.services.feed_features import GOLD_TRAIT_CODES, labels
 from app.services.player_datacenter import (
-    DatacenterError, affiliation_colors, attack_cards, attack_ranker_counts, attack_ranker_pick_rates, is_recruitable_card, popular_team_colors,
+    DatacenterError, affiliation_colors, attack_card_batch, attack_cards, attack_ranker_counts, attack_ranker_pick_rates,
+    is_recruitable_card, popular_team_colors,
 )
 from app.services.scout_price import format_bp
 
@@ -81,19 +82,17 @@ def warm_default_attack_cards() -> dict:
     colors = sorted(affiliation_colors(), key=lambda color: order.get(color['id'], len(order)))
     positions = tuple(dict.fromkeys(chain.from_iterable(FORMATIONS[DEFAULT_FORMATION].values())))
     # Base pages are shared by every trait combination. Warm filtered pages only for the default teams.
-    queries = [(color['id'], trait) for color in colors
+    queries = [(color['id'], 8, positions, trait) for color in colors
                for trait in ((None, *DEFAULT_TRAITS) if color['id'] in order else (None,))]
     failures = 0
-    for offset in range(0, len(queries), 6):
-        pending = [
-            _card_pool.submit(attack_cards, color_id, 8, positions, trait)
-            for color_id, trait in queries[offset:offset + 6]
-        ]
-        for future in as_completed(pending):
-            try:
-                future.result()
-            except DatacenterError:
-                failures += 1
+    with attack_card_batch(queries):
+        for offset in range(0, len(queries), 6):
+            pending = [submit_profiled(_card_pool, attack_cards, *query) for query in queries[offset:offset + 6]]
+            for future in as_completed(pending):
+                try:
+                    future.result()
+                except DatacenterError:
+                    failures += 1
     return {'team_colors': len(colors), 'failed_lists': failures}
 
 
@@ -369,28 +368,29 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     deferred = set()
     if progress:
         progress(0, len(ids))
-    pending = {
-        submit_profiled(_team_pool, _scan_team, color_id, grade, max_grade, budget, positions, slots, traits, preferred,
-                        allow_11_fallback, wide): color_id
-        for color_id in ids
-    }
-    for future in as_completed(pending):
-        color = index[pending[future]]
-        try:
-            card_count, result, upgrade, value, limit_reached, defer_traits = future.result()
-        except DatacenterError:
-            checked_by_id[color['id']] = {**color, 'status': 'unavailable'}
-        else:
-            checked_by_id[color['id']] = {**color, 'status': 'matched' if result else 'no_lineup', 'cards': card_count,
-                                          'limit_reached': limit_reached}
-            if defer_traits:
-                deferred.add(color['id'])
-            if result:
-                rankings.append(_lineup_entry(result, slots, traits, color, allow_11_fallback, upgrade))
-            if value:
-                value_variants.append(_lineup_entry(value, slots, traits, color, allow_11_fallback))
-        if progress and (len(checked_by_id) % 8 == 0 or len(checked_by_id) == len(ids)):
-            progress(len(checked_by_id), len(ids))
+    with attack_card_batch([(color_id, grade, positions, trait) for color_id in ids for trait in (None, *traits)]):
+        pending = {
+            submit_profiled(_team_pool, _scan_team, color_id, grade, max_grade, budget, positions, slots, traits, preferred,
+                            allow_11_fallback, wide): color_id
+            for color_id in ids
+        }
+        for future in as_completed(pending):
+            color = index[pending[future]]
+            try:
+                card_count, result, upgrade, value, limit_reached, defer_traits = future.result()
+            except DatacenterError:
+                checked_by_id[color['id']] = {**color, 'status': 'unavailable'}
+            else:
+                checked_by_id[color['id']] = {**color, 'status': 'matched' if result else 'no_lineup', 'cards': card_count,
+                                              'limit_reached': limit_reached}
+                if defer_traits:
+                    deferred.add(color['id'])
+                if result:
+                    rankings.append(_lineup_entry(result, slots, traits, color, allow_11_fallback, upgrade))
+                if value:
+                    value_variants.append(_lineup_entry(value, slots, traits, color, allow_11_fallback))
+            if progress and (len(checked_by_id) % 8 == 0 or len(checked_by_id) == len(ids)):
+                progress(len(checked_by_id), len(ids))
     checked = [checked_by_id[color_id] for color_id in ids]
     if all(color['status'] == 'unavailable' for color in checked):
         raise DatacenterError('공식 데이터센터에서 비교할 선수 데이터를 불러오지 못했습니다.')

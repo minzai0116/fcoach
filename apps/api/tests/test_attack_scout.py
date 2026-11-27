@@ -1,6 +1,8 @@
-import unittest
+import json
 import os
-from unittest.mock import patch
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import MagicMock, patch
 
 from app.services import attack_scout as scout
 from app.services import attack_search, scout_attack_chat, scout_coach
@@ -67,6 +69,36 @@ class AttackScoutTest(unittest.TestCase):
         self.assertEqual({(call.args[0], call.args[1], call.args[3]) for call in load.call_args_list},
                          {(2002, 8, None), (2002, 8, scout.SPEED), (2002, 8, scout.HEARTS), (40399, 8, None)})
         self.assertTrue(all({'ST', 'LW', 'RW'}.issubset(call.args[2]) for call in load.call_args_list))
+
+    def test_card_batch_reads_cached_pages_and_flushes_only_successful_misses(self):
+        cache = attack_search.CacheClient()
+        redis = MagicMock()
+        cache._redis = redis
+        cached = {'cards': [], 'limit_reached': False}
+        redis.mget.return_value = [json.dumps(player_datacenter._pack_attack_page(cached)), None, None]
+        pipeline = redis.pipeline.return_value.__enter__.return_value
+        grade, positions = 8, ('ST',)
+        queries = [(color, grade, positions, None) for color in (1, 2, 3)]
+        fresh = {'cards': [card(100001002, 200, 20, ST=130)], 'limit_reached': False}
+
+        with (patch.object(player_datacenter, '_cache', cache),
+              patch.object(player_datacenter, '_fetch_attack_cards', side_effect=[fresh, DatacenterError('failed')]) as fetch,
+              ThreadPoolExecutor(max_workers=1) as pool,
+              player_datacenter.attack_card_batch(queries)):
+            for query, expected in zip(queries[:2], (cached, fresh)):
+                self.assertEqual(scout.submit_profiled(pool, player_datacenter.attack_cards, *query).result(), expected)
+            with self.assertRaises(DatacenterError):
+                scout.submit_profiled(pool, player_datacenter.attack_cards, *queries[2]).result()
+
+        redis.mget.assert_called_once()
+        redis.get.assert_not_called()
+        redis.setex.assert_not_called()
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [2, 3])
+        pipeline.setex.assert_called_once()
+        self.assertIn(':2:8:ST:None', pipeline.setex.call_args.args[0])
+        self.assertLessEqual(pipeline.setex.call_args.args[1], 300)
+        self.assertEqual(player_datacenter._unpack_attack_page(json.loads(pipeline.setex.call_args.args[2])), fresh)
+        pipeline.execute.assert_called_once()
 
     def test_player_list_parses_position_variant_and_reports_valid_empty_result(self):
         markup = """

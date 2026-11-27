@@ -82,7 +82,7 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     def progress(checked, total):
         first = view['total'] is None
         view.update(checked=checked, total=total)
-        if first or checked == total or monotonic() - last_update >= .8:
+        if first or checked == total or monotonic() - last_update >= 2:
             update()
 
     def run():

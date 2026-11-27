@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import json
 import re
+import zlib
+from base64 import b64decode, b64encode
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from math import ceil
 from threading import Lock, local
-from time import thread_time
+from time import monotonic, thread_time
 from urllib.parse import parse_qs, urlsplit
 
 import requests
@@ -35,6 +41,22 @@ _pick_pool = ThreadPoolExecutor(max_workers=4)
 _http = local()
 _attack_load_lock = Lock()
 _attack_loads: dict[str, Future] = {}
+_attack_cache_pool = ThreadPoolExecutor(max_workers=4)
+_attack_batch = ContextVar('attack_card_batch', default=None)
+_ATTACK_CACHE_TTL = 300
+_ATTACK_CACHE_BATCH_SIZE = 16
+_ATTACK_CACHE_ENCODING = 'z1:'
+_ATTACK_ROWS = etree.XPath('//div[@class="tr"][.//input[starts-with(@name,"Strong")]]')
+_ATTACK_EMPTY = etree.XPath('normalize-space(.//div[@class="tr empty"])')
+_ATTACK_MARKER = etree.XPath('.//input[starts-with(@name,"Strong")]')
+_ATTACK_ROLE_NODES = etree.XPath('.//span[starts-with(concat(@class," "),"position ")]')
+_ATTACK_ROLE_NAME = etree.XPath('normalize-space(.//span[@class="txt"])')
+_ATTACK_ROLE_OVR = etree.XPath('normalize-space(.//span[starts-with(@class,"skillData_")])')
+_ATTACK_MAJOR_FOOT = etree.XPath('normalize-space(.//strong)')
+_ATTACK_NAME = etree.XPath('normalize-space(.//div[@class="name"])')
+_ATTACK_SALARY = etree.XPath('normalize-space(.//span[@class="pay"])')
+_ATTACK_SHIRT = etree.XPath('.//div[@class="season"]//img/@src')
+_ATTACK_PRICE_COLUMNS = {'span_bp' + str(level): str(level) for level in range(8, 12)}
 
 
 class DatacenterError(Exception):
@@ -236,8 +258,80 @@ def _attack_text(node, tag: str, class_name: str) -> str:
     return node.xpath(f'normalize-space(.//{tag}[@class="{class_name}"])')
 
 
+def _attack_card_key(color: int, grade: int, positions: tuple[str, ...], trait: int | None) -> str:
+    return f'attack-scout:cards:v5:{color}:{grade}:{",".join(positions)}:{trait}'
+
+
+def _pack_attack_page(page: dict) -> str:
+    payload = json.dumps(page, ensure_ascii=False, separators=(',', ':')).encode()
+    return _ATTACK_CACHE_ENCODING + b64encode(zlib.compress(payload, 1)).decode('ascii')
+
+
+def _unpack_attack_page(value) -> dict | None:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.startswith(_ATTACK_CACHE_ENCODING):
+        try:
+            page = json.loads(zlib.decompress(b64decode(value[len(_ATTACK_CACHE_ENCODING):], validate=True)))
+            return page if isinstance(page, dict) else None
+        except (ValueError, zlib.error):
+            pass
+    return None
+
+
+class _AttackCardBatch:
+    def __init__(self, keys: list[str]):
+        reads = [submit_profiled(_attack_cache_pool, _cache.get_many_json, keys[offset:offset + _ATTACK_CACHE_BATCH_SIZE])
+                 for offset in range(0, len(keys), _ATTACK_CACHE_BATCH_SIZE)]
+        self.cached = {key: value for read in reads for key, value in read.result().items()}
+        self.pending = {}
+        self.writes = []
+        self.lock = Lock()
+
+    def store(self, key: str, data: dict) -> None:
+        with self.lock:
+            self.pending[key] = (data, monotonic() + _ATTACK_CACHE_TTL)
+            if len(self.pending) >= _ATTACK_CACHE_BATCH_SIZE:
+                self._queue_write()
+
+    def _queue_write(self):
+        if self.pending:
+            self.writes.append(submit_profiled(_attack_cache_pool, _write_attack_cache_batch, self.pending))
+            self.pending = {}
+
+    def flush(self):
+        with self.lock:
+            self._queue_write()
+        for write in self.writes:
+            write.result()
+
+
+def _write_attack_cache_batch(entries):
+    now = monotonic()
+    _cache.set_many_json({key: (_pack_attack_page(data), ceil(expires - now)) for key, (data, expires) in entries.items()
+                          if expires > now})
+
+
+@contextmanager
+def attack_card_batch(keys: list[tuple[int, int, tuple[str, ...], int | None]]):
+    if not _cache.redis_enabled:
+        yield
+        return
+    with measure('cache_preload'):
+        batch = _AttackCardBatch([_attack_card_key(*key) for key in keys])
+    token = _attack_batch.set(batch)
+    try:
+        yield
+    finally:
+        try:
+            with measure('cache_flush'):
+                batch.flush()
+        finally:
+            _attack_batch.reset(token)
+
+
 def attack_cards(color: int, grade: int, positions: tuple[str, ...], required_trait: int | None) -> dict:
-    key = f'attack-scout:cards:v4:{color}:{grade}:{",".join(positions)}:{required_trait}'
+    key = _attack_card_key(color, grade, positions, required_trait)
     with _attack_load_lock:
         pending = _attack_loads.get(key)
         if pending is None:
@@ -245,10 +339,14 @@ def attack_cards(color: int, grade: int, positions: tuple[str, ...], required_tr
     if pending is not None:
         return pending.result()
     try:
-        result = _cache.get_json(key)
+        batch = _attack_batch.get()
+        result = _unpack_attack_page(batch.cached.get(key) if batch is not None else _cache.get_json(key))
         if result is None:
             result = _fetch_attack_cards(color, grade, positions, required_trait)
-            _cache.set_json(key, result, ttl_sec=300)
+            if batch is None:
+                _cache.set_json(key, _pack_attack_page(result), ttl_sec=_ATTACK_CACHE_TTL)
+            else:
+                batch.store(key, result)
         future.set_result(result)
         return result
     except BaseException as error:
@@ -276,29 +374,47 @@ def _parse_attack_cards(markup: str, grade: int, positions: tuple[str, ...]) -> 
     except etree.ParserError as error:
         raise DatacenterError('공식 공격진 검색 결과를 확인하지 못했습니다.') from error
     cards, price_column = [], False
-    rows = page.xpath('//div[@class="tr"][.//input[starts-with(@name,"Strong")]]')
-    if not rows and '검색 결과가 없습니다' not in _attack_text(page, 'div', 'tr empty'):
+    rows = _ATTACK_ROWS(page)
+    if not rows and '검색 결과가 없습니다' not in _ATTACK_EMPTY(page):
         raise DatacenterError('공식 공격진 검색 결과를 확인하지 못했습니다.')
+    grade_text = str(grade)
+    grade_column = f'span_bp{grade_text}'
+    position_set = set(positions)
     for row in rows:
-        marker = row.xpath('.//input[starts-with(@name,"Strong")]')[0]
+        info = row.find("./div[@class='td default']/div[@class='player_info']")
+        if info is None:
+            info = row
+        top = info.find('div[@class="info_top"]')
+        if top is None:
+            top = row.find('.//div[@class="info_top"]')
+        top_markers = _ATTACK_MARKER(top) if top is not None else []
+        marker = (top_markers or _ATTACK_MARKER(row))[0]
         card_id = _number(marker.get('name').removeprefix('Strong'))
-        if not card_id or marker.get('value', '').split('/')[0] != str(grade):
+        if not card_id or marker.get('value', '').split('/')[0] != grade_text:
             continue
-        grade_prices = {match[1]: str(bp) for tag in row.xpath('.//span[@title and starts-with(@class,"span_bp")]')
-                        if (match := re.fullmatch(r'span_bp(8|9|10|11)', tag.get('class').split()[0]))
-                        and (bp := _number(tag.get('title')))}
-        price_column = price_column or bool(row.xpath(f'.//span[contains(@class,"span_bp{grade}")]'))
-        salary = _number(_attack_text(row, 'span', 'pay'))
-        top = row.xpath('.//div[@class="info_top"]')
-        name = _attack_text(top[0], 'div', 'name') if top else ''
-        role_overall = {role: overall for tag in row.xpath('.//div[@class="info_middle"]//span[starts-with(concat(@class," "),"position ")]')
-                        if (role := _attack_text(tag, 'span', 'txt')) in positions
-                        and (overall := _number(tag.xpath('normalize-space(.//span[starts-with(@class,"skillData_")])'))) is not None}
-        if name and grade_prices and salary and role_overall:
-            foot = row.xpath('.//div[@class="foot"]')
-            feet = _foot_ratings(foot[0].text_content(), foot[0].xpath('normalize-space(.//strong)')) if foot else None
-            shirt = top[0].xpath('.//div[@class="season"]//img/@src')
-            cards.append({'sp_id': card_id, 'name': name, 'bp': grade_prices.get(str(grade)), 'grade_prices': grade_prices,
+        price_cell = next((child for child in row.iterchildren('div')
+                           if child.get('class', '').startswith('td td_ar_bp ')), None)
+        price_nodes = (price_cell if price_cell is not None else row).iter('span')
+        grade_prices = {}
+        for tag in price_nodes:
+            css_class = tag.get('class', '')
+            price_column = price_column or grade_column in css_class
+            if css_class.startswith('span_bp') and (level := _ATTACK_PRICE_COLUMNS.get(css_class.split()[0])):
+                if bp := _number(tag.get('title')):
+                    grade_prices[level] = str(bp)
+        if not grade_prices or top is None:
+            continue
+        name = _ATTACK_NAME(top)
+        pay = row.find("./div/span[@class='pay']")
+        salary = _number(pay.text if pay is not None and not len(pay) else _ATTACK_SALARY(row))
+        role_overall = {role: overall for middle in info.iterfind('.//div[@class="info_middle"]')
+                        for tag in _ATTACK_ROLE_NODES(middle) if (role := _ATTACK_ROLE_NAME(tag)) in position_set
+                        and (overall := _number(_ATTACK_ROLE_OVR(tag))) is not None}
+        if name and salary and role_overall:
+            foot = info.find('.//div[@class="foot"]')
+            feet = _foot_ratings(foot.text_content(), _ATTACK_MAJOR_FOOT(foot)) if foot is not None else None
+            shirt = _ATTACK_SHIRT(top)
+            cards.append({'sp_id': card_id, 'name': name, 'bp': grade_prices.get(grade_text), 'grade_prices': grade_prices,
                           'salary': salary, 'positions': role_overall, 'feet': feet,
                           'season_code': _season_code({'src': shirt[0]}) if shirt else ''})
     if rows and not price_column:
