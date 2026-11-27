@@ -1,3 +1,7 @@
+import json
+import zlib
+from base64 import b64encode
+from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest import TestCase
 from unittest.mock import patch
@@ -14,6 +18,27 @@ def product(pid, name, price, *, currency='FC', fc=None, limit=None):
 
 
 class ScoutShopTest(TestCase):
+    def test_production_snapshot_requires_fresh_official_sources(self):
+        checked = datetime.now(shop.KST)
+        snapshot = {'checked_at': checked.isoformat(), 'index': {'pack': shop.ODDS + '?sn=1'},
+                    'tables': {'1': []}, 'events': {}, 'market_values': {}}
+
+        def encode(data):
+            return b64encode(zlib.compress(json.dumps(data).encode())).decode()
+
+        encoded = encode(snapshot)
+        with patch.object(shop, '_SOURCE_CACHE') as cache:
+            cache.get_json.return_value = encoded
+            cache.redis_enabled = True
+            shop.accept_shop_publication(encoded)
+            cache.set_json.assert_called_once_with(shop._SOURCE_KEY, encoded, ttl_sec=shop._SOURCE_TTL)
+            cache.reset_mock()
+            for invalid in ('invalid', encode({**snapshot, 'checked_at': (checked - timedelta(hours=1)).isoformat()}),
+                            encode({**snapshot, 'index': {'pack': 'https://example.com'}})):
+                with self.assertRaises(ValueError):
+                    shop.accept_shop_publication(invalid)
+            cache.set_json.assert_not_called()
+
     def test_published_shop_format_preserves_dates_price_and_purchase_limit(self):
         page = BeautifulSoup('''
           <img alt="BP 묶음"><span>구매제한 계정 2회</span><h3>BP 묶음</h3>

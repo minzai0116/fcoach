@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import requests
 from fastapi import FastAPI, Header, HTTPException, Path, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from app.db import (
     get_user_lookup,
@@ -48,6 +49,7 @@ from app.services.squad_scout import PRIORITIES, recommend_replacements, scout_s
 from app.services import scout_coach
 from app.services import scout_benchmark
 from app.services.scout_inference import CoachUnavailable
+from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
 from app.services.attack_search import AttackSearchBusy, get_search, start_search
 from app.services.ranker_source import ensure_official_rankers, fetch_official_rankers, list_official_rankers
@@ -622,6 +624,25 @@ def squad_coach(request: Request, feed_id: str, req: ScoutCoachRequest) -> dict:
 @app.post('/scout-coach')
 def standalone_scout_coach(request: Request, req: ScoutCoachRequest) -> dict:
     return _scout_coach(request, req, req.feed_id)
+
+
+@app.post('/internal/scout-shop/snapshot', include_in_schema=False, status_code=204)
+async def receive_shop_snapshot(request: Request, authorization: str | None = Header(default=None)) -> Response:
+    key = os.getenv('HABIT_LAB_SHOP_PUBLISH_KEY', '').strip()
+    if not key or not hmac.compare_digest((authorization or '').encode(), f'Bearer {key}'.encode()):
+        raise HTTPException(status_code=404, detail='Not Found')
+    snapshot = bytearray()
+    async for chunk in request.stream():
+        if len(snapshot) + len(chunk) > MAX_PUBLISHED_BYTES:
+            raise HTTPException(status_code=413, detail='Shop snapshot too large.')
+        snapshot.extend(chunk)
+    try:
+        await run_in_threadpool(accept_shop_publication, snapshot.decode('ascii'))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail='Invalid shop snapshot.') from error
+    except ShopSourceError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return Response(status_code=204)
 
 
 @app.post('/internal/scout-coach/benchmark/{case}', include_in_schema=False)

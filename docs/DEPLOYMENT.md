@@ -158,7 +158,7 @@ ingress:
 ### 운영 반영 전 준비
 
 - 서울 `fcoach-api`의 Production에 모델 접속 설정과 운영 전용 인증 토큰을 보관하고, 운영 Redis에 공유 상태와 웹샵 자료를 받도록 연결합니다. `HABIT_LAB_ENABLE_SQUAD_SCOUT`와 `HABIT_LAB_ENABLE_REMOTE_SCOUT_COACH`는 해당 설정을 검증한 뒤 켭니다.
-- 웹샵 자료는 맥미니의 `scripts/refresh_scout_shop.py`가 15분마다 발행합니다. 운영용 실행에는 `HABIT_LAB_SHOP_PUBLISH_REDIS_FILE`에 운영 Redis 자격증명 파일 경로를 설정하고, `HABIT_LAB_SHOP_PUBLISH_NAMESPACE`에는 운영 API의 캐시 접두사를 설정합니다. 판매 상품의 최신 확률표와 선수팩 기준가가 올라오는지 확인합니다.
+- 웹샵 자료는 맥미니의 `scripts/refresh_scout_shop.py`가 15분마다 발행합니다. `HABIT_LAB_SHOP_PRODUCTION_PUBLISH_URL`에 운영 API의 `/internal/scout-shop/snapshot` HTTPS 주소를 설정합니다. `HABIT_LAB_SHOP_PRODUCTION_PUBLISH_KEY_FILE`에는 웹샵 발행 키 파일 경로를 설정하고 운영 API에는 동일한 키를 `HABIT_LAB_SHOP_PUBLISH_KEY`에 저장합니다. 운영 Redis에는 API를 통해서만 이 자료를 저장합니다. 발행 로그의 `production_published`와 실제 웹샵 답변을 함께 확인합니다.
 - 전체 팀컬러 응답의 `timings_ms`에는 카탈로그, 조합 검색, 랭커·특성 확인 시간이 각각 기록됩니다. 동일 조건으로 첫 검색과 재조회를 따로 측정합니다.
 - 새 API의 헬스체크와 실제 코치 질문을 확인한 뒤 웹 Production에서 `NEXT_PUBLIC_ENABLE_SQUAD_SCOUT=1`을 적용합니다. 문제가 생기면 웹 플래그를 내리고 필요 시 직전 API 배포를 복원합니다.
 

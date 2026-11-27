@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from base64 import b64decode, b64encode
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -31,6 +32,8 @@ from app.services.scout_shop_special import available_special_shops, special_rew
 _SOURCE_CACHE = CacheClient()
 _SOURCE_KEY = 'scout-shop:published-sources:v1'
 _SOURCE_TTL = 30 * 60
+MAX_PUBLISHED_BYTES = 512 * 1024
+_MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 _RANKED_REWARD = re.compile(r'기준가\s*TOP\s*\d+', re.I)
 
 _MAX_WON = 1_000_000
@@ -268,7 +271,8 @@ def _market_day(now: datetime) -> str:
     return (now - timedelta(hours=1)).date().isoformat()
 
 
-def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None = None) -> dict:
+def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None = None,
+                         publish_production: Callable[[str], None] | None = None) -> dict:
     now = datetime.now(KST)
     products, _, _ = active_products(now)
     index = probability_index()
@@ -282,7 +286,7 @@ def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None 
         raise ShopSourceError('공유할 공식 보상 정보를 확인하지 못했어요.')
     market_values = {key: str(value) if value is not None else None for key, value in rewards.market_values.items()}
     payload = json.dumps({'index': index, 'tables': tables, 'events': event_states,
-                          'market_day': _market_day(now), 'market_values': market_values},
+                          'market_day': _market_day(now), 'market_values': market_values, 'checked_at': now.isoformat()},
                          ensure_ascii=False, separators=(',', ':'))
     snapshot = b64encode(zlib.compress(payload.encode())).decode()
     if local_path is not None:
@@ -290,11 +294,46 @@ def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None 
             output.write(snapshot)
         Path(output.name).replace(local_path)
     publish_cache.set_json(_SOURCE_KEY, snapshot, ttl_sec=_SOURCE_TTL)
-    if publish_cache.get_json(_SOURCE_KEY) != snapshot or not publish_cache.redis_enabled:
-        raise ShopSourceError('Preview Redis에 공식 보상 정보를 저장하지 못했어요.')
+    shared = publish_cache.get_json(_SOURCE_KEY) == snapshot and publish_cache.redis_enabled
+    if publish_production:
+        publish_production(snapshot)
+    if not shared:
+        raise ShopSourceError('Redis에 공식 보상 정보를 저장하지 못했어요.')
     return {'catalog_items': len(products), 'probability_tables': len(tables),
             'event_feeds': len(event_states), 'priced_ranked_packs': sum(v is not None for v in market_values.values()),
             'ranked_packs': len(market_values), 'snapshot_bytes': len(snapshot)}
+
+
+def _decode_shop_snapshot(encoded: str) -> dict:
+    if not encoded or len(encoded) > MAX_PUBLISHED_BYTES:
+        return {}
+    try:
+        stream = zlib.decompressobj()
+        raw = stream.decompress(b64decode(encoded, validate=True), _MAX_UNCOMPRESSED_BYTES)
+        if not stream.eof or stream.unused_data:
+            return {}
+        decoded = json.loads(raw)
+    except (ValueError, zlib.error):
+        return {}
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def accept_shop_publication(encoded: str) -> None:
+    snapshot = _decode_shop_snapshot(encoded)
+    try:
+        checked = datetime.fromisoformat(snapshot['checked_at'])
+        age = (datetime.now(KST) - checked).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        raise ValueError('Invalid shop snapshot.') from None
+    index = snapshot.get('index')
+    if (not -60 <= age < _SOURCE_TTL or not isinstance(index, dict) or not index
+            or any(not isinstance(url, str) or not re.fullmatch(re.escape(ODDS) + r'\?sn=\d+', url) for url in index.values())
+            or not isinstance(snapshot.get('tables'), dict) or not snapshot['tables']
+            or not isinstance(snapshot.get('events'), dict) or not isinstance(snapshot.get('market_values'), dict)):
+        raise ValueError('Invalid shop snapshot.')
+    _SOURCE_CACHE.set_json(_SOURCE_KEY, encoded, ttl_sec=min(_SOURCE_TTL, max(1, _SOURCE_TTL - int(age))))
+    if _SOURCE_CACHE.get_json(_SOURCE_KEY) != encoded or not _SOURCE_CACHE.redis_enabled:
+        raise ShopSourceError('Shop snapshot storage unavailable.')
 
 
 def _published_sources() -> dict:
@@ -310,10 +349,7 @@ def _published_sources() -> dict:
             encoded = snapshot.read_text()
         except OSError:
             return {}
-    try:
-        return json.loads(zlib.decompress(b64decode(encoded)))
-    except (ValueError, zlib.error):
-        return {}
+    return _decode_shop_snapshot(encoded)
 
 
 def shop_answer(message: str) -> dict:
