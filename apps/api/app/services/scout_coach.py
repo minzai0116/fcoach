@@ -16,6 +16,7 @@ from app.services.scout_insights import ranker_insight, trend_insight
 from app.services.scout_inference import CoachUnavailable, infer, model_name, remote_enabled
 from app.services.scout_lineup import describe_lineup, lineup_question, parse_formation
 from app.services.scout_notices import mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
+from app.services.scout_game_guide import guide_answer
 from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_question
 from app.services.scout_price import format_bp
@@ -314,6 +315,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
            analysis_key: str | None = None) -> dict:
     if shop_question(message):
         return {'model': model_name(), 'timings_ms': {}, **shop_answer(message)}
+    if guide := guide_answer(message):
+        return {'model': model_name(), 'timings_ms': {}, **guide}
     context = _load(context_key)
     settings = context.get('settings')
     if settings and settings['feed_id'] != feed_id:

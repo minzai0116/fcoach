@@ -22,7 +22,7 @@ type TraitUsage = {
 type Reply = { answer: string; sources: Source[]; recommendation?: Recommendation; attack?: AttackResult; conversation?: string;
   attack_search?: AttackSearch; tactics?: TacticRecommendation | null;
   card_comparison?: CardComparisonResult; review?: CoachingReview | null; trait_usage?: TraitUsage | null; insight?: CoachInsight | null;
-  shop_comparison?: ShopComparison };
+  shop_comparison?: ShopComparison; game_guide?: boolean };
 type Turn = { question: string; reply: Reply };
 type CoachInsight = { kind: "trend" | "ranker"; title: string; scope: string; mine_label: string; reference_label: string;
   pairs: Array<{ mine: ComparableMetric; reference: ComparableMetric }>; action?: string };
@@ -200,7 +200,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
                 }}>특성 팀컬러 변경 허용으로 다시 찾기</button>}
             {!!turn.reply.recommendation?.candidates.length && <CandidateCards candidates={turn.reply.recommendation.candidates}
               onAsk={turn.reply.recommendation.coach_context ? message => prepareQuestion(message, turn.reply.recommendation?.coach_context) : undefined} />}
-            {!turn.reply.shop_comparison && turn.reply.sources.length > 0 && <details className={styles.replySources}><summary>답변 출처</summary><ul>
+            {!turn.reply.shop_comparison && turn.reply.sources.length > 0 && <details className={styles.replySources} open={turn.reply.game_guide || undefined}><summary>답변 출처</summary><ul>
               {turn.reply.sources.map(source => <li key={source.trait ?? source.url}><a href={source.url} target="_blank" rel="noreferrer">
                 {source.trait ? `${source.trait} · ` : ""}{source.title}{source.date ? ` (${source.date})` : ""} ↗
               </a></li>)}
@@ -235,6 +235,8 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           ...(activeContext ? [{ label: "교체 조건 바꾸기", text: "특성 팀컬러 변경 허용으로 다시 찾기" }] : []),
           ...(feedId ? [{ label: "내 공격진 팀컬러", text: "지금 쓰는 공격진에 어떤 팀컬러가 적용돼?" }] : []),
           { label: "특성 패치 확인", text: "스피드스터는 최근 패치에서 어떻게 바뀌었어?" },
+          { label: "훈련코치 효과", text: "티키타카 훈련코치는 언제 발동해?" },
+          { label: "팀 전술 설정", text: "박스 안 선수 수치를 올리면 뭐가 달라져?" },
           { label: "예산별 웹샵 비교", text: "3만 원 예산으로 웹샵에서 어떤 상품을 사는 게 좋아?" },
         ].map(({ label, text }) => <button key={label} type="button" disabled={busy} onClick={() => prepareQuestion(text)}>
           <span>{label}</span><span aria-hidden="true">↗</span>
