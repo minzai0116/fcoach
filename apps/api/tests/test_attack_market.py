@@ -52,3 +52,15 @@ class AttackMarketTest(unittest.TestCase):
             job = attack_search.start_search(budget=100)
             self.assertEqual(job['status'], 'complete')
             self.assertEqual(write.call_args.kwargs['ttl_sec'], 10)
+
+    def test_explicit_search_submissions_count_even_when_the_result_is_cached(self):
+        cache = attack_search.CacheClient()
+        with (patch.dict(os.environ, {'VERCEL': '1', 'HABIT_LAB_REQUIRE_SHARED_COACH_STATE': '0'}),
+              patch.object(attack_search, '_cache', cache),
+              patch.object(attack_search, 'record_interest') as record,
+              patch.object(attack_search, 'recommend_attack', return_value={'lineups': []}) as recommend):
+            first = attack_search.start_search(budget=100)
+            self.assertEqual(attack_search.get_search(first['id']), first)
+            self.assertEqual(attack_search.start_search(budget=100), first)
+            self.assertEqual(record.call_count, 2)
+            recommend.assert_called_once()
