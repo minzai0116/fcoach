@@ -1778,12 +1778,12 @@ def list_match_stats(ouid: str, match_type: int) -> list[MatchStats]:
         conn.close()
 
 
-def _list_match_stats_from_cache(ouid: str, match_type: int) -> list[MatchStats]:
+def _list_match_stats_from_cache(ouid: str, match_type: int, *, skip_ids: set[str] | None = None) -> list[MatchStats]:
     payload = _MATCH_CACHE.get_json(_match_cache_key(ouid, match_type))
     if not isinstance(payload, list):
         return []
     stats: list[MatchStats] = []
-    seen_match_ids: set[str] = set()
+    seen_match_ids = set(skip_ids or ())
     for row in payload:
         if not isinstance(row, dict):
             continue
@@ -1940,6 +1940,8 @@ def _refresh_match_rows(
             if match_rows:
                 refreshed_match_rows = upsert_matches(ouid=ouid, match_type=match_type, rows=match_rows)
                 _save_match_rows_to_cache(ouid, match_type, match_rows)
+            elif existing_rows:
+                return existing_rows, 0
             rows = _merge_match_stats(_available_match_stats(ouid, match_type), existing_rows)
             sync_error = None
             return rows, refreshed_match_rows
@@ -1963,7 +1965,7 @@ def _load_rows_for_analysis(
     include_forfeits: bool = False,
 ) -> tuple[list[MatchStats], int, str | None, bool]:
     db_rows = list_match_stats(ouid, match_type)
-    cache_rows = _list_match_stats_from_cache(ouid, match_type)
+    cache_rows = _list_match_stats_from_cache(ouid, match_type, skip_ids={row.match_id for row in db_rows if row.match_id})
     rows = _merge_match_stats(db_rows, cache_rows)
     refreshed_match_rows = 0
     refresh_warning: str | None = None
@@ -2130,7 +2132,7 @@ def run_analysis(
     include_forfeits = include_forfeit_wins or include_forfeit_losses
     history = previous_matches(rows, selected, include_forfeits=include_forfeits) if match_type != 0 else []
     coaching = build_position_coaching(
-        selected, visuals.get("player_report", {}), _position_name_map(), match_type=match_type,
+        selected, visuals.get("player_report", {}), metadata['positions'], match_type=match_type,
         include_forfeits=include_forfeits,
         player_names=names, history_rows=history,
     )
@@ -2159,7 +2161,7 @@ def run_analysis(
     result = {
         "ranker_benchmark": benchmark_snapshot,
         "ranker_coaching": ranker_coaching,
-        "play_style": diagnose_play_style(selected, _position_name_map()),
+        "play_style": diagnose_play_style(selected, metadata['positions']),
         "domain_scores": build_domain_scores(score_metric_groups(selected, current_comparison), benchmark_snapshot,
             scope={'matches': len(selected), 'completed_matches': sum(row.match_end_type == 0 for row in selected),
                    'official_matches': sum(row.match_type == 50 for row in selected), 'friendly_matches': sum(row.match_type == 60 for row in selected),

@@ -14,6 +14,7 @@ from app.services.scout_price import format_bp
 
 
 _POOL = ThreadPoolExecutor(max_workers=4)
+_PRICE_POOL = ThreadPoolExecutor(max_workers=4)
 _VERSUS = re.compile(r'\s*\b(?:vs\.?|versus)\b\s*', re.I)
 _SEPARATOR = re.compile(r'\s*\b(?:vs\.?|versus)\b\s*|(?<=[가-힣0-9])(?:이랑|랑|하고|와|과)\s+|\s+대\s+', re.I)
 _GRADE = re.compile(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)(?!드)|\+\s*(1[0-3]|[1-9])(?!\d)')
@@ -230,13 +231,17 @@ def shared_grade_followup(message: str) -> int | None:
     return 8 if grade[1] == '금카' else int(grade[1][:-1])
 
 
-def _card(sp_id: int, grade: int) -> dict:
-    ability = card_ability(sp_id, grade)
+def _comparison_price(sp_id: int, grade: int) -> str | None:
     try:
-        price = card_price(sp_id, grade)['bp']
+        return card_price(sp_id, grade)['bp']
     except DatacenterError:
-        price = None
-    return {**ability, 'sp_id': sp_id, 'grade': grade, 'bp': price}
+        return None
+
+
+def _card(sp_id: int, grade: int) -> dict:
+    price = _PRICE_POOL.submit(_comparison_price, sp_id, grade)
+    ability = card_ability(sp_id, grade)
+    return {**ability, 'sp_id': sp_id, 'grade': grade, 'bp': price.result()}
 
 
 def _focus(message: str, role: str, model_focus: str | None) -> tuple[str, str]:

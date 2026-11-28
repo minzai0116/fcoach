@@ -10,7 +10,8 @@ MatchType = Literal[50, 60, 52]
 
 class AnalysisRunRequest(BaseModel):
     progress_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
-    ouid: str = Field(min_length=8)
+    ouid: str | None = Field(default=None, min_length=8)
+    nickname: str | None = Field(default=None, min_length=2, max_length=64)
     match_type: Literal[0, 50, 60, 52]
     window: Literal[5, 10, 30] | None = 30
     current_tactic: dict[str, Any] | None = None
@@ -23,6 +24,8 @@ class AnalysisRunRequest(BaseModel):
 
     @model_validator(mode='after')
     def fixed_recent_modes(self):
+        if (self.ouid is None) == (self.nickname is None):
+            raise ValueError('감독명 또는 구단주 식별자 중 하나를 입력해주세요.')
         if self.match_type == 0:
             self.window = 30
             self.start_match_id = self.end_match_id = None

@@ -43,11 +43,12 @@ class SharedMatchCacheTest(unittest.TestCase):
         with patch('app.services.analysis.NexonOpenApiClient') as api, \
              patch('app.services.analysis._latest_known_match_ids', return_value=['existing']), \
              patch('app.services.analysis._cached_match_ids', return_value=set()), \
-             patch('app.services.analysis._available_match_stats', return_value=[]):
+             patch('app.services.analysis._available_match_stats', return_value=[]) as reload_rows:
             api.return_value.collect_incremental_match_rows.return_value = []
             rows, count = _refresh_match_rows('test-ouid', 60, 1, [existing])
         self.assertEqual([r.match_id for r in rows], ['existing'])
         self.assertEqual(count, 0)
+        reload_rows.assert_not_called()
 
     def test_partial_instance_data_and_shared_cache_are_merged_once_in_date_order(self):
         latest = replace(sample(), match_id='latest', match_date='2026-10-22T00:00:00Z')

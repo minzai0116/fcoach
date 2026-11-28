@@ -418,13 +418,12 @@ def users_search(request: Request, nickname: str = Query(..., min_length=2)) -> 
             raise HTTPException(status_code=504, detail="감독명 조회 시간이 초과되었습니다. 잠시 후 다시 시도해주세요.") from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail="감독명을 조회하지 못했습니다. 잠시 후 다시 시도해주세요.") from exc
-
+        else:
+            save_user_lookup(target_nickname, str(payload.get("ouid", "")).strip(), source="nexon_open_api")
+            cache.set_json(cache_key, payload, ttl_sec=cache_ttl)
+            return UserSearchResponse(**payload)
         finally:
             cache.release_lock(distributed_lock_key, distributed_lock_token)
-
-        save_user_lookup(target_nickname, str(payload.get("ouid", "")).strip(), source="nexon_open_api")
-        cache.set_json(cache_key, payload, ttl_sec=cache_ttl)
-        return UserSearchResponse(**payload)
 
 
 @app.get('/users/divisions')
@@ -719,9 +718,19 @@ def _scout_coach(request: Request, req: ScoutCoachRequest, feed_id: str | None) 
 
 @app.post("/analysis/run")
 def analysis_run(request: Request, req: AnalysisRunRequest) -> dict[str, Any]:
-    from app.services.analysis_progress import track_analysis_progress
+    from app.services.analysis_progress import track_analysis_progress, update_progress
     with track_analysis_progress(req.progress_id):
-        return _analysis_run(request, req)
+        _enforce_rate_limit(request, scope="analysis_run", max_requests=8, window_sec=60)
+        if req.nickname is None:
+            return _analysis_run(req)
+        update_progress('user')
+        try:
+            user = users_search(request, req.nickname)
+        except HTTPException as error:
+            raise HTTPException(status_code=error.status_code, headers=error.headers,
+                                detail={'message': error.detail, 'code': 'analysis_user_search'}) from error
+        result = _analysis_run(req.model_copy(update={'ouid': user.ouid, 'nickname': None}))
+        return {**result, 'resolved_user': user.model_dump()}
 
 
 @app.get('/analysis/progress/{progress_id}')
@@ -733,11 +742,11 @@ def analysis_progress(request: Request, progress_id: str):
     return get_analysis_progress(progress_id)
 
 
-def _analysis_run(request: Request, req: AnalysisRunRequest) -> dict[str, Any]:
-    _enforce_rate_limit(request, scope="analysis_run", max_requests=8, window_sec=60)
+def _analysis_run(req: AnalysisRunRequest) -> dict[str, Any]:
+    assert req.ouid is not None
     cache_key = f"latest_analysis:empirical_v7:{req.ouid}:{req.match_type}:{req.window}"
     request_fingerprint = hashlib.sha256(
-        json.dumps(req.model_dump(exclude={'progress_id'}), sort_keys=True, ensure_ascii=True).encode()
+        json.dumps(req.model_dump(exclude={'progress_id', 'nickname'}), sort_keys=True, ensure_ascii=True).encode()
     ).hexdigest()
     lock_key = f"lock:analysis_run:{req.ouid}:{req.match_type}:{req.window}"
     lock_token = cache.acquire_lock(lock_key, ttl_sec=150)

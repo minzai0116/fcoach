@@ -52,6 +52,33 @@ class SearchFeedbackTest(unittest.TestCase):
         self.assertEqual(result['items'], [])
         self.assertIn('경기 내역이 없습니다', result['sync_warning'])
 
+    def test_analysis_resolves_nickname_and_runs_the_same_ouid_workflow(self):
+        from app.main import analysis_run
+        from app.models import AnalysisRunRequest, UserSearchResponse
+
+        request = Request({'type': 'http', 'headers': [], 'client': ('test', 1)})
+        user = UserSearchResponse(ouid='resolved-ouid', nickname='정상감독명')
+        with (patch('app.main.users_search', return_value=user) as lookup,
+              patch('app.main._enforce_rate_limit'),
+              patch('app.main._analysis_run', return_value={'sample_count': 30}) as run):
+            result = analysis_run(request, AnalysisRunRequest(nickname='정상감독명', match_type=0))
+            lookup.assert_called_once_with(request, '정상감독명')
+            converted = run.call_args.args[0]
+            self.assertEqual((converted.nickname, converted.ouid), (None, 'resolved-ouid'))
+            self.assertEqual(result, {'sample_count': 30, 'resolved_user': user.model_dump()})
+
+    def test_combined_request_preserves_nickname_error_status(self):
+        from app.main import analysis_run
+        from app.models import AnalysisRunRequest
+
+        request = Request({'type': 'http', 'headers': [], 'client': ('test', 1)})
+        with (patch('app.main.users_search', side_effect=HTTPException(404, '감독명을 찾을 수 없습니다.')),
+              patch('app.main._enforce_rate_limit'), patch('app.main._analysis_run') as run):
+            with self.assertRaises(HTTPException) as raised:
+                analysis_run(request, AnalysisRunRequest(nickname='없는감독명', match_type=0))
+            self.assertEqual((raised.exception.status_code, raised.exception.detail['code']), (404, 'analysis_user_search'))
+            run.assert_not_called()
+
     def test_empty_analysis_never_creates_a_zero_statistics_snapshot(self):
         from app.services.analysis import run_analysis
         with patch('app.services.analysis.purge_stale_nexon_api_data'), \

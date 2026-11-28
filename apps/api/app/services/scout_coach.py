@@ -317,8 +317,6 @@ def _empty_recommendation(result: dict, grades: str | None = None) -> str:
 def answer(feed_id: str | None, context_key: str | None, message: str, conversation_key: str | None = None,
            analysis_key: str | None = None) -> dict:
     message, new_topic = split_new_topic(message)
-    session = {} if new_topic else _load(conversation_key)
-    previous_training = session.get('training_coach')
     base = {'model': model_name(), 'timings_ms': {}, 'sources': [], 'conversation': None}
     if coupon := coupon_answer(message):
         return {**base, **coupon}
@@ -329,6 +327,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     training = training_request(message, None)
     if not training and (guide := guide_answer(message)):
         return {**base, **guide}
+    session = {} if new_topic else _load(conversation_key)
+    previous_training = session.get('training_coach')
     standalone = _clear_intent(message, 0) if not training else None
     if previous_training and (standalone in (None, 'change')) and (
             not training or training.get('clarify_topic') or training['personal'] and not training['position']):
