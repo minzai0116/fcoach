@@ -10,7 +10,7 @@ import {
   tacticAdjustmentLines,
   type CurrentTactic,
 } from "../lib/actionPlan";
-import { requestApi, trackEvent } from "../lib/apiClient";
+import { ApiRequestError, requestApi, trackEvent } from "../lib/apiClient";
 import { requestAnalysis, type AnalysisProgress } from "../lib/analysisRequest";
 import { revealSection } from "../lib/revealSection";
 import { AnalysisProgressPanel } from "./coaching/AnalysisProgressPanel";
@@ -775,47 +775,6 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
 
 
 
-  async function resolveOuidFromNickname(mode: "quick" | "advanced"): Promise<string> {
-    const targetNickname = nicknameInput.trim();
-    if (targetNickname.length < 2) {
-      throw new Error("감독명을 2글자 이상 입력해주세요.");
-    }
-    if (/^[a-f0-9]{32}$/i.test(targetNickname)) {
-      setResolvedUser({ ouid: targetNickname, nickname: targetNickname, source: "direct_ouid_input" });
-      setOuidInput(targetNickname);
-      return targetNickname;
-    }
-    if (resolvedUser && resolvedUser.nickname === targetNickname && resolvedUser.ouid.trim().length >= 8) {
-      return resolvedUser.ouid;
-    }
-    let found: UserSearchResponse;
-    try {
-      found = await requestApi<UserSearchResponse>(`/users/search?nickname=${encodeURIComponent(targetNickname)}`);
-    } catch (searchError) {
-      trackEvent("search_user_failed", {
-        screen: "search",
-        matchType,
-        windowSize: 30,
-        properties: {
-          mode,
-          stage: "user_search",
-          nickname_length: targetNickname.length,
-          ...analyticsError(searchError),
-        },
-      });
-      throw searchError;
-    }
-    setResolvedUser(found);
-    setOuidInput(found.ouid);
-    trackEvent("search_user", {
-      screen: "search",
-      matchType,
-      windowSize: 30,
-      properties: { mode, source: found.source },
-    });
-    return found.ouid;
-  }
-
   async function onQuickRun(nextScreen: "diagnosis" | "rankers" = "diagnosis") {
     if (loading) return;
     const targetNickname = nicknameInput.trim();
@@ -829,20 +788,29 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     setLoading(true);
     setError("");
     setNotice("");
-    if (screen === "search") warmAttackScout();
     setAnalysis(null);
     setActions([]);
-    let targetOuid = "";
+    const targetUser = /^[a-f0-9]{32}$/i.test(targetNickname)
+      ? { ouid: targetNickname, nickname: targetNickname, source: "direct_ouid_input" }
+      : resolvedUser?.nickname === targetNickname && resolvedUser.ouid.trim().length >= 8 ? resolvedUser : undefined;
     try {
-      targetOuid = await resolveOuidFromNickname("quick");
       const payload = await requestAnalysis({
-          ouid: targetOuid,
+          ...(targetUser ? { ouid: targetUser.ouid } : { nickname: targetNickname }),
           match_type: matchType,
           window: 30,
           current_tactic: null,
           squad_feed_id: selectedFeed?.feed_id ?? null,
           ...sampleOptions,
       }, setAnalysisProgress);
+      const found = payload.resolved_user ?? targetUser;
+      if (found) {
+        setResolvedUser(found);
+        setOuidInput(found.ouid);
+      }
+      if (payload.resolved_user) trackEvent("search_user", {
+        screen: "search", matchType, windowSize: 30,
+        properties: { mode: "quick", source: payload.resolved_user.source },
+      });
       setAnalysis(payload);
       setActions(payload.actions ? toActionCards(payload.actions) : []);
       setNotice(syncNoticeText(payload, "완료: 경기 분석"));
@@ -863,21 +831,16 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     } catch (quickRunError) {
       const errorMessage = normalizeErrorMessage(quickRunError, "빠른 실행 실패");
       setError(errorMessage);
-      if (targetOuid) {
-        trackEvent("run_analysis_failed", {
-          screen: "search",
-          matchType,
-          windowSize: 30,
-          properties: {
-            mode: "quick",
-            stage: "analysis_run",
-            ...analyticsError(quickRunError),
-          },
-        });
-      }
+      const lookupFailed = quickRunError instanceof ApiRequestError && quickRunError.reason === "analysis_user_search";
+      const stage = lookupFailed ? "user_search" : "analysis_run";
+      trackEvent(lookupFailed ? "search_user_failed" : "run_analysis_failed", {
+        screen: "search", matchType, windowSize: 30,
+        properties: { mode: "quick", stage,
+          ...(lookupFailed ? { nickname_length: targetNickname.length } : {}), ...analyticsError(quickRunError) },
+      });
       if (selectedFeed) trackEvent("squad_feed_connection_failed", {
         screen: "search", matchType,
-        properties: { stage: targetOuid ? "analysis_run" : "user_search", ...analyticsError(quickRunError) },
+        properties: { stage, ...analyticsError(quickRunError) },
       });
     } finally {
       setLoading(false);

@@ -38,6 +38,7 @@ export type PlayStyle = {
 };
 
 export type AnalysisPayload = {
+  resolved_user?: UserSearchResponse;
   play_style?: PlayStyle;
   scout_coach_analysis?: string;
   ranker_benchmark?: import("./comparison").RankerBenchmark;

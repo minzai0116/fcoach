@@ -17,13 +17,14 @@ export async function requestApi<T>(path: string, init?: RequestInit, options?: 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const headers = new Headers(init?.headers);
+    if (typeof init?.body === "string" && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
     const res = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
       signal: init?.signal ?? controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        ...(init?.headers ?? {}),
-      },
+      headers,
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
