@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from unittest.mock import Mock, patch
@@ -27,7 +28,7 @@ class AttackMarketTest(unittest.TestCase):
               patch.object(market, '_fetch_attack_cards', side_effect=page)):
             packed, count = market.collect_snapshot(profile, 1000)
         self.assertEqual(count, 2)
-        cache = Mock(get_json=Mock(return_value=packed))
+        cache = Mock(run_script=Mock(return_value=json.dumps(packed)))
         query = profile.queries(team_ids)[2]
         with (patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=1110),
               patch.object(player_datacenter, '_fetch_attack_cards') as fetch):

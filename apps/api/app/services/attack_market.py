@@ -21,6 +21,7 @@ _PRICE_TTL = 300
 _MIN_LIFE = 15
 _INTERVAL = 240
 _DAILY_LIMIT = 16
+_DAILY_READ_BYTES = 80_000_000
 _BUCKET_SECONDS = 300
 _HISTORY_BUCKETS = 6
 _MIN_INTEREST = 2
@@ -56,6 +57,13 @@ if redis.call('GET', KEYS[1]) ~= ARGV[1] or ttl <= 0 then return 0 end
 redis.call('SET', KEYS[2], ARGV[3], 'EX', ttl)
 redis.call('DEL', KEYS[1])
 return 1
+"""
+_READ = """
+if redis.call('TTL', KEYS[1]) < tonumber(ARGV[1]) then return false end
+local size = redis.call('STRLEN', KEYS[1])
+if size == 0 or tonumber(redis.call('GET', KEYS[2]) or '0') + size > tonumber(ARGV[2]) then return false end
+if redis.call('INCRBY', KEYS[2], size) == size then redis.call('EXPIRE', KEYS[2], 172800) end
+return redis.call('GET', KEYS[1])
 """
 
 
@@ -103,6 +111,10 @@ def _snapshot(profile: MarketProfile) -> str:
     return f'{_PREFIX}snapshot:{profile.key}'
 
 
+def _day(now: int) -> str:
+    return datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+
+
 def record_interest(profile: MarketProfile) -> None:
     _cache.run_script(_RECORD, [_bucket(int(time()) // _BUCKET_SECONDS)], profile.key,
                       (_HISTORY_BUCKETS + 1) * _BUCKET_SECONDS)
@@ -110,8 +122,7 @@ def record_interest(profile: MarketProfile) -> None:
 
 def claim_refresh() -> dict | None:
     now = int(time())
-    day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
-    day_key = f'{_PREFIX}daily:{day}'
+    day_key = f'{_PREFIX}daily:{_day(now)}'
     bucket = now // _BUCKET_SECONDS
     history = _cache.run_script(_HISTORY, [_COOLDOWN, day_key,
                                *(_bucket(bucket - age) for age in range(_HISTORY_BUCKETS))], _DAILY_LIMIT)
@@ -181,12 +192,13 @@ def publish_snapshot(profile: MarketProfile, issued_at: int, token: str, packed:
 
 
 def read_snapshot(profile: MarketProfile, color_ids: list[int]) -> tuple[dict, int] | None:
-    packed = _cache.get_json(_snapshot(profile))
-    if not isinstance(packed, str):
+    quota = f'{_PREFIX}read-bytes:{_day(int(time()))}'
+    raw = _cache.run_script(_READ, [_snapshot(profile), quota], _MIN_LIFE, _DAILY_READ_BYTES)
+    if not isinstance(raw, str):
         return None
     try:
-        data = _unpack(packed)
-    except ValueError:
+        data = _unpack(json.loads(raw))
+    except (ValueError, TypeError):
         return None
     expires = data['issued_at'] + _PRICE_TTL
     queries = profile.queries(color_ids)
