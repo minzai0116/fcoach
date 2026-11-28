@@ -79,6 +79,14 @@ class CacheClient:
     def _defer_redis(self) -> None:
         self._redis_retry_at = time.monotonic() + 2
 
+    def run_script(self, script: str, keys: list[str], *args) -> Any | None:
+        if self.redis_enabled:
+            try:
+                return self._redis.eval(script, len(keys), *(self._prefix + key for key in keys), *args)
+            except Exception:
+                self._defer_redis()
+        return None
+
     def rate_retry_after(self, key: str, limit: int, window_sec: int) -> int | None:
         if self.redis_enabled:
             try:

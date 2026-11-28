@@ -52,6 +52,7 @@ from app.services.scout_inference import CoachUnavailable
 from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
 from app.services.attack_search import AttackSearchBusy, get_search, get_tracked_search, start_search
+from app.services import attack_market
 from app.services.ranker_source import ensure_official_rankers, fetch_official_rankers, list_official_rankers
 from app.services.ranker_benchmark import MAX_RANKER_PUBLICATION_BYTES, publish_ranker_benchmark
 
@@ -634,16 +635,47 @@ def standalone_scout_coach(request: Request, req: ScoutCoachRequest) -> dict:
     return _scout_coach(request, req, req.feed_id)
 
 
-async def _publication_body(request: Request, authorization: str | None, key_name: str, max_bytes: int) -> bytearray:
+def _authorize_publication(authorization: str | None, key_name: str) -> None:
     key = os.getenv(key_name, '').strip()
     if not key or not hmac.compare_digest((authorization or '').encode(), f'Bearer {key}'.encode()):
         raise HTTPException(status_code=404, detail='Not Found')
+
+
+async def _publication_body(request: Request, authorization: str | None, key_name: str, max_bytes: int) -> bytearray:
+    _authorize_publication(authorization, key_name)
     snapshot = bytearray()
     async for chunk in request.stream():
         if len(snapshot) + len(chunk) > max_bytes:
             raise HTTPException(status_code=413, detail='Snapshot too large.')
         snapshot.extend(chunk)
     return snapshot
+
+
+@app.post('/internal/attack-market/claim', include_in_schema=False)
+def claim_attack_market(authorization: str | None = Header(default=None)):
+    _authorize_publication(authorization, 'HABIT_LAB_ATTACK_MARKET_PUBLISH_KEY')
+    return attack_market.claim_refresh() or Response(status_code=204)
+
+
+@app.post('/internal/attack-market/snapshot', include_in_schema=False, status_code=204)
+async def receive_attack_market(request: Request, profile: str, issued_at: int,
+                                authorization: str | None = Header(default=None),
+                                x_attack_refresh: str | None = Header(default=None)) -> Response:
+    snapshot = await _publication_body(request, authorization, 'HABIT_LAB_ATTACK_MARKET_PUBLISH_KEY',
+                                       attack_market.MAX_PUBLICATION_BYTES)
+    if not re.fullmatch(r'[a-f0-9]{32}', x_attack_refresh or ''):
+        raise HTTPException(status_code=400, detail='Invalid refresh ticket.')
+    try:
+        market = attack_market.parse_profile(profile)
+        published = await run_in_threadpool(attack_market.publish_snapshot, market, issued_at, x_attack_refresh,
+                                            snapshot.decode('ascii'))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail='Invalid attack market snapshot.') from error
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail='Attack market source unavailable.') from error
+    if not published:
+        raise HTTPException(status_code=409, detail='Attack market refresh is no longer active.')
+    return Response(status_code=204)
 
 
 @app.post('/internal/scout-shop/snapshot', include_in_schema=False, status_code=204)

@@ -1,0 +1,196 @@
+"""Demand-based refresh of exact Data Center queries used by attack scouting."""
+
+from base64 import b64decode, b64encode
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from itertools import chain
+import json
+from time import time
+from uuid import uuid4
+import zlib
+
+from app.services.cache import CacheClient
+from app.services.player_datacenter import DatacenterError, _attack_card_key, _fetch_attack_cards, affiliation_colors
+
+
+MAX_PUBLICATION_BYTES = 3_500_000
+_MAX_DECOMPRESSED = 32_000_000
+_PRICE_TTL = 300
+_MIN_LIFE = 15
+_INTERVAL = 240
+_DAILY_LIMIT = 16
+_BUCKET_SECONDS = 300
+_HISTORY_BUCKETS = 6
+_MIN_INTEREST = 2
+_PREFIX = 'attack-market:v1:'
+_PENDING = _PREFIX + 'pending'
+_COOLDOWN = _PREFIX + 'cooldown'
+_cache = CacheClient()
+
+_RECORD = """
+redis.call('HINCRBY', KEYS[1], ARGV[1], 1)
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+"""
+_HISTORY = """
+if redis.call('EXISTS', KEYS[1]) == 1 or
+    tonumber(redis.call('GET', KEYS[2]) or '0') >= tonumber(ARGV[1]) then return {} end
+local result = {}
+for i=3,#KEYS do result[#result+1] = redis.call('HGETALL', KEYS[i]) end
+return result
+"""
+_CLAIM = """
+if redis.call('EXISTS', KEYS[1]) == 1 or
+    tonumber(redis.call('GET', KEYS[2]) or '0') >= tonumber(ARGV[1]) then return 0 end
+redis.call('SET', KEYS[1], '1', 'EX', ARGV[2])
+redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[2])
+redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[2], 172800)
+return 1
+"""
+_PUBLISH = """
+local ttl = tonumber(ARGV[2]) - tonumber(redis.call('TIME')[1])
+if redis.call('GET', KEYS[1]) ~= ARGV[1] or ttl <= 0 then return 0 end
+redis.call('SET', KEYS[2], ARGV[3], 'EX', ttl)
+redis.call('DEL', KEYS[1])
+return 1
+"""
+
+
+@dataclass(frozen=True)
+class MarketProfile:
+    formation: str
+    grade: int
+    traits: tuple[int, ...]
+
+    @property
+    def key(self) -> str:
+        return f'{self.formation}:{self.grade}:{",".join(map(str, self.traits))}'
+
+    def queries(self, color_ids: list[int]):
+        from app.services.attack_scout import FORMATIONS
+
+        positions = tuple(dict.fromkeys(chain.from_iterable(FORMATIONS[self.formation].values())))
+        return [(color_id, self.grade, positions, trait)
+                for color_id in sorted(color_ids) for trait in (None, *self.traits)]
+
+
+def market_profile(formation: str, grade: int, trait_codes=None) -> MarketProfile | None:
+    from app.services.attack_scout import ATTACK_TRAITS, DEFAULT_TRAITS, FORMATIONS
+
+    traits = tuple(sorted(DEFAULT_TRAITS if trait_codes is None else trait_codes))
+    if (formation in FORMATIONS and 8 <= grade <= 11 and 1 <= len(traits) <= 2
+            and len(set(traits)) == len(traits) and set(traits) <= ATTACK_TRAITS):
+        return MarketProfile(formation, grade, traits)
+    return None
+
+
+def parse_profile(key: str) -> MarketProfile:
+    formation, grade, traits = key.split(':')
+    profile = market_profile(formation, int(grade), [int(trait) for trait in traits.split(',')])
+    if profile is None or profile.key != key:
+        raise ValueError('Invalid attack market profile')
+    return profile
+
+
+def _bucket(index: int) -> str:
+    return f'{_PREFIX}demand:{index}'
+
+
+def _snapshot(profile: MarketProfile) -> str:
+    return f'{_PREFIX}snapshot:{profile.key}'
+
+
+def record_interest(profile: MarketProfile) -> None:
+    _cache.run_script(_RECORD, [_bucket(int(time()) // _BUCKET_SECONDS)], profile.key,
+                      (_HISTORY_BUCKETS + 1) * _BUCKET_SECONDS)
+
+
+def claim_refresh() -> dict | None:
+    now = int(time())
+    day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+    day_key = f'{_PREFIX}daily:{day}'
+    bucket = now // _BUCKET_SECONDS
+    history = _cache.run_script(_HISTORY, [_COOLDOWN, day_key,
+                               *(_bucket(bucket - age) for age in range(_HISTORY_BUCKETS))], _DAILY_LIMIT)
+    if not history:
+        return None
+    scores = Counter()
+    for rows in history:
+        scores.update({key: int(count) for key, count in zip(rows[::2], rows[1::2])})
+    if not scores:
+        return None
+    key, count = scores.most_common(1)[0]
+    if count < _MIN_INTEREST:
+        return None
+    token = uuid4().hex
+    ticket = f'{key}|{now}|{token}'
+    if _cache.run_script(_CLAIM, [_COOLDOWN, day_key, _PENDING], _DAILY_LIMIT, _INTERVAL, json.dumps(ticket)) != 1:
+        return None
+    return {'profile': key, 'issued_at': now, 'token': token}
+
+
+def collect_snapshot(profile: MarketProfile, issued_at: int) -> tuple[str, int]:
+    # The same filter and parser are used for foreground searches. Abandon partial snapshots.
+    colors = sorted(color['id'] for color in affiliation_colors())
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        pages = list(pool.map(lambda query: _fetch_attack_cards(*query), profile.queries(colors)))
+    data = {'colors': colors, 'pages': pages, 'issued_at': issued_at}
+    payload = json.dumps(data, separators=(',', ':'), ensure_ascii=False).encode()
+    packed = b64encode(zlib.compress(payload, 3)).decode('ascii')
+    if len(packed) > MAX_PUBLICATION_BYTES or len(payload) > _MAX_DECOMPRESSED:
+        raise DatacenterError('공격진 시세 자료가 갱신 한도를 초과했습니다.')
+    return packed, len(colors)
+
+
+def _unpack(packed: str) -> dict:
+    if len(packed) > MAX_PUBLICATION_BYTES:
+        raise ValueError('Attack market snapshot is too large')
+    try:
+        stream = zlib.decompressobj()
+        plain = stream.decompress(b64decode(packed, validate=True), _MAX_DECOMPRESSED)
+        if not stream.eof or stream.unused_data:
+            raise ValueError('Invalid attack market snapshot stream')
+        data = json.loads(plain)
+    except (ValueError, zlib.error) as error:
+        raise ValueError('Invalid attack market snapshot') from error
+    if (not isinstance(data, dict) or type(data.get('issued_at')) is not int or not isinstance(data.get('colors'), list)
+            or not all(type(color) is int for color in data['colors']) or not isinstance(data.get('pages'), list)):
+        raise ValueError('Invalid attack market snapshot shape')
+    return data
+
+
+def publish_snapshot(profile: MarketProfile, issued_at: int, token: str, packed: str) -> bool:
+    ticket = f'{profile.key}|{issued_at}|{token}'
+    if _cache.get_json(_PENDING) != ticket:
+        return False
+    expires = issued_at + _PRICE_TTL
+    if expires - time() < _MIN_LIFE:
+        return False
+    data = _unpack(packed)
+    colors = sorted(color['id'] for color in affiliation_colors())
+    if (data['issued_at'] != issued_at or data['colors'] != colors
+            or len(data['pages']) != len(colors) * (len(profile.traits) + 1)
+            or not all(isinstance(page, dict) and isinstance(page.get('cards'), list)
+                       and isinstance(page.get('limit_reached'), bool) for page in data['pages'])):
+        raise ValueError('Incomplete attack market snapshot')
+    return _cache.run_script(_PUBLISH, [_PENDING, _snapshot(profile)], json.dumps(ticket), expires,
+                             json.dumps(packed)) == 1
+
+
+def read_snapshot(profile: MarketProfile, color_ids: list[int]) -> tuple[dict, int] | None:
+    packed = _cache.get_json(_snapshot(profile))
+    if not isinstance(packed, str):
+        return None
+    try:
+        data = _unpack(packed)
+    except ValueError:
+        return None
+    expires = data['issued_at'] + _PRICE_TTL
+    queries = profile.queries(color_ids)
+    if (expires - time() < _MIN_LIFE or data['colors'] != sorted(color_ids)
+            or len(data['pages']) != len(queries)):
+        return None
+    return {_attack_card_key(*query): page for query, page in zip(queries, data['pages'])}, expires

@@ -280,10 +280,12 @@ def _unpack_attack_page(value) -> dict | None:
 
 
 class _AttackCardBatch:
-    def __init__(self, keys: list[str]):
-        reads = [submit_profiled(_attack_cache_pool, _cache.get_many_json, keys[offset:offset + _ATTACK_CACHE_BATCH_SIZE])
-                 for offset in range(0, len(keys), _ATTACK_CACHE_BATCH_SIZE)]
-        self.cached = {key: value for read in reads for key, value in read.result().items()}
+    def __init__(self, keys: list[str], prepared=None):
+        if prepared is None:
+            reads = [submit_profiled(_attack_cache_pool, _cache.get_many_json, keys[offset:offset + _ATTACK_CACHE_BATCH_SIZE])
+                     for offset in range(0, len(keys), _ATTACK_CACHE_BATCH_SIZE)]
+            prepared = {key: value for read in reads for key, value in read.result().items()}
+        self.cached = prepared
         self.pending = {}
         self.writes = []
         self.lock = Lock()
@@ -313,12 +315,12 @@ def _write_attack_cache_batch(entries):
 
 
 @contextmanager
-def attack_card_batch(keys: list[tuple[int, int, tuple[str, ...], int | None]]):
-    if not _cache.redis_enabled:
+def attack_card_batch(keys: list[tuple[int, int, tuple[str, ...], int | None]], *, prepared=None):
+    if prepared is None and not _cache.redis_enabled:
         yield
         return
     with measure('cache_preload'):
-        batch = _AttackCardBatch([_attack_card_key(*key) for key in keys])
+        batch = _AttackCardBatch([_attack_card_key(*key) for key in keys], prepared)
     token = _attack_batch.set(batch)
     try:
         yield

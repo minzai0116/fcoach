@@ -6,7 +6,8 @@ import os
 from time import monotonic, time
 from uuid import uuid4
 
-from app.services.attack_scout import recommend_attack
+from app.services.attack_market import market_profile, record_interest
+from app.services.attack_scout import DEFAULT_FORMATION, recommend_attack
 from app.services.cache import CacheClient, shared_coach_state_required
 from app.services.player_datacenter import DatacenterError
 
@@ -73,11 +74,11 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     view = {'id': search_id, 'status': 'searching', 'checked': 0, 'total': None}
     last_update = 0.0
 
-    def update(**fields):
+    def update(*, ttl_sec=_JOB_TTL, **fields):
         nonlocal last_update
         view.update(fields)
         last_update = monotonic()
-        _cache.set_json(_key(search_id), {**view, 'updated': time()}, ttl_sec=_JOB_TTL)
+        _cache.set_json(_key(search_id), {**view, 'updated': time()}, ttl_sec=ttl_sec)
 
     def progress(checked, total):
         first = view['total'] is None
@@ -88,7 +89,13 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     def run():
         try:
             result = recommend_attack(**settings, all_colors=True, progress=progress)
-            update(status='complete', result=result)
+            ttl = _JOB_TTL
+            if (expires := result.get('market_expires_at')) is not None:
+                ttl = min(_JOB_TTL, int(expires - time()))
+                if ttl <= 0:
+                    result = recommend_attack(**settings, all_colors=True, progress=progress, allow_market_snapshot=False)
+                    ttl = _JOB_TTL
+            update(status='complete', result=result, ttl_sec=ttl)
         except (DatacenterError, ValueError) as error:
             update(status='failed', error=str(error))
         except Exception:
@@ -101,6 +108,9 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     update()
     _cache.set_json(signature, search_id, ttl_sec=_JOB_TTL)
     track(view)
+    if (profile := market_profile(settings.get('formation', DEFAULT_FORMATION), settings.get('grade', 8),
+                                  settings.get('trait_codes'))) is not None:
+        record_interest(profile)
     if os.getenv('VERCEL') == '1':
         # Keep long-running work inside a live invocation; other instances can read progress from Redis.
         return run()

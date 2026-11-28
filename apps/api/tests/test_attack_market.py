@@ -1,0 +1,53 @@
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+from app.services import attack_market as market, attack_search, player_datacenter
+
+
+class AttackMarketTest(unittest.TestCase):
+    def test_hot_profile_is_claimed_by_recent_counts(self):
+        cache = Mock()
+        cache.run_script.side_effect = [[['4-2-2-2:8:52,65', '2'], ['4-1-2-3:8:55,63', '3']], 1]
+        with patch.object(market, '_cache', cache):
+            self.assertEqual(market.claim_refresh()['profile'], '4-1-2-3:8:55,63')
+        self.assertIn(market._DAILY_LIMIT, cache.run_script.call_args.args)
+        with patch.object(market, '_cache', Mock(run_script=Mock(return_value=[['4-1-2-3:8:55,63', '1']]))):
+            self.assertIsNone(market.claim_refresh())
+
+    def test_snapshot_reuses_exact_pages_only_for_the_complete_fresh_catalog(self):
+        profile = market.market_profile('4-2-2-2', 8, [65, 52])
+        self.assertEqual(profile.key, '4-2-2-2:8:52,65')
+        team_ids = [6, 2]
+
+        def page(color, grade, positions, trait):
+            return {'cards': [{'color': color, 'trait': trait}], 'limit_reached': False}
+
+        with (patch.object(market, 'affiliation_colors', return_value=[{'id': x} for x in team_ids]),
+              patch.object(market, '_fetch_attack_cards', side_effect=page)):
+            packed, count = market.collect_snapshot(profile, 1000)
+        self.assertEqual(count, 2)
+        cache = Mock(get_json=Mock(return_value=packed))
+        query = profile.queries(team_ids)[2]
+        with (patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=1110),
+              patch.object(player_datacenter, '_fetch_attack_cards') as fetch):
+            prepared, expires = market.read_snapshot(profile, team_ids)
+            self.assertEqual(expires, 1300)
+            with player_datacenter.attack_card_batch([], prepared=prepared):
+                self.assertEqual(player_datacenter.attack_cards(*query), page(*query))
+            fetch.assert_not_called()
+            self.assertIsNone(market.read_snapshot(profile, [2]))
+        with patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=1290):
+            self.assertIsNone(market.read_snapshot(profile, team_ids))
+
+    def test_result_cache_cannot_outlive_the_market_snapshot(self):
+        cache = attack_search.CacheClient()
+        with (patch.dict(os.environ, {'VERCEL': '1', 'HABIT_LAB_REQUIRE_SHARED_COACH_STATE': '0'}),
+              patch.object(attack_search, '_cache', cache),
+              patch.object(attack_search, 'time', return_value=1010),
+              patch.object(attack_search, 'record_interest'),
+              patch.object(attack_search, 'recommend_attack', return_value={'market_expires_at': 1020}),
+              patch.object(cache, 'set_json', wraps=cache.set_json) as write):
+            job = attack_search.start_search(budget=100)
+            self.assertEqual(job['status'], 'complete')
+            self.assertEqual(write.call_args.kwargs['ttl_sec'], 10)

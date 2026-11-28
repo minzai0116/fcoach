@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from itertools import chain, groupby
 from time import perf_counter, thread_time
 
+from app.services.attack_market import market_profile, read_snapshot
 from app.services.attack_timing import measure, profile_attack, submit_profiled
 from app.services.feed_features import GOLD_TRAIT_CODES, labels
 from app.services.player_datacenter import (
@@ -306,11 +307,18 @@ def _lineup_entry(result, slots, traits, color, allow_11_fallback, upgrade=None)
                    'players': rows, **({'weak_slot_upgrade': upgrade} if upgrade else {})}
 
 
-def _fill_trait_origins(lineups, deferred, trait, grade, positions):
+def _fill_trait_origins(lineups, deferred, trait, grade, positions, prepared):
     by_color = {}
     for lineup in lineups:
         if lineup['id'] in deferred:
             by_color.setdefault(lineup['id'], []).extend(lineup['players'])
+    if prepared is None:
+        return _read_trait_origins(by_color, trait, grade, positions)
+    with attack_card_batch([], prepared=prepared):
+        return _read_trait_origins(by_color, trait, grade, positions)
+
+
+def _read_trait_origins(by_color, trait, grade, positions):
     queries = {submit_profiled(_card_pool, attack_cards, color_id, grade, positions, trait): rows
                for color_id, rows in by_color.items()}
     for future in as_completed(queries):
@@ -333,7 +341,7 @@ def _fill_trait_origins(lineups, deferred, trait, grade, positions):
 def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] | None = None,
                      formation: str = DEFAULT_FORMATION, *, max_grade: int | None = None,
                      trait_codes: list[int] | None = None, preferred_trait: int | None = None,
-                     all_colors: bool = False, allow_11_fallback: bool = False,
+                     all_colors: bool = False, allow_11_fallback: bool = False, allow_market_snapshot: bool = True,
                      progress: Callable[[int, int], None] | None = None) -> dict:
     started = perf_counter()
     if formation not in FORMATIONS:
@@ -368,7 +376,11 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     deferred = set()
     if progress:
         progress(0, len(ids))
-    with attack_card_batch([(color_id, grade, positions, trait) for color_id in ids for trait in (None, *traits)]):
+    profile = market_profile(formation, grade, traits) if wide and allow_market_snapshot else None
+    market = read_snapshot(profile, ids) if profile else None
+    prepared = market[0] if market else None
+    with attack_card_batch([(color_id, grade, positions, trait) for color_id in ids for trait in (None, *traits)],
+                           prepared=prepared):
         pending = {
             submit_profiled(_team_pool, _scan_team, color_id, grade, max_grade, budget, positions, slots, traits, preferred,
                             allow_11_fallback, wide): color_id
@@ -423,7 +435,8 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
             if len(value_lineups) == 3:
                 break
     combinations_ready = perf_counter()
-    origins = (submit_profiled(_team_pool, _fill_trait_origins, (*lineups, *value_lineups), deferred, traits[0], grade, positions)
+    origins = (submit_profiled(_team_pool, _fill_trait_origins, (*lineups, *value_lineups), deferred,
+                              traits[0], grade, positions, prepared)
                if deferred else None)
     players = [player for lineup in (*lineups, *value_lineups) for player in lineup['players']]
     rate_keys = {(player['sp_id'], player['grade'], player['registered_position']) for player in players}
@@ -438,7 +451,8 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     timings = {'catalog': round((catalog_ready - started) * 1000),
                'combinations': round((combinations_ready - catalog_ready) * 1000),
                'ranker_and_traits': round((perf_counter() - combinations_ready) * 1000)}
-    return {'timings_ms': timings, 'lineups': lineups, 'value_lineups': value_lineups, 'checked': checked, 'grade': grade, 'max_grade': max_grade, 'focus': focus,
+    return {'timings_ms': timings, **({'market_expires_at': market[1]} if market else {}),
+            'lineups': lineups, 'value_lineups': value_lineups, 'checked': checked, 'grade': grade, 'max_grade': max_grade, 'focus': focus,
             'traits': [{'code': trait, 'label': labels()['traits'][str(trait)]} for trait in traits],
             'preferred_trait': preferred, 'pick_scope': pick_scope, 'budget_bp': str(budget), 'formation': formation,
             'slot_count': len(slots),
