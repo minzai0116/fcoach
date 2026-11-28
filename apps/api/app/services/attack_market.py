@@ -19,7 +19,8 @@ MAX_PUBLICATION_BYTES = 3_500_000
 _MAX_DECOMPRESSED = 32_000_000
 _PRICE_TTL = 300
 _MIN_LIFE = 15
-_INTERVAL = 240
+# Leave time for the minute-by-minute Mac poll and a full source refresh inside the price TTL.
+_INTERVAL = 195
 _DAILY_LIMIT = 16
 _DAILY_READ_BYTES = 80_000_000
 _BUCKET_SECONDS = 300
