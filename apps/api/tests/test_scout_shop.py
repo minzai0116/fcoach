@@ -137,6 +137,55 @@ class ScoutShopTest(TestCase):
         self.assertFalse(shop.shop_question('100억 BP로 4-1-2-3 공격진 짜줘'))
         self.assertFalse(shop.shop_question('MC 시즌 호돈 특징 뭐야?'))
 
+    def test_colloquial_cash_amount_opens_the_same_comparison_as_standard_won(self):
+        prompt = '50마넌 현질하면 머가 젤 좋나요? 그리고 얼마정도 뜨나요'
+        rows = [product(519225, '10,000 (+1,000) FC', 100_000, currency='CASH', fc=11_000),
+                product(900001, 'BP 카드 2억', 11_000)]
+        with (patch.object(shop, 'active_products', return_value=(rows, False, '2026-11-29T18:00:00+09:00')),
+              patch.object(shop, '_published_sources', return_value={}),
+              patch.object(shop, 'probability_index', return_value={}),
+              patch.object(shop, 'available_special_shops', return_value=[]),
+              patch.object(scout_coach, '_ask_model') as model):
+            reply = scout_coach.answer(None, None, prompt)
+            standard = scout_coach.answer(None, None, '50만 원 현질하면 뭐가 제일 좋아요?')
+        comp = reply['shop_comparison']
+        self.assertEqual(comp, standard['shop_comparison'])
+        self.assertEqual((comp['status'], comp['budget_won'], comp['fc_budget']), ('ready', 500_000, 55_000))
+        self.assertEqual(comp['expected']['expected_bp'], '1000000000')
+        self.assertTrue(reply['sources'])
+        model.assert_not_called()
+
+    def test_colloquial_won_still_requires_one_budget_and_respects_the_cap(self):
+        for prompt, amount in (('50 마넌으로 머가 젤 좋나요?', 500_000), ('5마논으로 뭐 삼?', 50_000),
+                               ('3만넌 현질', 30_000), ('5처넌으로 뭐 삼?', 5_000),
+                               ('5만 2천 원으로 뭐 사?', 52_000), ('1.5마넌으로 뭐 삼?', 15_000)):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(shop.shop_question(prompt))
+                self.assertEqual(shop._shop_budget(prompt), ('KRW', amount))
+        for prompt in ('30마넌이랑 50마넌 비교', '50마넌이랑 5,500 FC', '101마넌 현질'):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(shop._shop_budget(prompt))
+
+    def test_retail_uses_the_best_combination_without_small_fc_fillers(self):
+        items = [product(900001, 'BP 카드 4천', 3000),
+                 product(900002, 'BP 카드 2400', 1300, limit=2),
+                 product(900003, 'BP 카드 1천', 100, limit=3),
+                 product(900004, 'BP 카드 500', 100, currency='MP')]
+        with (patch.object(shop, 'active_products', return_value=(items, False, '2026-11-29T18:00:00+09:00')),
+              patch.object(shop, '_published_sources', return_value={}),
+              patch.object(shop, 'probability_index', return_value={}),
+              patch.object(shop, 'available_special_shops', return_value=[])):
+            comp = shop.shop_answer('6300FC로 뭐 삼?')['shop_comparison']
+            mileage = shop.shop_answer('100MP로 뭐 삼?')['shop_comparison']
+            small = shop.shop_answer('300FC로 뭐 삼?')['shop_comparison']
+        self.assertEqual(comp['candidate_count'], 2)
+        self.assertEqual({item['price_fc'] for item in comp['item_estimates']}, {1300, 3000})
+        for plan in (comp['guaranteed'], comp['expected']):
+            self.assertEqual((plan['spent_fc'], plan['remaining_fc'], plan['expected_bp']), (5600, 700, '8800'))
+            self.assertEqual([(row['unit_fc'], row['quantity']) for row in plan['items']], [(3000, 1), (1300, 2)])
+        self.assertEqual(mileage['expected']['expected_bp'], '500')
+        self.assertEqual(small['status'], 'no_products')
+
     def test_mileage_price_parsing_does_not_read_fc_rewards_as_cash(self):
         page = BeautifulSoup('''<h1>BP 카드 500만</h1>
             <p>2026.11.05(목) 08:00 ~ 2027.01.01(금) 00:00</p><p>10,000 MP</p>

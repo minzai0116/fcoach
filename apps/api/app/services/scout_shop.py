@@ -39,14 +39,23 @@ _MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 _RANKED_REWARD = re.compile(r'기준가\s*TOP\s*\d+', re.I)
 
 _MAX_WON = 1_000_000
+_MIN_RETAIL_FC = 500
 _BALANCE_CAP = {'FC': 120_000, 'MC': 120_000, 'MP': 1_000_000, 'CASH': _MAX_WON}
 _SHOP_ALIASES = {alias: unit for alias, unit in CURRENCY_ALIASES.items() if unit in _BALANCE_CAP}
 _SHOP_UNIT = '|'.join(_SHOP_ALIASES)
 _SHOP_AMOUNT = r'\d+(?:\.\d+)?(?:\s*(?:만(?:\s*\d+\s*천)?|천))?'
 _BALANCE = re.compile(rf'(?<![\d.])({_SHOP_AMOUNT})\s*({_SHOP_UNIT})(?![a-z])|(?<![a-z])({_SHOP_UNIT})\s*({_SHOP_AMOUNT})(?![\d.])', re.I)
 _SPENDING = re.compile(r'현질|현금\s*(?:충전|결제)|(?:패키지|웹\s*샵|유료\s*상품)\s*(?:효율|추천|비교)|유료\s*아이템|열쇠\s*상점|빠칭코')
-_WON = re.compile(r'(?<![\d.])(?:(\d+(?:\.\d+)?)\s*만(?:\s*(\d)\s*천)?|(\d+(?:\.\d+)?)\s*천|(\d+))\s*원')
-_BUY = re.compile(r'사(?:는|면|야|지|려고|도|고|야할|[ ?!]|$)|구매|살까|살\s*수|쓸까|패키지|충전|결제|효율|기댓값|기대\s*bp|뭐가\s*좋|상품\s*추천|뭐\s*(?:삼|살|지름)|지르(?:면|려고|는데)', re.I)
+_WON = re.compile(
+    r'(?<![\d.])(?:'
+    r'(\d+(?:\.\d+)?)\s*(?:만(?:\s*(\d)\s*천)?\s*(?:원|넌|언)|마넌|마논)|'
+    r'(\d+(?:\.\d+)?)\s*(?:천\s*(?:원|넌|언)|처넌)|'
+    r'(\d+)\s*원)'
+)
+_BUY = re.compile(
+    r'사(?:는|면|야|지|려고|도|고|야할|[ ?!]|$)|구매|살까|살\s*수|쓸까|패키지|충전|결제|효율|기댓값|기대\s*bp|'
+    r'(?:뭐|머)가\s*(?:(?:제일|젤|가장|더)\s*)?좋|상품\s*추천|(?:뭐|머)\s*(?:삼|살|지름)|지르(?:면|려고|는데)', re.I
+)
 _BP_CARD = re.compile(r'BP\s*카드\s*(.+?)(?:\s*BP)?$', re.I)
 _BP_NUMBER = re.compile(r'(\d+(?:\.\d+)?)\s*(경|조|억|만|천)?')
 _BP_UNITS = {'경': 10**16, '조': 10**12, '억': 10**8, '만': 10**4, '천': 1000, None: 1}
@@ -296,6 +305,11 @@ def _market_day(now: datetime) -> str:
     return (now - timedelta(hours=1)).date().isoformat()
 
 
+def _eligible_retail_product(product: dict) -> bool:
+    minimum = _MIN_RETAIL_FC if product['currency'] == 'FC' else 1
+    return product['price'] >= minimum and product['limit'] != 0
+
+
 def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None = None,
                          publish_production: Callable[[str], None] | None = None) -> dict:
     now = datetime.now(KST)
@@ -303,7 +317,8 @@ def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None 
     products, _, _ = active_products(now)
     index = probability_index()
     events = available_special_shops(now, float('inf'))
-    names = {name for p in products if p['currency'] in ('FC', 'MC', 'MP') for name, _ in (p['components'] or [(p['name'], 1)])}
+    names = {name for p in products if p['currency'] in ('FC', 'MC', 'MP') and _eligible_retail_product(p)
+             for name, _ in (p['components'] or [(p['name'], 1)])}
     rewards = Rewards(index)
     rewards.prepare(names | special_rewards(events))
     tables = {key: groups for key, groups in rewards.tables.items() if groups}
@@ -412,7 +427,7 @@ def shop_answer(message: str) -> dict:
                     'shop_comparison': {**result, 'status': 'no_topup', 'partial': partial}}
     funding = _topups(topups, budget) if topups else [(0, budget, ())]
     limit = funding[-1][1]
-    candidates = [p for p in products if p['currency'] == currency and 0 < p['price'] <= limit and p['limit'] != 0]
+    candidates = [p for p in products if p['currency'] == currency and p['price'] <= limit and _eligible_retail_product(p)]
     if not candidates and currency != 'FC':
         info = f'이 예산으로 살 수 있는 {currency} 가격 상품을 공식 웹 상점에서 확인하지 못했어요.'
         if currency == 'MC':
@@ -441,6 +456,9 @@ def shop_answer(message: str) -> dict:
     unpriced = [{'name': product['name'], 'url': shop_product_url(product['id'])}
                 for product, reward in rated if reward.expected is None]
     special = special_shop_plans(events, limit, rewards) if events else []
+    if not candidates and not any(event['plan'] for event in special):
+        return {'answer': f'이 예산에서 비교할 수 있는 {_MIN_RETAIL_FC:,} FC 이상 일반 상품이나 스페셜 상점 구성을 확인하지 못했어요.',
+                'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     partial = partial or any(reward.partial for _, reward in rated)
     if index and (expected or any(event['plan'] for event in special)):
         sources.append({'title': '넥슨 공식 보상 정보', 'url': ODDS})
