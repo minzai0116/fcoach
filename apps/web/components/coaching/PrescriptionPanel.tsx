@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { COACH_CHAT_NAME } from "../../lib/uiConstants";
 import { positionPlayerKey, type PositionCoaching, type PositionPlayer } from "../../types/coaching";
 import type { RankerCoaching } from "../../types/comparison";
 import { ReviewFindings, reviewFromRanker } from "./CoachingReview";
@@ -147,7 +148,7 @@ export function PrescriptionPanel({ coaching, onOpenAnalysis, onOpenTracking, ra
         </div>}
         {review.alternatives.map(item => <section key={item.metric_id} className={styles.extraSection}>
           <h3>{item.title}</h3><p>{item.play}</p><p>{item.tactic}</p><p>{item.check}</p>
-          {onAsk && <button type="button" className="btn secondary" onClick={() => onAsk(item)}>AI 코치에게 이 제안 묻기</button>}
+          {onAsk && <button type="button" className="btn secondary" onClick={() => onAsk(item)}>{COACH_CHAT_NAME}에 이 제안 묻기</button>}
         </section>)}
       </div>
     </details>}
@@ -156,7 +157,7 @@ export function PrescriptionPanel({ coaching, onOpenAnalysis, onOpenTracking, ra
       <div className={styles.detailsBody}>{plans.map(plan => <FeedPlanCard key={plan.id} plan={plan} />)}</div>
     </details>}
     {!action && !players.length && !showRankerDetails && !plans.length && !children && <p>선택한 경기에서 코칭에 필요한 기록을 찾지 못했어요.</p>}
-    {priority && onAsk && <button type="button" className={`btn secondary ${styles.ask}`} onClick={() => onAsk(priority)}>AI 코치에게 이 과제 묻기</button>}
+    {priority && onAsk && <button type="button" className={`btn secondary ${styles.ask}`} onClick={() => onAsk(priority)}>{COACH_CHAT_NAME}에 이 과제 묻기</button>}
     {children}
   </article>;
 }

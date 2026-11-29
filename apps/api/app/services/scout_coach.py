@@ -461,7 +461,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**reply, 'answer': description, 'sources': sources}
     if intent == 'change':
         if not settings:
-            return {**reply, 'answer': '한 자리를 다시 추천하려면 스쿼드 보강에서 후보를 찾고 카드의 “AI 코치에게 묻기”를 눌러주세요. 새 공격진을 원하면 포메이션과 예산을 알려주세요.'}
+            return {**reply, 'answer': '한 자리를 다시 추천하려면 스쿼드 보강에서 후보를 찾고 카드의 “COACH톡에 묻기”를 눌러주세요. 새 공격진을 원하면 포메이션과 예산을 알려주세요.'}
         changed, error = _changed_settings(settings, message, traits)
         if error:
             return {**reply, 'answer': error}
@@ -475,7 +475,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if intent == 'explain':
         if not candidates:
             return {**reply, 'answer': ('현재 조건에 맞는 후보가 없습니다. 예산이나 특성 팀컬러 조건을 바꿔볼 수 있어요.'
-                                        if settings else '스쿼드 보강에서 교체 후보를 찾고 카드의 “AI 코치에게 묻기”를 누르면 해당 선수의 추천 근거를 확인할 수 있어요.')}
+                                        if settings else '스쿼드 보강에서 교체 후보를 찾고 카드의 “COACH톡에 묻기”를 누르면 해당 선수의 추천 근거를 확인할 수 있어요.')}
         index = (number or decision['candidate']) if clear_intent == 'explain' else 0
         if not index:
             if clear_intent == 'explain' and len(candidates) == 1:

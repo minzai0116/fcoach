@@ -1,3 +1,5 @@
+import { COACH_CHAT_NAME } from "../../lib/uiConstants";
+
 export default function PrivacyPage() {
   return (
     <main className="container grid">
@@ -10,7 +12,7 @@ export default function PrivacyPage() {
         <h2 className="section-title">1. 수집 항목 및 방식</h2>
         <ul className="list">
           <li>사용자 입력: FC Online 감독명</li>
-          <li>AI 코치 이용 시 입력한 질문, 연결을 선택한 공개 스쿼드 피드, 답변에 사용하는 경기 지표</li>
+          <li>{COACH_CHAT_NAME} 이용 시 입력한 질문, 연결을 선택한 공개 스쿼드 피드, 답변에 사용하는 경기 지표</li>
           <li>외부 조회값: OUID, 경기/선수 관련 통계(Open API 응답 기반)</li>
           <li>서비스 로그: 오류/성능 추적을 위한 최소한의 운영 로그</li>
         </ul>
@@ -29,7 +31,7 @@ export default function PrivacyPage() {
         <h2 className="section-title">3. 보관 기간 및 파기</h2>
         <ul className="list">
           <li>분석 데이터는 서비스 제공을 위해 SQLite 저장소에 보관됩니다.</li>
-          <li>AI 코치의 후속 질문에 필요한 비교·추천 문맥과 최근 분석 참조 정보는 서버에서 최대 30분간 보관됩니다.</li>
+          <li>{COACH_CHAT_NAME}의 후속 질문에 필요한 비교·추천 문맥과 최근 분석 참조 정보는 서버에서 최대 30분간 보관됩니다.</li>
           <li>데이터 삭제 요청 접수 시 확인 후 지체 없이 파기합니다.</li>
           <li>법령상 보존 의무가 있는 경우 해당 기간 동안 별도 보관할 수 있습니다.</li>
         </ul>

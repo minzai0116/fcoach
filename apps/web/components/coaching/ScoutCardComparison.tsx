@@ -1,6 +1,7 @@
 "use client";
 
 import { priceText } from "../../lib/formatScoutPrice";
+import { COACH_CHAT_NAME } from "../../lib/uiConstants";
 import { OfficialPlayerBadges } from "../player/OfficialPlayerBadges";
 import { ScoutCardDetailsButton, type ScoutCardAbility } from "./ScoutCardDetails";
 import styles from "./SquadScoutPanel.module.css";
@@ -96,6 +97,6 @@ export function ScoutCardComparison({ result }: { result: CardComparisonResult }
       <small>시즌 카드 기준</small>
     </div>}
     <p className={styles.note}>기준가 · 팀컬러 보정 전 능력치</p>
-    {result.personal_pick && <p className={styles.personalPick}><strong>AI 코치 추천</strong> {result.personal_pick}</p>}
+    {result.personal_pick && <p className={styles.personalPick}><strong>{COACH_CHAT_NAME} 추천</strong> {result.personal_pick}</p>}
   </section>;
 }

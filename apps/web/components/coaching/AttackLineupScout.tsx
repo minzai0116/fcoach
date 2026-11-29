@@ -100,6 +100,7 @@ function budgetShare(bp: bigint, budget: bigint) {
   return bp > 0n && tenths === 0n ? "<0.1%" : `${rateText.format(Number(tenths) / 10)}%`;
 }
 const FORMATIONS = ["4-2-2-2", "4-1-2-3", "4-3-3", "4-2-1-3", "4-2-3-1"];
+const TWO_STRIKER_SLOT_ORDER: Readonly<Record<string, number>> = { LM: 0, LS: 1, RS: 2, RM: 3 };
 const GRADE_OPTIONS = [
   { label: "8~10강", min: "8", max: "10" },
   { label: "8~11강", min: "8", max: "11" },
@@ -148,11 +149,12 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
   const groups = [{ title: result.team_scope === "all" ? "상위 조합" : "", rows: lineups }];
   if (result.value_lineups?.length) groups.push({ title: "가성비 조합", rows: result.value_lineups });
   const traits = result.traits ?? DEFAULT_TRAITS;
+  const formation = result.formation ?? FORMATIONS[0];
   const gradeRange = result.max_grade && result.max_grade !== result.grade ? `${result.grade}~${result.max_grade}강` : `${result.grade}강`;
   return <div className={styles.attackResults}>
     {!compact && <div className={styles.heading}>
       <h5>팀컬러별 공격진 추천</h5>
-      <p>{result.formation ?? FORMATIONS[0]} · {gradeRange} · 예산 {priceText(result.budget_bp)}</p>
+      <p>{formation} · {gradeRange} · 예산 {priceText(result.budget_bp)}</p>
     </div>}
     {!!lineups.length && <p className={styles.note}>요청한 특성 적용을 먼저 비교합니다. 같은 조건에서는 포지션이 맞는 선수, 등록 OVR과 예산 배분을 봅니다.</p>}
     {result.team_scope === "all" && !!lineups.length && !result.value_lineups?.length &&
@@ -164,6 +166,8 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
       const coverage = traits.length === 2 ? `두 특성 동시 ${lineup.dual}/${count}명` : `${traits[0]?.label ?? "특성 적용"} ${lineup.covered}/${count}명`;
       const upgrade = lineup.weak_slot_upgrade;
       const original = upgrade && lineup.players.find(player => player.slot === upgrade.player.slot);
+      const players = formation === "4-2-2-2" ? [...lineup.players].sort((left, right) =>
+        (TWO_STRIKER_SLOT_ORDER[left.slot] ?? 4) - (TWO_STRIKER_SLOT_ORDER[right.slot] ?? 4)) : lineup.players;
       const initiallyOpen = index === 0 && group === groups[0];
       const lineupKey = `${group.title}:${lineup.id}`;
       return <details key={lineup.id} className={styles.attackTeam} open={initiallyOpen} onToggle={event => {
@@ -185,23 +189,25 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
           </div>
           <ScoutCardDetailsButton spId={upgrade.player.sp_id} grade={upgrade.player.grade} name={upgrade.player.name} />
         </aside>}
-        <ul className={styles.attackPlayers}>
-          {lineup.players.map(player => <li key={player.slot}>
-            <span className={styles.attackPosition}>{player.slot}</span>
-            <div className={styles.attackPlayerInfo}>
-              <strong>{player.name}</strong>
+        <ul className={styles.attackPlayers} data-player-count={players.length}>
+          {players.map(player => <li key={player.slot} className={styles.attackPlayerCard}>
+            <div className={styles.attackPlayerHeader}>
+              <div className={styles.attackPlayerIdentity}>
+                <span className={styles.attackPosition}>{player.slot}</span>
+                <strong>{player.name}</strong>
+              </div>
               <OfficialPlayerBadges seasonImg={player.season_code ? `https://ssl.nexon.com/s2/game/fc/online/obt/externalAssets/new/season/${player.season_code}.png` : undefined} seasonName={player.season_code} grade={player.grade} />
-              <small>{player.registered_position} 등록 OVR {player.overall} · 급여 {player.salary}</small>
-              <CardFeet profile={player.feet} />
-              {player.ranker_pick ? <small>랭커 픽률 <strong>{rateText.format(player.ranker_pick.percent)}%</strong> · {player.ranker_pick.position ?? "전체 포지션"}{player.ranker_pick.grade_specific && ` · ${player.grade}강`}</small>
-                : player.ranker_appearances && player.ranker_appearances.appearances > 0
-                  ? <small>랭커 출전 <strong>{player.ranker_appearances.appearances.toLocaleString("ko-KR")}건</strong></small>
-                  : <small>{result.pick_scope?.complete ? "공개 픽률 목록에 없음" : "랭커 집계 확인 불가"}</small>}
-              <ScoutCardDetailsButton spId={player.sp_id} grade={player.grade} name={player.name} />
             </div>
+            <small>{player.registered_position} 등록 OVR {player.overall} · 급여 {player.salary}</small>
             <div className={styles.attackPlayerPrice}><strong>{priceText(player.bp)}</strong>
               <small>예산의 {budgetShare(BigInt(player.bp), budgetBp)}</small></div>
+            <CardFeet profile={player.feet} />
+            {player.ranker_pick ? <small>랭커 픽률 <strong>{rateText.format(player.ranker_pick.percent)}%</strong> · {player.ranker_pick.position ?? "전체 포지션"}{player.ranker_pick.grade_specific && ` · ${player.grade}강`}</small>
+              : player.ranker_appearances && player.ranker_appearances.appearances > 0
+                ? <small>랭커 출전 <strong>{player.ranker_appearances.appearances.toLocaleString("ko-KR")}건</strong></small>
+                : <small>{result.pick_scope?.complete ? "공개 픽률 목록에 없음" : "랭커 집계 확인 불가"}</small>}
             <AttackPlayerTraits key={`${player.sp_id}:${player.grade}`} player={player} selected={traits} load={initiallyOpen || opened.has(lineupKey)} />
+            <ScoutCardDetailsButton spId={player.sp_id} grade={player.grade} name={player.name} />
           </li>)}
         </ul>
         <div className={styles.attackHandoff}>

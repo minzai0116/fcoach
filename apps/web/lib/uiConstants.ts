@@ -1,5 +1,7 @@
 import type { MatchType, ScreenKey } from "../types/analysis";
 
+export const COACH_CHAT_NAME = "COACH톡";
+
 export const SCREEN_LABELS: Record<ScreenKey, string> = {
   search: "경기 검색",
   diagnosis: "팀 분석",
@@ -10,7 +12,7 @@ export const SCREEN_LABELS: Record<ScreenKey, string> = {
   rankers: "랭커 비교",
   tracking: "최근 경기 추이",
   guide: "이용 방법",
-  coach: "AI 코치",
+  coach: COACH_CHAT_NAME,
 };
 
 export const SCREEN_FLOW: { key: ScreenKey; label: string }[] = [

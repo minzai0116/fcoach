@@ -738,7 +738,7 @@ def _scout_coach(request: Request, req: ScoutCoachRequest, feed_id: str | None) 
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
     except CoachUnavailable as error:
         if error.reason == 'model_busy':
-            raise HTTPException(status_code=429, detail='AI 코치 요청이 몰리고 있어요. 잠시 후 다시 시도해주세요.',
+            raise HTTPException(status_code=429, detail='COACH톡 요청이 몰리고 있어요. 잠시 후 다시 시도해주세요.',
                                 headers={'Retry-After': '3'}) from error
         getLogger(__name__).warning('Scout model unavailable: %s', error.reason)
         raise HTTPException(status_code=503, detail=str(error), headers={'Retry-After': '10'}) from error

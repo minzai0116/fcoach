@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { priceText } from "../../lib/formatScoutPrice";
 import { requestApi } from "../../lib/apiClient";
 import { revealSection } from "../../lib/revealSection";
+import { COACH_CHAT_NAME } from "../../lib/uiConstants";
 import type { PositionPlayer } from "../../types/coaching";
 import type { AvailableFeedCoaching, FeedFeature, FeedPlayer } from "../../types/squadFeed";
 import { OfficialPlayerBadges } from "../player/OfficialPlayerBadges";
@@ -99,8 +100,8 @@ function CandidateCard({ candidate, rank, onAsk }: { candidate: Candidate; rank:
     {(candidate.grade != null || onAsk) && <div className={styles.cardActions}>
       {candidate.grade != null && <ScoutCardDetailsButton spId={candidate.sp_id} grade={candidate.grade} name={card.name}
         data={{ ability: card, bp: candidate.price?.bp ?? null, gold_traits: candidate.gold_traits, adjusted: candidate.adjusted }} />}
-      {onAsk && <button type="button" className="btn secondary" aria-label={`AI 코치에게 묻기 · ${rank}번 후보 ${card.name}`}
-        onClick={() => onAsk(`${rank}번 후보 ${card.name}의 추천 이유를 알려줘.`)}>AI 코치에게 묻기</button>}
+      {onAsk && <button type="button" className="btn secondary" aria-label={`${COACH_CHAT_NAME}에 묻기 · ${rank}번 후보 ${card.name}`}
+        onClick={() => onAsk(`${rank}번 후보 ${card.name}의 추천 이유를 알려줘.`)}>{COACH_CHAT_NAME}에 묻기</button>}
     </div>}
   </article>;
 }

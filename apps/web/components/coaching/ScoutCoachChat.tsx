@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { requestApi } from "../../lib/apiClient";
 import { revealSection } from "../../lib/revealSection";
+import { COACH_CHAT_NAME } from "../../lib/uiConstants";
 import { trendChangePresentation } from "../../lib/comparisonInsights";
 import type { ComparableMetric } from "../../types/comparison";
 import { AttackLineupResults, AttackSearchProgress, waitForAttackSearch, type AttackResult, type AttackSearch } from "./AttackLineupScout";
@@ -120,7 +121,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           ? { ...turn, reply: { ...reply, answer: "", attack, attack_search: undefined } } : turn));
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "AI 코치에 연결하지 못했습니다.");
+      setError(failure instanceof Error ? failure.message : `${COACH_CHAT_NAME}에 연결하지 못했습니다.`);
     } finally {
       setBusy(false);
       setPendingQuestion("");
@@ -166,7 +167,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
   return <section className={styles.coach} aria-labelledby="scout-coach-heading">
     <header className={styles.chatHeader}>
       <span className={styles.coachAvatar} aria-hidden="true">✦</span>
-      <h2 id="scout-coach-heading">AI 코치</h2>
+      <h2 id="scout-coach-heading">{COACH_CHAT_NAME}</h2>
     </header>
     {!started && <div className={styles.chatWelcome}>
       <h3>무엇이 궁금하세요?</h3>
@@ -176,12 +177,12 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         </button>)}
       </div>
     </div>}
-    {started && <div className={styles.turns} role="log" aria-label="AI 코치 답변">
+    {started && <div className={styles.turns} role="log" aria-label={`${COACH_CHAT_NAME} 답변`}>
       {turns.map((turn, index) => <div key={index} className={styles.turn} ref={index === turns.length - 1 ? latestTurn : undefined}>
         <p className={styles.question}>{turn.question}</p>
         <div className={styles.answerLine}>
           <span className={styles.coachAvatar} aria-hidden="true">✦</span>
-          <div className={styles.reply} aria-label="AI 코치 답변 내용">
+          <div className={styles.reply} aria-label={`${COACH_CHAT_NAME} 답변 내용`}>
             {!turn.reply.review && turn.reply.answer && <p>{turn.reply.answer}</p>}
             {turn.reply.attack && <AttackLineupResults result={turn.reply.attack} compact />}
             {turn.reply.attack_search && attackProgress?.id === turn.reply.attack_search.id && <AttackSearchProgress search={attackProgress} />}
@@ -218,7 +219,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
     </div>}
     <div className={styles.chatFooter}>
     <form ref={form} onSubmit={event => { event.preventDefault(); void ask(); }} className={styles.coachForm}>
-      <div><textarea ref={input} aria-label="AI 코치에게 보낼 질문" value={draft.message} rows={1} maxLength={600}
+      <div><textarea ref={input} aria-label={`${COACH_CHAT_NAME}에 보낼 질문`} value={draft.message} rows={1} maxLength={600}
         onChange={event => {
           const message = event.target.value;
           setDraft(current => ({ ...current, message }));
@@ -228,7 +229,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }}
-        placeholder="AI 코치에게 질문하기" required readOnly={busy} />
+        placeholder={`${COACH_CHAT_NAME}에 질문하기`} required readOnly={busy} />
         <button className={styles.sendQuestion} type="submit" aria-label="보내기" disabled={busy || !draft.message.trim()}><span aria-hidden="true">↑</span></button></div>
       {error && <p className="notice error" role="alert">{error}</p>}
     </form>

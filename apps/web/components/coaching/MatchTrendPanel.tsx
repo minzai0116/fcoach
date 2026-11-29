@@ -7,6 +7,7 @@ import { TrendBaselineComparison } from "./TrendBaselineComparison";
 import { comparisonGap, comparisonValue } from "./MetricComparisonCards";
 import { ShareImageButton } from "../share/ShareImageButton";
 import { sharePeriod } from "../../lib/shareImage";
+import { COACH_CHAT_NAME } from "../../lib/uiConstants";
 
 function ChangeHighlights({ data, onSelect }: { data: MatchTrends; onSelect: (group: string, metric: string) => void }) {
   const changes = notableTrends(data);
@@ -86,7 +87,7 @@ export function MatchTrendPanel({ analysis, loading, onSearch, onAsk, nickname =
       {metric && <article className="trend-metric-card"><header><div><span>{metric.label}</span><strong>{comparisonValue(latest, metric.unit)}</strong></div>{gap && <div><span>첫 표시 시점 대비</span><b style={{ color: change?.color }}>{change?.label} {gap}</b></div>}</header><TrendChart metric={metric} points={data.points} baseline={baseline} />
         {onAsk && <button type="button" className="btn secondary" onClick={() => onAsk(
           `최근 경기 추이에서 ‘${group?.label}’의 ‘${metric.label}’ 변화${baseline === null ? "" : `를 기준 경기 ${baseline + 1}번째 전후로`} 설명해줘.`
-        )}>AI 코치에게 이 지표 묻기</button>}
+        )}>{COACH_CHAT_NAME}에 이 지표 묻기</button>}
       </article>}
       <TrendBaselineComparison data={data} baseline={baseline} category={group?.id} />
     </>}
