@@ -13,6 +13,7 @@ _TRAINING_UPDATE = ('넥슨 11월 12일 정기점검 · 훈련코치 개편', f'
 _TRAINING_USAGE = ('넥슨 훈련코치·특성 도우미', f'{_NEXON}/datacenter/coachhelper')
 _TRAINING_SLOT = ('넥슨 11~13강 훈련코치 추가 특성 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=6006')
 _TRAINING_TUTORIAL = ('넥슨 훈련코치 튜토리얼', f'{_NEXON}/news/guide/view?n4articlesn=156')
+_FOCUSED_TRAINING = ('넥슨 강화 단계별 집중 훈련 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=5511')
 _HANDBOOK = ('넥슨 신규·복귀 구단주 종합 가이드', f'{_NEXON}/news/guide/view?n4articlesn=245')
 _TEAM_COLOR = ('넥슨 데이터센터 팀컬러별 발동 조건', f'{_NEXON}/datacenter/teamcolor')
 _ENHANCE = ('넥슨 강화 부스트 도우미 안내', f'{_NEXON}/news/guide/view?n4articlesn=21')
@@ -109,6 +110,11 @@ def guide_answer(message: str) -> dict | None:
     text = normalized(message)
     action = _ACTION.search(text)
     question = _TRIGGERS.search(text) or '?' in message
+    if '집중훈련' in text and not re.search(r'패치|업데이트|정기점검|\bvs\b', message, re.I):
+        description = '집중 훈련은 선택한 세부 능력치를 각각 2씩 올려요. 최대 5개까지 고를 수 있고, 11강부터는 최대 6개예요.'
+        if re.search(r'키퍼|골키퍼|(?<![a-z])gk(?![a-z])', text):
+            description += '\n\n선방이 고민이면 GK 반응속도와 다이빙부터 비교해 보세요. 키퍼를 자주 전진시켜 공을 먼저 잡는 플레이라면 속력과 가속력도 후보로 볼 만해요.'
+        return _answer(description, _FOCUSED_TRAINING)
     training = _matching_topics(text, _TRAINING_INDEX)
     if re.search(r'훈련(?:코치|특성)|코치특성', text):
         if re.search(r'1[1-3](?:강|카)|백금', text) and re.search(r'추가|슬롯|몇|중복|장착', text):

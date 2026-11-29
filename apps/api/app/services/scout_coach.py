@@ -11,11 +11,12 @@ from app.services.attack_scout import chat_attack_summary, recommend_attack
 from app.services.attack_search import start_search
 from app.services.cache import CacheClient
 from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades
-from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup
+from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
 from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
 from app.services.scout_currency import coupon_answer, currency_answer
 from app.services.scout_insights import ranker_insight, trend_insight
 from app.services.scout_inference import CoachUnavailable, infer, model_name, remote_enabled
+from app.services.scout_language import normalize_question
 from app.services.scout_lineup import describe_lineup, lineup_question, parse_formation
 from app.services.scout_notices import mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
 from app.services.scout_game_guide import guide_answer
@@ -23,7 +24,7 @@ from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_question
 from app.services.scout_price import format_bp
 from app.services.scout_traits import advise_trait, trait_addition_question
-from app.services.scout_tactics import crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics, tactic_question
+from app.services.scout_tactics import compare_formations, crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics, tactic_question
 from app.services.scout_training import training_answer, training_request
 from app.services.scout_upgrade import grade_policy, upgrade_question, upgrade_settings
 from app.services.squad_feed import SquadFeedError, get_public_feed
@@ -146,6 +147,11 @@ def _ask_model(message: str, candidates: list[dict], notices: list[dict], plans:
               '"스피드스터 있는 선수만 다시 부탁해" → change, 0, traits. '
               '"프랑스 4-2-2-2 공격진 10강으로 500억 안에서 짜줘" → attack_compare, 0, traits. '
               '"두심에 패치 들어갔어?" → patch, 0, traits. '
+              '"모먼트 반바 금카랑 26FSL 반바 10카 고민" → card_compare, 0, stats. '
+              '"내 볼란치 30억 업글할 만한 거" → upgrade, 0, stats. '
+              '"스스두심"은 스피드스터와 2개의 심장이다. "뭐 씀", "택1", "둘 중 고민"도 선택을 묻는 표현이다. '
+              '축약어가 있어도 질문의 대상부터 구분한다. 훈련코치 조합은 선수 카드 비교가 아니며, 전체 스쿼드와 공격진을 구분한다. '
+              '이전 대화를 추측해 채우지 않는다. 질문에 해석할 근거가 없으면 unknown이다. '
               f'현재 후보: {candidate_list}. 확인된 공식 공지: {references}. 가능한 플레이 제안: {plan_labels}.')
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': message}]
     return infer(messages, schema, remote=remote_enabled() if remote is None else remote)
@@ -241,7 +247,7 @@ def _clear_intent(message: str, number: int) -> str | None:
         return 'attack_compare'
     if not upgrade and not new_attack and trait_addition_question(message, mentioned_traits(message)):
         return 'trait_advice'
-    if re.search(r'\bvs\b', message, re.I) and not ranker_versus:
+    if uses_versus(message) and not ranker_versus:
         return 'card_compare'
     if crossing_tactic_question(message):
         return 'crossing_tactics'
@@ -281,6 +287,14 @@ def _clear_intent(message: str, number: int) -> str | None:
     return None
 
 
+def _whole_squad_question(message: str) -> bool:
+    text = normalized(message)
+    return not re.search(r'공격진|전방|보강|업글|\bvs\b', message, re.I) and bool(re.search(
+        r'팀갈(?:이)?|(?:전체스쿼드|선발11명|11명).{0,14}(?:짜|구성|추천)|'
+        r'(?:스쿼드|팀)(?:을|를)?(?:새로)?(?:짜줘|짜줄|맞춰줘|추천)|'
+        r'(?:억|조)(?:bp)?(?:이하로|으로|대|언저리)?(?:팀|스쿼드)(?:뭐|추천)', text))
+
+
 def _explanation(candidate: dict, settings: dict, emphasis: str) -> str:
     price = int(candidate['price']['bp'])
     price_text = f'데이터센터 시세는 {format_bp(price)}입니다.'
@@ -317,6 +331,7 @@ def _empty_recommendation(result: dict, grades: str | None = None) -> str:
 def answer(feed_id: str | None, context_key: str | None, message: str, conversation_key: str | None = None,
            analysis_key: str | None = None) -> dict:
     message, new_topic = split_new_topic(message)
+    message = normalize_question(message)
     base = {'model': model_name(), 'timings_ms': {}, 'sources': [], 'conversation': None}
     if coupon := coupon_answer(message):
         return {**base, **coupon}
@@ -327,6 +342,10 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     training = training_request(message, None)
     if not training and (guide := guide_answer(message)):
         return {**base, **guide}
+    if formation_comparison := compare_formations(message):
+        return {**base, 'answer': formation_comparison}
+    if _whole_squad_question(message):
+        return {**base, 'answer': '새 팀을 짜려는 질문이군요. 포메이션과 공격진에 쓸 BP를 알려주면 전방 조합을 추천할 수 있어요. 이미 쓰는 팀이라면 공개 피드를 연결하고 보강할 자리를 알려주세요.'}
     session = {} if new_topic else _load(conversation_key)
     previous_training = session.get('training_coach')
     standalone = _clear_intent(message, 0) if not training else None
@@ -490,4 +509,4 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         codes = {t['code'] for t in candidate['relevant_traits']}
         sources = retrieve_notices(codes & traits if traits else codes)[:2]
         return {**reply, 'answer': _explanation(candidate, settings, decision['emphasis']), 'sources': sources}
-    return {**reply, 'answer': '현재 스쿼드의 특성·팀컬러, 교체 후보의 추천 이유, 패치 내용이나 조건 변경을 물어볼 수 있어요. 어떤 부분이 궁금한가요?'}
+    return {**reply, 'answer': '어떤 대상을 물어보시는지 한 번만 더 적어주세요. “수미 훈코 뭐 씀?”, “5,500 FC로 뭐 삼?”, “모먼트 반바 8카 vs 26FSL 반바 10카”처럼 짧게 적어도 돼요.'}

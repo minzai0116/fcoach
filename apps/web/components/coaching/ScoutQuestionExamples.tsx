@@ -1,0 +1,58 @@
+"use client";
+
+import { useState } from "react";
+import styles from "./SquadScoutPanel.module.css";
+
+export function ScoutQuestionExamples({ hasFeed, hasAnalysis, hasCandidates, busy, initiallyOpen, onSelect }: {
+  hasFeed: boolean;
+  hasAnalysis: boolean;
+  hasCandidates: boolean;
+  busy: boolean;
+  initiallyOpen: boolean;
+  onSelect: (question: string) => void;
+}) {
+  const [category, setCategory] = useState(0);
+  const groups = [
+    { label: "선수·스쿼드", examples: [
+      ["카드 비교", "모먼트 반바 금카랑 26FSL 반바 10카 중 뭐 씀?"],
+      ["공격진 추천", "4123 금카 공격진 100억 이하, 전체 팀컬러에서 스스두심 우선으로 짜줘"],
+      ...(hasFeed ? [["내 스쿼드 보강", "내 왼쪽 윙 보강 30억, 특성 팀컬러 바꿔도 돼"]] : []),
+      ...(hasCandidates ? [["교체 조건 바꾸기", "특성 팀컬러 변경 허용으로 다시 찾기"]] : []),
+    ] },
+    { label: "전술·훈련", examples: [
+      ["FSL 전술 추천", "4222 뚝배기 세팅 추천해줘"],
+      ["훈련코치 추천", "랭커 수미 훈코 뭐 씀?"],
+      ["훈련코치 효과", "티키타카 훈코 언제 발동해?"],
+      ["포메이션 비교", "4141이랑 4123 비교해줘"],
+    ] },
+    { label: "웹샵·쿠폰", examples: [
+      ["보유 FC로 비교", "5500FC로 뭐 삼?"],
+      ["현금 예산으로 비교", "30만 원이면 패키지, 열쇠 상점, 빠칭코 중 뭐가 좋아?"],
+      ["쿠폰 받는 곳", "30% 수쿠 어디서 얻어?"],
+    ] },
+    { label: "경기·업데이트", examples: [
+      ...(hasAnalysis ? [
+        ["내 경기 코칭", "최근 경기 랭커 대비 강점과 보완점을 종합 코칭해줘"],
+        ["내 전술 보완", "내 포메이션에서 다음 경기부터 바꿔볼 전술을 추천해줘"],
+      ] : []),
+      ["최근 패치", "최근 패치 내용 알려줘"],
+      ["특성 패치", "스스 최근 패치에서 뭐가 바뀌었어?"],
+    ] },
+  ];
+
+  return <details className={styles.morePrompts} open={initiallyOpen}>
+    <summary>다른 질문 예시</summary>
+    <div className={styles.questionExamples}>
+      <div className={styles.exampleCategories} role="group" aria-label="질문 유형">
+        {groups.map(({ label }, index) => <button key={label} type="button" aria-pressed={index === category}
+          onClick={() => setCategory(index)}>{label}</button>)}
+      </div>
+      <div className={styles.promptCards}>
+        {groups[category].examples.map(([label, question]) => <button key={label} type="button" disabled={busy}
+          onClick={() => onSelect(question)}>
+          <strong>{label}</strong><small>{question}</small><span aria-hidden="true">↗</span>
+        </button>)}
+      </div>
+    </div>
+  </details>;
+}

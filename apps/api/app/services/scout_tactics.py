@@ -69,11 +69,34 @@ _TWO_TARGETS = re.compile(
 )
 _CROSSING_TEAM_FIELDS = {'offwidth': '공격 폭', 'offplayerinbox': '박스 안 선수'}
 _SOURCE_FIELDS = ('name', 'url', 'image_url', 'date', 'league', 'round', 'opponent')
+_FORMATION_SIDE = r'[1-5](?:[ \t-]*[1-5]){2,4}'
+_FORMATION_PAIR = re.compile(
+    rf'(?<!\d)({_FORMATION_SIDE})\s*(?:vs\.?|대|이랑|랑|하고|와|과)\s*({_FORMATION_SIDE})(?!\d)', re.I
+)
 
 
 def crossing_feed_settings(snapshot: dict) -> dict:
     return {row['key']: row['value'] for row in snapshot.get('team_tactics', [])
             if row['key'] in _CROSSING_TEAM_FIELDS and row['status'] == 'present'}
+
+
+def compare_formations(message: str) -> str | None:
+    match = _FORMATION_PAIR.search(message)
+    if not match or re.search(r'강|금카|은카|공격진|\d\s*(?:억|조)\s*(?:BP|원)?', message, re.I):
+        return None
+    first, second = map(parse_formation, match.groups())
+    if not first or not second or first == second:
+        return None
+    shape = []
+    for formation in (first, second):
+        back, *middle, front = map(int, formation.split('-'))
+        midfield = ' + '.join(map(str, middle))
+        shape.append(f'{formation} · 수비 {back}명 / 미드필드 {midfield}명 / 최전방 {front}명')
+    if first[0] == second[0] and first[-1] != second[-1]:
+        wide, narrow = sorted((first, second), key=lambda formation: formation[-1], reverse=True)
+        shape.append(f'전방에 공격수를 더 두고 빠르게 연결하고 싶으면 {wide}, 최전방 아래에 선수들을 두고 빌드업하고 싶으면 {narrow}부터 비교해 보세요.')
+    shape.append('공격 폭과 개인 전술을 바꾸면 같은 포메이션에서도 움직임이 달라져요.')
+    return '\n\n'.join(shape)
 
 
 def crossing_tactic_question(message: str) -> bool:
@@ -87,7 +110,7 @@ def crossing_tactic_question(message: str) -> bool:
     if re.search(r'크로스시도|헤딩(?:슈팅|슛)?비중', text) and re.search(r'내|알려|보여|봐줘', text):
         if not re.search(r'경기추이|랭커비교|전후비교|기준경기', text):
             return True
-    return bool('전술' in text or
+    return bool('전술' in text or re.search(r'(?:세팅|설정)(?:추천|알려|뭐|어떻게|어때|좀)', text) or
                 re.search(r'어떻게(?:써|설정|짜)|(?:세팅|설정)(?:해줘|추천|알려)', text) and re.search(_TARGET, text))
 
 

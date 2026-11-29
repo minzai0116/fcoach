@@ -15,9 +15,13 @@ from app.services.scout_price import format_bp
 
 _POOL = ThreadPoolExecutor(max_workers=4)
 _PRICE_POOL = ThreadPoolExecutor(max_workers=4)
-_VERSUS = re.compile(r'\s*\b(?:vs\.?|versus)\b\s*', re.I)
-_SEPARATOR = re.compile(r'\s*\b(?:vs\.?|versus)\b\s*|(?<=[가-힣0-9])(?:이랑|랑|하고|와|과)\s+|\s+대\s+', re.I)
-_GRADE = re.compile(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)(?!드)|\+\s*(1[0-3]|[1-9])(?!\d)')
+_VERSUS = re.compile(r'\s*(?:(?<![a-z])(?:versus|vs)(?![a-z])|(?<=[강카])vs)\.?\s*', re.I)
+_SEPARATOR = re.compile(r'(?<=[가-힣0-9])(?:이랑|랑|하고|와|과)\s+|(?<=[강카])(?:이랑|랑)\s*|\s+대\s+', re.I)
+_GRADE = re.compile(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)(?!드)|\+\s*(1[0-3]|[1-9])(?!\d)|([금은])카')
+_CHOOSE = re.compile(r'비교|뭐\s*(?:가|씀|쓰|쓸)|나은|어떤|추천|누구|고민|택\s*1')
+_SEASON_LABELS = {'UCL': ('챔스', '챔'), 'TS': ('토츠',), 'TOTS': ('토츠',), 'TOTY': ('토티',)}
+_SEASON_TOKEN = r'(?:\d{2}(?:토츠|토티|챔스|챔)|[a-z0-9_]{2,12})'
+_LISTED_SEASONS = re.compile(rf'(?<![a-z0-9])({_SEASON_TOKEN})\s*([,/])\s*({_SEASON_TOKEN})(?![a-z0-9])', re.I)
 _PLAYER_ALIASES = {
     '반바': '마르코 반바스텐', '반바스텐': '마르코 반바스텐', '호돈': '호나우두', '호돈신': '호나우두',
     '이삭': '알렉산데르 이사크', '이사크': '알렉산데르 이사크',
@@ -58,9 +62,13 @@ _DEFAULT_FOCUS = {'striker': 'striker_overview', 'wide': 'control', 'middle': 'p
 _COST_FOCUS = {'value': '구매 비용', 'salary': '급여'}
 
 
+def uses_versus(message: str) -> bool:
+    return bool(_VERSUS.search(message))
+
+
 def comparison_question(message: str) -> bool:
-    return bool(_SEPARATOR.search(message) and (re.search(r'\bvs\b', message, re.I)
-                or re.search(r'비교|뭐가|뭐가더|나은|어떤|추천|누구', message)))
+    return uses_versus(message) or bool(
+        _CHOOSE.search(message) and (_SEPARATOR.search(message) or _listed_season_separator(message) is not None))
 
 
 def role_for_question(message: str) -> str | None:
@@ -79,7 +87,12 @@ def _season_codes() -> dict[str, tuple[int, ...]]:
             codes[code] = (*codes.get(code, ()), season)
     extras = {'모먼트': codes.get('ICONTM', ()), '귀속모먼트': codes.get('ICONTM_B', ()),
               '교불모먼트': codes.get('ICONTM_B', ()), 'ICON TM': codes.get('ICONTM', ()),
-              '25챔': codes.get('25UCL', ()), 'FSL': (*codes.get('25FSL', ()), *codes.get('26FSL', ()))}
+              'FSL': (*codes.get('25FSL', ()), *codes.get('26FSL', ()))}
+    for code, ids in codes.items():
+        if match := re.fullmatch(r'(\d{2})(UCL|TS|TOTS|TOTY)', code):
+            for alias in _SEASON_LABELS[match[2]]:
+                key = match[1] + alias
+                extras[key] = (*extras.get(key, ()), *ids)
     return {**codes, **{key: value for key, value in extras.items() if value}}
 
 
@@ -93,6 +106,14 @@ def _season_at(text: str, seasons: dict[str, tuple[int, ...]]) -> tuple[str | No
     if name in ('모먼트', 'ICONTM', 'ICON TM') and re.search(r'귀속|교불|거래\s*불가', text[:match.end()+12]):
         return name, seasons.get('ICONTM_B', ())
     return name, seasons.get(name, ())
+
+
+def _listed_season_separator(message: str, seasons: dict[str, tuple[int, ...]] | None = None) -> int | None:
+    if not (pairs := list(_LISTED_SEASONS.finditer(message))):
+        return None
+    known = _season_codes() if seasons is None else seasons
+    return next((match.start(2) for match in pairs if match[1].upper() != match[3].upper()
+                 and match[1].upper() in known and match[3].upper() in known), None)
 
 
 def _find_ids(text: str, catalog: dict[int, str]) -> list[int]:
@@ -144,21 +165,29 @@ def _partner_reference(message: str) -> tuple[str | None, str]:
     return None, message
 
 
+def _card_grade(text: str) -> int | None:
+    if match := _GRADE.search(text):
+        return int(match[1] or match[2]) if not match[3] else {'금': 8, '은': 5}[match[3]]
+    return None
+
+
 def _card_refs(message: str) -> tuple[list[tuple[int, int]], str | None]:
-    segments = (_VERSUS if _VERSUS.search(message) else _SEPARATOR).split(message, maxsplit=1)
+    segments = (_VERSUS if uses_versus(message) else _SEPARATOR).split(message, maxsplit=1)
+    seasons = _season_codes()
+    if len(segments) != 2 and (index := _listed_season_separator(message, seasons)) is not None:
+        segments = [message[:index], message[index + 1:]]
     if len(segments) != 2:
         return [], '두 카드의 시즌·선수명·강화 단계를 알려주세요. 예를 들어 “모먼트 반바 8강 vs 26FSL 반바 10강”처럼 적을 수 있어요.'
-    seasons = _season_codes()
     catalog = player_name_catalog.get()
     if not seasons or not catalog:
         raise DatacenterError('공식 선수·시즌 목록을 잠시 불러오지 못했습니다.')
     left_end = re.split(r'[?!。]\s*|\.\s+', segments[0])[-1]
     if _season_at(left_end, seasons)[1]:
         segments[0] = left_end
-    grades = [8 if '금카' in part else int(next(value for value in match.groups() if value)) if (match := _GRADE.search(part)) else None for part in segments]
-    same_grade = re.search(r'둘\s*다\s*(금카|(?:1[0-3]|[1-9])\s*(?:강|카))', message)
+    grades = [_card_grade(part) for part in segments]
+    same_grade = re.search(r'둘\s*다\s*([금은]카|(?:1[0-3]|[1-9])\s*(?:강|카))', message)
     if same_grade:
-        shared = 8 if same_grade[1] == '금카' else int(re.match(r'\d+', same_grade[1])[0])
+        shared = _card_grade(same_grade[1])
         grades = [grade or shared for grade in grades]
     specified = next((grade for grade in grades if grade), None)
     refs = []
@@ -168,9 +197,10 @@ def _card_refs(message: str) -> tuple[list[tuple[int, int]], str | None]:
         if not season_ids:
             return [], '두 카드의 시즌을 각각 알려주세요. 예를 들어 “모먼트”나 “26FSL”처럼 적어주세요.'
         narrowed = {sp_id: name for sp_id, name in catalog.items() if sp_id // 1_000_000 in season_ids}
-        ids = _find_ids(re.sub(re.escape(label), ' ', part, count=1, flags=re.I), narrowed)
+        names = re.sub(re.escape(label), ' ', part, count=1, flags=re.I)
+        ids = _find_ids(_GRADE.sub(' ', names), narrowed)
         if not ids:
-            ids = _find_ids(message, narrowed)
+            ids = _find_ids(_GRADE.sub(' ', message), narrowed)
         if not ids:
             return [], f'{label} 시즌에서 해당 선수를 특정하지 못했어요. 선수 이름을 한 번 더 적어주세요.'
         if len(ids) > 1:
@@ -179,7 +209,10 @@ def _card_refs(message: str) -> tuple[list[tuple[int, int]], str | None]:
                 return [], f'{names[0]}의 {label} 카드가 여러 시즌에 있어요. 25FSL·26FSL처럼 구체적인 시즌명을 적어주세요.'
             return [], f'{label} 시즌에서 후보가 여러 명이에요 ({", ".join(names[:4])}). 비교할 선수의 전체 이름을 알려주세요.'
         if specified is None:
-            return [], '두 카드의 강화 단계가 모두 빠져 있어요. 예를 들어 “모먼트 8강, FSL 10강”처럼 알려주세요.'
+            other, _ = _season_at(segments[1], seasons)
+            if other:
+                return [], f'{label}·{other} 각각 몇 강으로 비교할까요? 같은 강화라면 “10카”처럼 이어서 알려주세요.'
+            return [], '두 카드의 강화 단계가 모두 빠져 있어요. 시즌과 강화 단계를 알려주세요.'
         refs.append((ids[0], grades[i] or specified))
         if grades[i] is None:
             assumed.append(narrowed[ids[0]])
@@ -195,40 +228,38 @@ def single_card_ref(message: str) -> tuple[int, int] | None:
     if not season_ids:
         return None
     catalog = player_name_catalog.get()
-    ids = _find_ids(re.sub(re.escape(season), ' ', message, count=1, flags=re.I),
+    names = re.sub(re.escape(season), ' ', message, count=1, flags=re.I)
+    ids = _find_ids(_GRADE.sub(' ', names),
                     {sp_id: name for sp_id, name in catalog.items() if sp_id // 1_000_000 in season_ids})
-    match = _GRADE.search(message)
-    grade = 8 if '금카' in message else int(match[1] or match[2]) if match else None
+    grade = _card_grade(message)
     return (ids[0], grade) if len(ids) == 1 and grade is not None else None
 
 
 def refine_comparison(original: str, message: str) -> str | None:
     season = re.search(r'(?<!\d)(25|26)\s*FSL', message, re.I)
     grade = _GRADE.search(message)
-    if not season and not grade and '금카' not in message:
+    if not season and not grade:
         return None
     remainder = re.sub(r'(?<!\d)(?:25|26)\s*FSL', '', message, flags=re.I)
-    remainder = normalized(_GRADE.sub('', remainder).replace('금카', ''))
+    remainder = normalized(_GRADE.sub('', remainder))
     if not re.fullmatch(r'(?:그럼|그러면)?(?:(?:이야|이에요|으로|로|입니다|이요|요))?', remainder):
         return None
     if season:
         original = re.sub(r'(?<![A-Za-z0-9])FSL(?![A-Za-z0-9])', season[1] + 'FSL', original, flags=re.I)
     if grade and not _GRADE.search(original):
         original = f'{original} {grade[0]}'
-    elif '금카' in message and not _GRADE.search(original):
-        original += ' 금카'
     return original
 
 
 def shared_grade_followup(message: str) -> int | None:
     grade = re.fullmatch(
         r'(?:그럼|그러면|그렇다면|이번엔)?(?:둘다|둘모두|두카드(?:모두)?|두선수(?:모두)?)'
-        r'(금카|(?:1[0-3]|[1-9])(?:강|카))(?:이면|면|이라면|일때|은|는|으로(?:올리면|(?:다시)?(?:비교|추천)해줘)?)?',
+        r'([금은]카|(?:1[0-3]|[1-9])(?:강|카))(?:이면|면|이라면|일때|은|는|으로(?:올리면|(?:다시)?(?:비교|추천)해줘)?)?',
         normalized(message),
     )
     if not grade:
         return None
-    return 8 if grade[1] == '금카' else int(grade[1][:-1])
+    return _card_grade(grade[1])
 
 
 def _comparison_price(sp_id: int, grade: int) -> str | None:

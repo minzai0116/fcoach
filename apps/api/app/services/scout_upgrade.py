@@ -14,7 +14,10 @@ _PREFERENCE = {'드리블': 'dribble', '패스': 'pass', '슈팅': 'shot', '마�
 
 
 def upgrade_question(message: str) -> bool:
-    return bool(re.search(r'보강|업글|업그레이드|(?:누구|어느자리|윙|톱|수미|센터백|풀백|키퍼).{0,12}(?:교체|바꿔)', normalized(message)))
+    text = normalized(message)
+    return bool(re.search(r'보강|업글|업그레이드|(?:누구|어느자리|윙|톱|수미|센터백|풀백|키퍼).{0,12}(?:교체|바꿔)', text)
+                or re.search(r'(?:^|내팀|내스쿼드)내?(?:수미|볼란치|공미|중미|톱|윙|센터백|풀백|키퍼).{0,6}(?:뭐씀|뭐쓸|누구씀|누구쓸)', text)
+                and (text.startswith('내') or parse_budget(message)))
 
 
 def grade_policy(message: str) -> bool | None:
@@ -39,7 +42,13 @@ def _target(message: str, starters: list[dict], records: list[dict], previous: d
         return chosen[0]
     if not exact and (role := role_for_question(message)):
         slots = ROLE_SLOTS[role]
-        if role == 'wide' and '왼쪽' in text:
+        if role == 'middle' and re.search(r'수미|볼란치', text):
+            slots = ('CDM', 'LDM', 'RDM')
+        elif role == 'middle' and '공미' in text:
+            slots = ('CAM',)
+        elif role == 'middle' and '중미' in text:
+            slots = ('CM', 'LCM', 'RCM')
+        elif role == 'wide' and '왼쪽' in text:
             slots = ('LM', 'LW', 'LAM')
         elif role == 'wide' and '오른쪽' in text:
             slots = ('RM', 'RW', 'RAM')

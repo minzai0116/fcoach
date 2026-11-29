@@ -122,10 +122,18 @@
   width: 42px; height: 42px; background: #ffffff23; color: #fff; border: 1px solid #ffffff36; font-size: 1.45rem;
 }
 .chatWelcome {
-  display: grid; align-content: center; gap: 18px; width: min(100%, 720px); margin-inline: auto;
-  padding: clamp(20px, 5vw, 48px) clamp(12px, 4vw, 30px);
+  display: grid; align-content: center; gap: 8px; width: min(100%, 760px); margin-inline: auto;
+  padding: clamp(16px, 4vw, 36px) clamp(12px, 4vw, 30px);
 }
 .chatWelcome h3 { margin: 0; font-size: clamp(1.35rem, 3vw, 1.85rem); letter-spacing: -.045em; }
+.questionExamples { display: grid; gap: 9px; padding: 2px 0 8px; }
+.exampleCategories { display: flex; flex-wrap: wrap; gap: 6px; }
+.exampleCategories button {
+  padding: 5px 10px; min-height: 38px; border: 1px solid #dce7f3; border-radius: 9px; background: #fff;
+  color: #405a77; font: inherit; font-weight: 650; cursor: pointer;
+}
+.exampleCategories button[aria-pressed="true"] { border-color: #a9c4e7; color: #184d8e; background: #e9f2ff; }
+.exampleCategories button:focus-visible, .promptCards button:focus-visible { outline: 2px solid #2156a4; outline-offset: 2px; }
 .promptCards { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
 .promptCards button {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 8px; min-height: 68px;
@@ -133,19 +141,13 @@
   font: inherit; text-align: left; cursor: pointer;
 }
 .promptCards button:hover { border-color: #83a9d1; background: #fafdff; }
+.promptCards button:disabled { opacity: .55; cursor: wait; }
 .promptCards strong { font-size: .92rem; }
-.promptCards small { grid-column: 1; grid-row: 2; color: #4c647c; font-size: .76rem; line-height: 1.3; }
+.promptCards small { grid-column: 1; grid-row: 2; color: #405a77; font-size: .82rem; line-height: 1.4; overflow-wrap: anywhere; }
 .promptCards span { grid-column: 2; grid-row: 1 / 3; color: #346ba8; font-size: .92rem; }
-.prompts { display: flex; gap: 7px; flex-wrap: wrap; }
-.prompts button, .swipe button { border: 1px solid transparent; border-radius: 8px; color: #244e87; background: #eff4fb; min-height: 44px; padding: 6px 12px; font: inherit; font-size: .85rem; font-weight: 650; cursor: pointer; }
-.prompts button { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; border-color: #dce7f3; background: #fff; }
-.prompts button:hover { border-color: #89a9cd; background: #f4f8fd; }
-.prompts button:focus-visible { outline: 2px solid #2156a4; outline-offset: 2px; }
-.prompts button span:last-child { color: #456e9c; flex: none; }
-.prompts button:disabled { opacity: .5; cursor: wait; }
+.swipe button { border: 1px solid transparent; border-radius: 8px; color: #244e87; background: #eff4fb; min-height: 44px; padding: 6px 12px; font: inherit; font-size: .85rem; font-weight: 650; cursor: pointer; }
 .morePrompts, .replySources { font-size: .81rem; color: #405a77; }
 .morePrompts > summary, .replySources > summary { cursor: pointer; min-height: 34px; align-content: center; font-weight: 650; width: fit-content; }
-.morePrompts[open] > .prompts { padding: 4px 0 8px; }
 .turns, .turn { display: grid; gap: 12px; min-width: 0; align-content: start; }
 .turns { max-height: min(66dvh, 740px); overflow: auto; padding: 18px clamp(12px, 3vw, 29px) 26px; gap: 22px; }
 .resultTarget { scroll-margin-block-start: 10px; }
@@ -195,10 +197,37 @@
 .coachForm > div { display: flex; align-items: center; gap: 7px; min-width: 0; border: 1px solid #bccfe4; border-radius: 15px; padding: 4px; }
 .coachForm > div:focus-within { border-color: #4f86c2; box-shadow: 0 0 0 2px #dceafa; }
 .coachForm textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 7rem; field-sizing: content; resize: none; padding: 10px 9px; border: 0; outline: 0; background: #fff; font: inherit; font-size: 16px; line-height: 1.5; color: inherit; }
-.sendQuestion { flex: none; border: 0; border-radius: 11px; background: #1e54a0; color: #fff; width: 44px; height: 44px; font-size: 1.4rem; cursor: pointer; }
-.sendQuestion:disabled { background: #e6edf7; color: #59708e; cursor: default; }
+.sendQuestion {
+  flex: none; display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  border: 1px solid #255aa6; border-radius: 13px; color: #fff; cursor: pointer;
+  background: linear-gradient(150deg, #3271c5, #174d9d);
+  box-shadow: inset 0 1px 0 #ffffff33, 0 2px 5px #174d9d2e;
+  transition: filter .15s ease, box-shadow .15s ease;
+}
+@media (hover: hover) {
+  .sendQuestion:hover:not(:disabled) { filter: brightness(1.08); box-shadow: inset 0 1px 0 #ffffff33, 0 3px 7px #174d9d3b; }
+}
+.sendQuestion:active:not(:disabled) { filter: brightness(.93); box-shadow: inset 0 1px 3px #0d30594d; }
+.sendQuestion:focus-visible { outline: 2px solid #2156a4; outline-offset: 2px; }
+.sendQuestion:disabled { background: #eaf1fa; color: #567395; border-color: #dce7f5; box-shadow: none; cursor: default; }
+.sendArrow { position: relative; width: 20px; height: 20px; }
+.sendArrow::before, .sendArrow::after { content: ""; position: absolute; }
+.sendArrow::before { inset: 4px auto 3px 9px; width: 2px; border-radius: 2px; background: currentColor; }
+.sendArrow::after {
+  box-sizing: border-box; inset: 4px auto auto 5px; width: 10px; height: 10px;
+  border-top: 2px solid currentColor; border-left: 2px solid currentColor; border-top-left-radius: 2px; transform: rotate(45deg);
+}
+.sendSpinner {
+  width: 16px; height: 16px; border: 2px solid #bfd0e5; border-top-color: currentColor;
+  border-radius: 50%; animation: coachSpin .9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sendQuestion { transition: none; }
+  .sendSpinner { animation: none; }
+}
 @media (max-width: 540px) {
   .coach { border-radius: 14px; }
+  .exampleCategories button { min-height: 44px; }
   .turns { max-height: 62dvh; }
   .answerLine { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .answerLine > .coachAvatar { width: 26px; height: 26px; border-radius: 8px; font-size: .9rem; }

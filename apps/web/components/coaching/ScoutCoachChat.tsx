@@ -13,6 +13,7 @@ import { CoachingReviewContent, type CoachingReview } from "./CoachingReview";
 import { comparisonGap, comparisonValue, MetricComparisonCards } from "./MetricComparisonCards";
 import { ScoutTactics, type TacticRecommendation } from "./ScoutTactics";
 import { ScoutShopComparison, type ShopComparison } from "./ScoutShopComparison";
+import { ScoutQuestionExamples } from "./ScoutQuestionExamples";
 import styles from "./SquadScoutPanel.module.css";
 
 type Source = { url: string; title: string; date?: string; trait?: string };
@@ -154,15 +155,9 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
     revealSection(form.current);
   }
 
-  const mainPrompts = [
-    { label: "선수 비교", detail: "시즌과 강화별로 비교", text: "모먼트 반바 금카 vs FSL 반바 10카 중 뭐가 나아?" },
-    analysis
-      ? { label: "내 경기 코칭", detail: "강점과 보완점 찾기", text: "최근 경기 랭커 대비 강점과 보완점을 종합 코칭해줘" }
-      : { label: "공격진 추천", detail: "포메이션과 예산에 맞추기", text: "4-1-2-3 금카팀 공격진을 1,000억 이하로 짜줘. 두심 우선, 팀컬러는 알아서" },
-    { label: "웹샵 비교", detail: "같은 예산으로 보상 비교", text: "30만 원이면 일반 패키지, 열쇠 상점, 빠칭코 중 뭐가 좋아?" },
-    { label: "최근 패치", detail: "공식 업데이트 확인", text: "최근 패치 내용 알려줘" },
-  ];
   const started = turns.length > 0 || Boolean(pendingQuestion);
+  const examples = { hasFeed: Boolean(feedId), hasAnalysis: Boolean(analysis && feedId),
+    hasCandidates: Boolean(activeContext), busy, onSelect: prepareQuestion };
 
   return <section className={styles.coach} aria-labelledby="scout-coach-heading">
     <header className={styles.chatHeader}>
@@ -171,11 +166,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
     </header>
     {!started && <div className={styles.chatWelcome}>
       <h3>무엇이 궁금하세요?</h3>
-      <div className={styles.promptCards}>
-        {mainPrompts.map(({ label, detail, text }) => <button key={label} type="button" onClick={() => prepareQuestion(text)}>
-          <strong>{label}</strong><small>{detail}</small><span aria-hidden="true">↗</span>
-        </button>)}
-      </div>
+      <ScoutQuestionExamples {...examples} initiallyOpen />
     </div>}
     {started && <div className={styles.turns} role="log" aria-label={`${COACH_CHAT_NAME} 답변`}>
       {turns.map((turn, index) => <div key={index} className={styles.turn} ref={index === turns.length - 1 ? latestTurn : undefined}>
@@ -230,32 +221,13 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           event.currentTarget.form?.requestSubmit();
         }}
         placeholder={`${COACH_CHAT_NAME}에 질문하기`} required readOnly={busy} />
-        <button className={styles.sendQuestion} type="submit" aria-label="보내기" disabled={busy || !draft.message.trim()}><span aria-hidden="true">↑</span></button></div>
+        <button className={styles.sendQuestion} type="submit" aria-label="보내기" disabled={busy || !draft.message.trim()}>
+          <span className={busy ? styles.sendSpinner : styles.sendArrow} aria-hidden="true" />
+        </button>
+      </div>
       {error && <p className="notice error" role="alert">{error}</p>}
     </form>
-    <details className={styles.morePrompts}>
-      <summary>다른 질문 예시</summary>
-      <div className={styles.prompts}>
-        {[
-          { label: "투톱 파트너 비교", text: "리버풀 투톱에서 FAC 이사크 11강 vs CH 토레스 11강, 침투 위주로 쓰면 누가 더 좋아요?" },
-          { label: "마무리 좋은 공격수", text: "26FSL 호나우두 10강 vs UC 카카 10강, 박스 안 마무리 기준으로 비교해줘." },
-          { label: "예산에 맞는 공격진", text: "4-1-2-3 공격진을 100억 이하로 짜줘. 8~10강에 두심을 우선하고 팀컬러는 알아서 골라줘." },
-          ...(feedId ? [{ label: "내 스쿼드 보강", text: "현재 왼쪽 윙을 보강하고 싶어. 예산은 30억이고 특성 팀컬러는 바꿔도 돼." }] : []),
-          ...(analysis && feedId ? [{ label: "내 전술 보완", text: "내 포메이션에서 다음 경기부터 바꿔볼 전술을 추천해줘." }] : []),
-          ...(activeContext ? [{ label: "교체 조건 바꾸기", text: "특성 팀컬러 변경 허용으로 다시 찾기" }] : []),
-          ...(feedId ? [{ label: "내 공격진 팀컬러", text: "지금 쓰는 공격진에 어떤 팀컬러가 적용돼?" }] : []),
-          { label: "특성 패치 확인", text: "스피드스터는 최근 패치에서 어떻게 바뀌었어?" },
-          { label: "훈련코치 효과", text: "티키타카 훈련코치는 언제 발동해?" },
-          { label: "수미 인기 훈련코치", text: "최근 랭커들은 수미에 훈련코치 조합 어떻게 해?" },
-          { label: "팀 전술 설정", text: "박스 안 선수 수치를 올리면 뭐가 달라져?" },
-          { label: "예산별 웹샵 비교", text: "3만 원 예산으로 웹샵에서 어떤 상품을 사는 게 좋아?" },
-          { label: "보유 FC로 웹샵 비교", text: "5,500 FC로 뭐 사는 게 좋아?" },
-          { label: "수수료 쿠폰 받기", text: "이적시장 수수료 할인 쿠폰은 지금 어디서 받아?" },
-        ].map(({ label, text }) => <button key={label} type="button" disabled={busy} onClick={() => prepareQuestion(text)}>
-          <span>{label}</span><span aria-hidden="true">↗</span>
-        </button>)}
-      </div>
-    </details>
+    {started && <ScoutQuestionExamples {...examples} initiallyOpen={false} />}
     </div>
   </section>;
 }
