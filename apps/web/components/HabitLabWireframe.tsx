@@ -1432,6 +1432,14 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
           onOpenPlayers={() => goToScreen(analysis ? "players" : "search")}
           onOpenTracking={() => goToScreen("tracking")}
           onStartSearch={() => goToScreen("search")}
+          scout={scoutEnabled ? {
+            hasFeed: Boolean(coachFeedId),
+            onAskExample: prepareCoachQuestion,
+            onOpenAttack: () => {
+              setCoachView("attack");
+              goToScreen("coach");
+            },
+          } : undefined}
         />
       )}
 

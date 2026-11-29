@@ -1,21 +1,30 @@
 "use client";
 
+import { COACH_CHAT_NAME } from "../../lib/uiConstants";
+
 type GuideScreenProps = {
   hasAnalysis: boolean;
   onStartSearch: () => void;
   onOpenPlayers: () => void;
   onOpenActions: () => void;
   onOpenTracking: () => void;
+  scout?: {
+    hasFeed: boolean;
+    onAskExample: (message: string) => void;
+    onOpenAttack: () => void;
+  };
 };
+
+const COMPARISON_EXAMPLE = "26FSL 호돈 8강 vs UC 카카 8강, 공격수로 비교해줘.";
 const FEATURES = [
   { title: "팀 분석", body: "영역 점수를 눌러 세부 지표를 보세요. 슈팅·도움 지도에서 구역을 누르면 해당 장면을 볼 수 있어요." },
   { title: "선수 분석", body: "포메이션에서 선수를 고르면 경기 기록이 나와요. ‘선수 비교’에서는 두 선수의 기록을 나란히 볼 수 있어요." },
   { title: "경기별 분석", body: "한 경기를 골라 득점, 상대 등급, 컨트롤러와 지표 차이를 확인하세요." },
-  { title: "맞춤 코칭", body: "우선 보완할 플레이와 다음에 확인할 지표를 볼 수 있어요." },
+  { title: "맞춤 코칭", body: "다음 경기에서 먼저 해볼 플레이 한 가지와 경기 후 확인할 지표를 볼 수 있어요." },
   { title: "경기 추이", body: "기준 경기를 고르면 그 경기부터를 변경 후로 집계해요. 보려는 영역을 골라 비교 이미지를 저장할 수 있어요." },
-  { title: "랭커 비교", body: "최근 30경기와 랭커 평균을 비교합니다. 영역마다 강점 지표와 보완 지표를 먼저 보여줍니다." },
+  { title: "랭커 비교", body: "내 최근 경기의 패스·슈팅·수비 지표를 랭커 평균과 비교하고, 차이가 큰 항목부터 확인해요." },
 ];
-export function GuideScreen({ hasAnalysis, onStartSearch, onOpenPlayers, onOpenActions, onOpenTracking }: GuideScreenProps) {
+export function GuideScreen({ hasAnalysis, onStartSearch, onOpenPlayers, onOpenActions, onOpenTracking, scout }: GuideScreenProps) {
   return <section className="grid guide-current">
     <article className="panel guide-hero">
       <h2 className="section-title">이용 방법</h2>
@@ -23,6 +32,26 @@ export function GuideScreen({ hasAnalysis, onStartSearch, onOpenPlayers, onOpenA
       <p>저장한 스쿼드와 전술도 보려면 분석 전에 공개 피드를 선택하세요.</p>
       <div className="button-row"><button className="btn" onClick={onStartSearch}>경기 검색</button>{hasAnalysis && <button className="btn secondary" onClick={onOpenTracking}>경기 추이 보기</button>}</div>
     </article>
+    {scout && <article className="panel">
+      <h3 className="section-title">질문하고 선수 찾기</h3>
+      <div className="guide-feature-grid guide-tools-grid">
+        <section>
+          <h4>{COACH_CHAT_NAME}</h4>
+          <p>경기 분석 없이도 선수 비교, FSL 전술, 훈련 코치, 웹샵 상품을 질문할 수 있어요. 선수 비교 뒤에는 ‘그럼 둘 다 10강이면?’처럼 이어서 물어보세요.</p>
+          <button type="button" className="btn secondary" onClick={() => scout.onAskExample(COMPARISON_EXAMPLE)}>선수 비교 질문 써보기</button>
+        </section>
+        <section>
+          <h4>공격진 추천</h4>
+          <p>포메이션, 공격진 전체 예산, 강화 범위, 특성을 고르세요. 비주류 조합도 보려면 ‘전체 소속 팀컬러’를 선택하세요. 카드에서 주발·약발과 고유·장착 특성을 확인할 수 있어요.</p>
+          <button type="button" className="btn secondary" onClick={scout.onOpenAttack}>공격진 추천 열기</button>
+        </section>
+        <section>
+          <h4>스쿼드 보강</h4>
+          <p>공개 피드를 연결해 분석한 뒤 <strong>선수 분석 → 스쿼드 보강</strong>에서 교체할 선수를 고르세요. 구매 예산을 비우면 현재 카드 시세를 기준으로 후보를 찾고, 교체 후 급여·능력치·팀컬러 변화를 비교해요.</p>
+          <button type="button" className="btn secondary" onClick={scout.hasFeed ? onOpenPlayers : onStartSearch}>{scout.hasFeed ? "선수 분석 열기" : "공개 피드 연결 시작"}</button>
+        </section>
+      </div>
+    </article>}
     <article className="panel">
       <div className="coaching-section-heading"><h3 className="section-title">화면별 기능</h3>{hasAnalysis && <div className="button-row"><button className="btn secondary" onClick={onOpenPlayers}>선수 분석 보기</button><button className="btn secondary" onClick={onOpenActions}>맞춤 코칭 보기</button></div>}</div>
       <div className="guide-feature-grid">{FEATURES.map(item => <section key={item.title}><h4>{item.title}</h4><p>{item.body}</p></section>)}</div>
