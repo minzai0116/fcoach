@@ -24,6 +24,7 @@ export type ShopComparison = {
   budget_amount?: number; budget_unit?: "KRW" | "FC" | "MC" | "MP" | "CASH";
   spend_budget?: number; spend_unit?: "FC" | "MC" | "MP";
   guaranteed: Plan | null; expected: Plan | null; partial: boolean;
+  purchase_history?: Array<{ name: string; purchased: number; remaining: number | null }>;
   unpriced?: { name: string; url: string }[];
   item_estimates?: ItemEstimate[];
   special?: Special[];
@@ -85,6 +86,12 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
       <h3>{title}</h3>
       <span>{checkedAt.format(new Date(data.checked_at))} 확인</span>
     </div>
+    {data.purchase_history?.length ? <details className={styles.shopExtra}>
+      <summary>반영한 일반 상품 구매 횟수</summary>
+      <ul className={styles.shopItems}>{data.purchase_history.map(row => <li key={row.name}>
+        <span>{row.name}</span><span>{number.format(row.purchased)}회 구매{row.remaining !== null && ` · ${number.format(row.remaining)}회 남음`}</span>
+      </li>)}</ul>
+    </details> : data.status === "ready" && data.purchase_history && <p>일반 상품 이전 구매 0회 기준</p>}
     {data.status === "ready" && <>
       {charged && <p>최대 <strong>{number.format(data.spend_budget ?? data.fc_budget ?? 0)} FC</strong> · 일반 충전 · 개인 할인 제외</p>}
       <div className={styles.shopPlans}>

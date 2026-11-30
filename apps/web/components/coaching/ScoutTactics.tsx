@@ -3,13 +3,16 @@ import { comparisonValue } from "./MetricComparisonCards";
 import styles from "./SquadScoutPanel.module.css";
 
 type TacticSource = { name: string; league: string; date: string; round: string; opponent: string; url: string; image_url: string };
+type TacticSetting = { label: string; value: string | number };
+type PersonalTactic = { label: string; setting: string; play: string };
 
 type CrossingPlan = {
   kind: "crossing_plan";
   formation: string | null;
   title: string;
   intro: string;
-  steps: Array<{ label: string; setting: string; play: string }>;
+  steps: PersonalTactic[];
+  coach_settings?: TacticSetting[] | null;
   check: string;
   metric: ComparableMetric | null;
   heading_share?: { shots: number; total_shots: number; matches: number; value: number } | null;
@@ -39,13 +42,13 @@ type FslTacticRecommendation = {
   }>;
 };
 
-export type FormationPlan = {
-  kind: "formation_plan";
+type FormationSettings = {
   formation: string;
   selection_reason: string;
-  source: TacticSource;
-  settings: Array<{ label: string; value: string | number }>;
+  settings: TacticSetting[];
 };
+export type FormationPlan = FormationSettings & { kind: "formation_plan"; source: TacticSource };
+export type CoachPlan = FormationSettings & { kind: "coach_plan"; personal: PersonalTactic[] };
 
 export type TacticRecommendation = CrossingPlan | FslTacticRecommendation;
 
@@ -56,6 +59,24 @@ function TacticSourceLinks({ source }: { source: TacticSource }) {
     <a href={source.image_url} target="_blank" rel="noreferrer">공식 경기 전술 원본 ↗</a>
     {" · "}<a href={source.url} target="_blank" rel="noreferrer">FSL 선수 기록 ↗</a>
   </footer>;
+}
+
+function TacticSettings({ settings }: { settings: TacticSetting[] }) {
+  return <div className={styles.tacticGrid}>
+    {settings.map(({ label, value }) => <div key={label} className={styles.tacticMeasure}>
+      <span>{label}</span><strong>{value}</strong>
+    </div>)}
+  </div>;
+}
+
+function PersonalTactics({ steps }: { steps: PersonalTactic[] }) {
+  return <div className={styles.tacticGrid}>
+    {steps.map(step => <article key={step.label} className={styles.tacticCard}>
+      <h4>{step.label}</h4>
+      <strong>{step.setting}</strong>
+      <p>{step.play}</p>
+    </article>)}
+  </div>;
 }
 
 function CrossingTactics({ plan }: { plan: CrossingPlan }) {
@@ -77,15 +98,13 @@ function CrossingTactics({ plan }: { plan: CrossingPlan }) {
       {reference.application_reason && <p>{reference.application_reason}</p>}
       <small>FSL 경기별 크로스 시도와 헤딩 성과는 확인할 수 없어요.</small>
       <TacticSourceLinks source={reference.source} />
+    </section> : plan.coach_settings?.length ? <section className={styles.tacticCard} aria-label="코치 제안 팀 전술">
+      <h4>코치 제안 · 팀 전술</h4>
+      <p>같은 포메이션의 FSL 크로스 설정을 확인하지 못해 측면 전개용 시작값을 제안해요.</p>
+      <TacticSettings settings={plan.coach_settings} />
     </section> : reference === null && <small>확인한 FSL 자료에서 이 포메이션의 공격 폭과 박스 안 선수 값을 함께 찾지 못했어요.</small>}
     <h4>크로스에 맞춘 개인 전술</h4>
-    <div className={styles.tacticGrid}>
-      {plan.steps.map(step => <article key={step.label} className={styles.tacticCard}>
-        <h4>{step.label}</h4>
-        <strong>{step.setting}</strong>
-        <p>{step.play}</p>
-      </article>)}
-    </div>
+    <PersonalTactics steps={plan.steps} />
     <section className={styles.tacticCard} aria-label="내 크로스·헤딩 기록">
       <h4>내 크로스·헤딩 기록</h4>
       <div className={styles.tacticMeasure}><strong>크로스 시도</strong><span>공개 경기 기록에서 확인 불가</span></div>
@@ -102,19 +121,17 @@ function CrossingTactics({ plan }: { plan: CrossingPlan }) {
   </section>;
 }
 
-export function FormationTactics({ plan }: { plan: FormationPlan }) {
-  const title = `${plan.formation} FSL 팀 전술`;
+export function FormationTactics({ plan }: { plan: FormationPlan | CoachPlan }) {
+  const observed = plan.kind === "formation_plan";
+  const title = `${plan.formation} ${observed ? "FSL 팀 전술" : "코치 제안"}`;
   return <section className={styles.tactics} aria-label={title}>
     <header><h3>{title}</h3></header>
     <section className={styles.tacticCard} aria-label="추천 팀 전술 설정">
-      <p><strong>선정 이유</strong> · {plan.selection_reason}</p>
-      <div className={styles.tacticGrid}>
-        {plan.settings.map(({ label, value }) => <div key={label} className={styles.tacticMeasure}>
-          <span>{label}</span><strong>{value}</strong>
-        </div>)}
-      </div>
-      <TacticSourceLinks source={plan.source} />
+      {observed ? <p><strong>선정 이유</strong> · {plan.selection_reason}</p> : <><h4>팀 전술</h4><p>{plan.selection_reason}</p></>}
+      <TacticSettings settings={plan.settings} />
+      {observed && <TacticSourceLinks source={plan.source} />}
     </section>
+    {!observed && <><h4>개인 전술</h4><PersonalTactics steps={plan.personal} /></>}
   </section>;
 }
 

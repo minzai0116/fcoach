@@ -64,7 +64,7 @@ class ScoutTacticsTest(unittest.TestCase):
             personal = scout_coach.answer('my_feed', None, '4123전술 추천해줘ㅜ', analysis_key=analysis)
             standalone = scout_coach.answer(None, None, '4-1-2-3 세팅 뭐가 좋아?')
             focused = scout_coach.answer(None, None, '4123 수비 안정 전술 추천')
-            missing = scout_coach.answer('my_feed', None, '442 전술 추천해줘', analysis_key=analysis)
+            missing = scout_coach.answer('my_feed', None, '442 역습 전술 추천해줘', analysis_key=analysis)
         self.assertEqual(personal['formation_tactics'], standalone['formation_tactics'])
         data = personal['formation_tactics']
         self.assertEqual((data['kind'], data['formation'], data['source']['name']), ('formation_plan', '4-1-2-3', 'B'))
@@ -73,8 +73,12 @@ class ScoutTacticsTest(unittest.TestCase):
         self.assertEqual(focused['formation_tactics']['source']['name'], 'C')
         self.assertIn('4-1-2-3 FSL 팀 전술', personal['answer'])
         self.assertEqual(personal['sources'][0]['url'], data['source']['image_url'])
-        self.assertIsNone(missing['tactics'])
-        self.assertIn('4-4-2', missing['answer'])
+        self.assertNotIn('formation_tactics', missing)
+        preset = missing['coach_tactics']
+        self.assertEqual((preset['kind'], preset['formation']), ('coach_plan', '4-4-2'))
+        self.assertIn({'label': '빌드업', 'value': '긴 패스'}, preset['settings'])
+        self.assertEqual(preset['personal'][0]['label'], '두 중앙 공격수 중 한 명')
+        self.assertTrue(any('전술 가이드' in source['title'] for source in missing['sources']))
         provider.assert_not_called()
         model.assert_not_called()
 
@@ -108,6 +112,8 @@ class ScoutTacticsTest(unittest.TestCase):
         self.assertIn('중앙 톱 한 명', plan['intro'])
         self.assertIsNone(plan['metric'])
         self.assertIsNone(plan['fsl_reference'])
+        self.assertIn({'label': '공격 폭', 'value': 8}, plan['coach_settings'])
+        self.assertIn('타겟맨', plan['steps'][0]['setting'])
 
     def test_crossing_reference_preserves_one_match_settings_and_scope(self):
         archive = [

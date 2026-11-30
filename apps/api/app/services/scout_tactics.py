@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.services.scout_lineup import parse_formation
 from app.services.scout_notices import normalized
+from app.services.scout_tactic_presets import formation_preset
 from app.services.squad_feed import get_public_feed
 from app.services.squad_feed_data import TEAM_FIELDS
 
@@ -151,6 +152,20 @@ def crossing_tactics(profile: dict, message: str) -> dict:
         intro = f'{formation} 예시예요. {intro}'
     current = (profile.get('crossing_settings') or {}) if formation == profile.get('formation') else {}
     fsl_reference = _crossing_reference(formation, message, current)
+    steps = [
+        {'label': '중앙 공격수 개인 전술', 'setting': setup, 'play': striker_play},
+        {'label': '측면 선수 개인 전술', 'setting': 'LM·RM 또는 LW·RW · 측면에 위치',
+         'play': '올리는 쪽 윙어로 폭을 확보한 뒤, 가까운 포스트와 먼 포스트 중 공격수가 수비를 벗어난 쪽으로 올려보세요.'},
+    ]
+    coach_settings = None
+    if not fsl_reference:
+        _, preset = formation_preset(formation, '측면 크로스·헤딩',
+                                    unavailable=f'현재 보유한 FSL 자료에서 {formation}의 크로스 설정을 확인하지 못했어요.')
+        coach_settings = preset['settings']
+        first = steps[0]
+        steps = preset['personal']
+        if wants_two and not single_central_slot:
+            steps[0] = first
     heading = next((metric for group in profile.get('own_groups') or [] for metric in group['metrics']
                     if metric['id'] == 'shooting:heading'), {})
     usage = heading.get('usage_sample')
@@ -160,11 +175,7 @@ def crossing_tactics(profile: dict, message: str) -> dict:
     } if usage and usage['trials'] and heading.get('usage_share') is not None else None
     return {
         'kind': 'crossing_plan', 'formation': formation, 'title': '측면 크로스 · 헤딩 전술', 'intro': intro,
-        'steps': [
-            {'label': '중앙 공격수 개인 전술', 'setting': setup, 'play': striker_play},
-            {'label': '측면 선수 개인 전술', 'setting': 'LM·RM 또는 LW·RW · 측면에 위치',
-             'play': '올리는 쪽 윙어로 폭을 확보한 뒤, 가까운 포스트와 먼 포스트 중 공격수가 수비를 벗어난 쪽으로 올려보세요.'},
-        ],
+        'steps': steps, 'coach_settings': coach_settings,
         'check': ('FSL 설정을 출발점으로 삼고, 한 번에 한 항목만 바꿔 얼마나 자주 헤딩 기회를 만드는지 비교해보세요.'
                   if fsl_reference else '먼저 개인 전술부터 적용하고, 공격 폭과 박스 안 선수 값은 한 번에 한 항목씩 바꿔 비교해보세요.'),
         'metric': heading if heading.get('value') is not None else None,
@@ -201,12 +212,13 @@ def _formation_tactics(formation: str, message: str) -> tuple[str, dict | None]:
     choices = [(ref, tuple((key, ref['settings'][key]) for key in labels if ref['settings'].get(key) is not None))
                for ref in references]
     choices = [(ref, settings) for ref, settings in choices if settings]
+    focus = _play_focus(message)
     if not choices:
         scope = f'{requested} 선수의 ' if requested else ''
-        return f'현재 보유한 FSL 자료에서 {scope}{formation} 팀 전술을 확인하지 못했어요.', None
+        return formation_preset(formation, focus[0] if focus else None,
+                                unavailable=f'현재 보유한 FSL 자료에서 {scope}{formation} 팀 전술을 확인하지 못했어요.')
 
     support = Counter(settings for _, settings in choices)
-    focus = _play_focus(message)
 
     def rank(choice):
         ref, settings = choice

@@ -11,7 +11,7 @@ import { canRelaxFeatureColor, CandidateCards, RecommendationScope, type Recomme
 import { ScoutCardComparison, type CardComparisonResult } from "./ScoutCardComparison";
 import { CoachingReviewContent, type CoachingReview } from "./CoachingReview";
 import { comparisonGap, comparisonValue, MetricComparisonCards } from "./MetricComparisonCards";
-import { FormationTactics, ScoutTactics, type FormationPlan, type TacticRecommendation } from "./ScoutTactics";
+import { FormationTactics, ScoutTactics, type CoachPlan, type FormationPlan, type TacticRecommendation } from "./ScoutTactics";
 import { ScoutShopComparison, type ShopComparison } from "./ScoutShopComparison";
 import { ScoutQuestionExamples } from "./ScoutQuestionExamples";
 import styles from "./SquadScoutPanel.module.css";
@@ -24,6 +24,7 @@ type TraitUsage = {
 type Reply = { answer: string; sources: Source[]; recommendation?: Recommendation; attack?: AttackResult; conversation?: string | null;
   candidate_context?: string;
   attack_search?: AttackSearch; tactics?: TacticRecommendation | null; formation_tactics?: FormationPlan;
+  coach_tactics?: CoachPlan;
   card_comparison?: CardComparisonResult; review?: CoachingReview | null; trait_usage?: TraitUsage | null; insight?: CoachInsight | null;
   shop_comparison?: ShopComparison; game_guide?: boolean };
 type Turn = { question: string; reply: Reply };
@@ -174,11 +175,12 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         <div className={styles.answerLine}>
           <span className={styles.coachAvatar} aria-hidden="true">✦</span>
           <div className={styles.reply} aria-label={`${COACH_CHAT_NAME} 답변 내용`}>
-            {!turn.reply.review && !turn.reply.formation_tactics && turn.reply.answer && <p>{turn.reply.answer}</p>}
+            {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && turn.reply.answer && <p>{turn.reply.answer}</p>}
             {turn.reply.attack && <AttackLineupResults result={turn.reply.attack} compact />}
             {turn.reply.attack_search && attackProgress?.id === turn.reply.attack_search.id && <AttackSearchProgress search={attackProgress} />}
             {turn.reply.tactics && <ScoutTactics data={turn.reply.tactics} />}
             {turn.reply.formation_tactics && <FormationTactics plan={turn.reply.formation_tactics} />}
+            {turn.reply.coach_tactics && <FormationTactics plan={turn.reply.coach_tactics} />}
             {turn.reply.card_comparison && <ScoutCardComparison result={turn.reply.card_comparison} />}
             {turn.reply.trait_usage && <TraitUsageTable usage={turn.reply.trait_usage} />}
             {turn.reply.review && <CoachingReviewContent review={turn.reply.review} />}

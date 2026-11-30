@@ -186,6 +186,38 @@ class ScoutShopTest(TestCase):
         self.assertEqual(mileage['expected']['expected_bp'], '500')
         self.assertEqual(small['status'], 'no_products')
 
+    def test_reported_purchases_reuse_budget_and_reduce_the_account_limit(self):
+        items = [product(44750, '더블 선수팩 상자', 7900, limit=1),
+                 product(44743, '확정 에디션', 14900, limit=3),
+                 product(44744, '3스타 선수팩 패키지', 14900),
+                 product(44749, 'SPT 포함 Top Price 1400 (5~10강, 106+)', 990, limit=1)]
+        rewards = {'더블 선수팩 상자': 1_000_000, '확정 에디션': 800_000,
+                   '3스타 선수팩 패키지': 500_000, items[-1]['name']: 100_000}
+        with (patch.object(shop, 'active_products', return_value=(items, False, '2026-11-30T12:00:00+09:00')),
+              patch.object(shop, '_published_sources', return_value={}),
+              patch.object(shop, 'probability_index', return_value={}),
+              patch.object(shop, 'available_special_shops', return_value=[]),
+              patch.object(shop.Rewards, 'item', side_effect=lambda name: shop.Reward(rewards[name], Decimal(rewards[name]))),
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer(None, None, '45000FC로 뭐 삼?')
+            one = scout_coach.answer(None, None, '7,900 FC 상자는 이미 1개 샀어', first['conversation'])
+            ambiguous = scout_coach.answer(None, None, '14,900 FC 2개 샀어', one['conversation'])
+            two = scout_coach.answer(None, None, '14,900 FC 확정 에디션 2개 샀어', ambiguous['conversation'])
+            inline = scout_coach.answer(None, None, '5500FC로 뭐 삼? SPT 포함 Top Price 1400 (5~10강, 106+) 1회 구매했어')
+        model.assert_not_called()
+        self.assertEqual(first['shop_comparison']['purchase_history'], [])
+        self.assertEqual(one['shop_comparison']['fc_budget'], 45000)
+        self.assertEqual(one['shop_comparison']['purchase_history'],
+                         [{'name': '더블 선수팩 상자', 'purchased': 1, 'remaining': 0}])
+        self.assertIn('상품이 여러 개', ambiguous['answer'])
+        self.assertEqual(two['shop_comparison']['purchase_history'][1],
+                         {'name': '확정 에디션', 'purchased': 2, 'remaining': 1})
+        chosen = {p['name']: p['quantity'] for p in two['shop_comparison']['expected']['items']}
+        self.assertEqual(chosen['확정 에디션'], 1)
+        self.assertNotIn('더블 선수팩 상자', chosen)
+        self.assertEqual(inline['shop_comparison']['purchase_history'][0]['remaining'], 0)
+        self.assertEqual([p['limit'] for p in items], [1, 3, None, 1])
+
     def test_mileage_price_parsing_does_not_read_fc_rewards_as_cash(self):
         page = BeautifulSoup('''<h1>BP 카드 500만</h1>
             <p>2026.11.05(목) 08:00 ~ 2027.01.01(금) 00:00</p><p>10,000 MP</p>

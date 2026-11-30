@@ -24,6 +24,7 @@ from app.services.player_names import player_name_catalog
 from app.services.scout_coupon_events import CACHE_KEY as COUPON_CACHE_KEY, TTL as COUPON_TTL, refresh_coupon_events, valid_routes
 from app.services.scout_currency import CURRENCY_ALIASES, PERIOD_GUIDE
 from app.services.scout_shop_market import RankedMarket
+from app.services.scout_shop_purchases import apply_purchase_reports, split_purchase_reports
 from app.services.scout_shop_sources import (
     KST, ODDS, SHOP, ShopMaintenance, ShopSourceError,
     active_products, item_key, probability_groups, probability_index, shop_product_url,
@@ -53,7 +54,7 @@ _WON = re.compile(
     r'(\d+)\s*원)'
 )
 _BUY = re.compile(
-    r'사(?:는|면|야|지|려고|도|고|야할|[ ?!]|$)|구매|살까|살\s*수|쓸까|패키지|충전|결제|효율|기댓값|기대\s*bp|'
+    r'사(?:는|면|야|지|려고|도|고|야할|[ ?!]|$)|구매|샀어|살까|살\s*수|쓸까|패키지|충전|결제|효율|기댓값|기대\s*bp|'
     r'(?:뭐|머)가\s*(?:(?:제일|젤|가장|더)\s*)?좋|상품\s*추천|(?:뭐|머)\s*(?:삼|살|지름)|지르(?:면|려고|는데)', re.I
 )
 _BP_CARD = re.compile(r'BP\s*카드\s*(.+?)(?:\s*BP)?$', re.I)
@@ -401,11 +402,18 @@ def _published_sources() -> dict:
     return _decode_shop_snapshot(encoded)
 
 
-def shop_answer(message: str) -> dict:
+def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     sources = [{'title': '넥슨 공식 웹 상점', 'url': SHOP}]
-    if not (parsed := _shop_budget(message)):
+    previous = previous or {}
+    question, reports = split_purchase_reports(message)
+    parsed = _shop_budget(question)
+    if not parsed and reports and not (_WON.search(question) or _BALANCE.search(question)):
+        parsed = previous.get('budget')
+    if not parsed:
         return {'answer': '예산의 금액과 단위를 한 가지 알려주세요. “5,500 FC로 뭐 살까?”, “10만 MP로 뭐 살까?”, “3만 원이면 뭐 사?”처럼 적을 수 있어요.', 'sources': sources}
     unit, budget = parsed
+    prior_counts = previous.get('purchases', {})
+    session = {'shop_context': {'budget': parsed, 'purchases': prior_counts}}
     currency = 'FC' if unit in ('KRW', 'CASH') else unit
     now = datetime.now(KST)
     result = {'budget_unit': unit, 'budget_amount': budget, 'spend_unit': currency,
@@ -414,26 +422,41 @@ def shop_answer(message: str) -> dict:
     try:
         products, partial, checked_at = active_products(now)
     except ShopMaintenance as error:
-        return {'answer': str(error), 'sources': sources, 'shop_comparison': {**result, 'status': 'maintenance'}}
+        return {**session, 'answer': str(error), 'sources': sources, 'shop_comparison': {**result, 'status': 'maintenance'}}
     except ShopSourceError as error:
-        return {'answer': str(error), 'sources': sources, 'shop_comparison': {**result, 'status': 'unavailable'}}
+        return {**session, 'answer': str(error), 'sources': sources, 'shop_comparison': {**result, 'status': 'unavailable'}}
 
     result['checked_at'] = checked_at
+    retail = [p for p in products if p['currency'] == currency]
+    counts, error = apply_purchase_reports(retail, prior_counts, reports)
+    if error:
+        return {**session, 'answer': error, 'sources': sources}
+    session['shop_context']['purchases'] = counts
+    history = []
+    for index, product in enumerate(retail):
+        count = counts.get(str(product['id']), 0)
+        if not count:
+            continue
+        remaining = max(0, product['limit'] - count) if product['limit'] is not None else None
+        history.append({'name': product['name'], 'purchased': count, 'remaining': remaining})
+        if remaining is not None:
+            retail[index] = {**product, 'limit': remaining}
+    result['purchase_history'] = history
     topups = []
     if unit in ('KRW', 'CASH'):
         topups = [p for p in products if p['currency'] == 'CASH' and p['fc'] and p['price'] and p['limit'] is None and p['price'] <= budget]
         if not topups:
-            return {'answer': '이 예산에서 가격을 확인한 일반 FC 충전 상품이 없어요.', 'sources': sources,
+            return {**session, 'answer': '이 예산에서 가격을 확인한 일반 FC 충전 상품이 없어요.', 'sources': sources,
                     'shop_comparison': {**result, 'status': 'no_topup', 'partial': partial}}
     funding = _topups(topups, budget) if topups else [(0, budget, ())]
     limit = funding[-1][1]
-    candidates = [p for p in products if p['currency'] == currency and p['price'] <= limit and _eligible_retail_product(p)]
+    candidates = [p for p in retail if p['price'] <= limit and _eligible_retail_product(p)]
     if not candidates and currency != 'FC':
         info = f'이 예산으로 살 수 있는 {currency} 가격 상품을 공식 웹 상점에서 확인하지 못했어요.'
         if currency == 'MC':
             info += ' FC 온라인 M 게임 내 상점의 MC 가격을 확인해 주세요.'
             sources.append({'title': '넥슨 FC·MC 사용 안내', 'url': PERIOD_GUIDE})
-        return {'answer': info, 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
+        return {**session, 'answer': info, 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     published = _published_sources()
     try:
         index = published.get('index') or (probability_index() if candidates else {})
@@ -457,7 +480,7 @@ def shop_answer(message: str) -> dict:
                 for product, reward in rated if reward.expected is None]
     special = special_shop_plans(events, limit, rewards) if events else []
     if not candidates and not any(event['plan'] for event in special):
-        return {'answer': f'이 예산에서 비교할 수 있는 {_MIN_RETAIL_FC:,} FC 이상 일반 상품이나 스페셜 상점 구성을 확인하지 못했어요.',
+        return {**session, 'answer': f'이 예산에서 비교할 수 있는 {_MIN_RETAIL_FC:,} FC 이상 일반 상품이나 스페셜 상점 구성을 확인하지 못했어요.',
                 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     partial = partial or any(reward.partial for _, reward in rated)
     if index and (expected or any(event['plan'] for event in special)):
@@ -468,7 +491,7 @@ def shop_answer(message: str) -> dict:
                        **({'price_fc': p['price']} if currency == 'FC' else {}),
                        'expected_bp': str(int(r.expected)), 'estimated': r.estimated, 'incomplete': r.partial}
                       for p, r in sorted(rated, key=lambda pair: pair[1].expected or 0, reverse=True) if r.expected and r.expected > 0]
-    return {'answer': '', 'sources': sources, 'shop_comparison': {**result, 'status': 'ready', 'partial': partial,
+    return {**session, 'answer': '', 'sources': sources, 'shop_comparison': {**result, 'status': 'ready', 'partial': partial,
             'spend_budget': limit, **({'fc_budget': limit} if currency == 'FC' else {}),
             'candidate_count': len(candidates), 'unpriced_count': len(unpriced), 'unpriced': unpriced,
             'item_estimates': item_estimates, 'guaranteed': floor, 'expected': expected, 'special': special}}

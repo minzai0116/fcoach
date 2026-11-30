@@ -22,9 +22,11 @@ from app.services.scout_notices import mentioned_traits, normalized, patch_answe
 from app.services.scout_game_guide import guide_answer
 from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_question
+from app.services.scout_shop_purchases import reports_purchase
 from app.services.scout_price import format_bp
 from app.services.scout_traits import advise_trait, trait_addition_question
 from app.services.scout_tactics import compare_formations, crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics, tactic_question
+from app.services.scout_tactic_presets import GUIDE as TACTICS_GUIDE
 from app.services.scout_training import training_answer, training_request
 from app.services.scout_upgrade import grade_policy, upgrade_question, upgrade_settings
 from app.services.squad_feed import SquadFeedError, get_public_feed
@@ -335,8 +337,14 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     base = {'model': model_name(), 'timings_ms': {}, 'sources': [], 'conversation': None}
     if coupon := coupon_answer(message):
         return {**base, **coupon}
-    if shop_question(message):
-        return {**base, **shop_answer(message)}
+    shop = shop_question(message)
+    if shop or (conversation_key and not new_topic and reports_purchase(message)):
+        previous_shop = None if new_topic else _load(conversation_key).get('shop')
+        if shop or previous_shop:
+            reply = shop_answer(message, previous=previous_shop) if previous_shop else shop_answer(message)
+            if shop_context := reply.pop('shop_context', previous_shop):
+                reply['conversation'] = _store({'shop': shop_context})
+            return {**base, **reply}
     if currency := currency_answer(message):
         return {**base, **currency}
     training = training_request(message, None)
@@ -384,9 +392,11 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     traits = mentioned_traits(message)
     if clear_intent == 'crossing_tactics':
         return {**base, 'answer': '', 'tactics': crossing_tactics(profile, message),
-                'sources': [{'title': '넥슨 팀·개인 전술 안내', 'url': 'https://fconline.nexon.com/news/notice/view?n4ArticleSN=4279'}]}
+                'sources': [TACTICS_GUIDE]}
     if clear_intent == 'tactics':
         text, tactics = recommend_tactics(feed_id, profile, message)
+        if tactics and tactics.get('kind') == 'coach_plan':
+            return {**base, 'answer': text, 'coach_tactics': tactics, 'sources': [TACTICS_GUIDE]}
         if tactics and tactics.get('kind') == 'formation_plan':
             source = tactics['source']
             return {**base, 'answer': text, 'formation_tactics': tactics,
