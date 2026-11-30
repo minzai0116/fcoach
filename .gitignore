@@ -3,10 +3,8 @@ __pycache__/
 .pytest_cache/
 *.pyc
 .env
-.env.local
-apps/api/.env
-apps/api/.env.local
-apps/web/.env.local
+.env.*
+!.env.example
 apps/web/.next/
 apps/web/node_modules/
 *.tsbuildinfo
@@ -14,4 +12,3 @@ data/habit_lab.sqlite3
 data/*.db
 .DS_Store
 .vercel
-.env*.local

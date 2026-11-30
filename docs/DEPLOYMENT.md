@@ -16,6 +16,7 @@
 | COACH톡 | API의 `HABIT_LAB_ENABLE_SQUAD_SCOUT`, `HABIT_LAB_ENABLE_REMOTE_SCOUT_COACH`, 모델 연결과 공유 상태 설정. [모델 및 갱신 작업](model-operations.md) |
 
 - 환경별 URL과 키는 Vercel의 Production·Preview 설정에 따로 보관합니다. `NEXT_PUBLIC_` 변수는 웹에서 읽을 수 있으므로 API 키와 운영 인증 키는 서버 설정에만 보관합니다.
+- 집계 조회·랭커 수동 갱신이 필요한 환경에서만 용도별 관리자 키를 발급해 Vercel의 서버 비밀 변수로 등록합니다. 저장소에 올리는 환경 설정 파일은 값 없는 키 예시를 담은 `.env.example`을 사용합니다.
 - 운영 웹은 `https://api.fcoach.fun`을 사용합니다. CORS는 실제 사용하는 웹 주소를 허용하고, Preview를 연결할 때는 Preview의 허용 범위를 별도로 확인합니다.
 - 일반 운영 환경에서는 디버그 경로를 비활성화합니다. 관리자 요약 경로는 활성화 설정과 관리자 키가 모두 필요합니다.
 - Redis는 공유 캐시·락과 운영 스냅샷을 위한 구성입니다. Vercel의 SQLite는 인스턴스 안의 임시 파일이므로 데이터 백업과 복구를 별도로 계획합니다.

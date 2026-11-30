@@ -5,16 +5,16 @@ export default function PrivacyPage() {
     <main className="container grid">
       <section className="panel">
         <h1 className="title">개인정보처리방침</h1>
-        <p className="muted">최종 업데이트 2026-11-27 (KST)</p>
+        <p className="muted">최종 업데이트 2026-11-30 (KST)</p>
       </section>
 
       <section className="panel">
         <h2 className="section-title">1. 수집 항목 및 방식</h2>
         <ul className="list">
-          <li>사용자 입력: FC Online 감독명</li>
-          <li>{COACH_CHAT_NAME} 이용 시 입력한 질문, 연결을 선택한 공개 스쿼드 피드, 답변에 사용하는 경기 지표</li>
-          <li>외부 조회값: OUID, 경기/선수 관련 통계(Open API 응답 기반)</li>
-          <li>서비스 로그: 오류/성능 추적을 위한 최소한의 운영 로그</li>
+          <li>경기 분석 요청 시 FC 온라인 감독명을 받고, 넥슨에서 구단주 식별자(OUID), 경기·선수 통계와 사용자가 연결한 공개 스쿼드 피드의 설정을 조회합니다.</li>
+          <li>{COACH_CHAT_NAME}은 사용자가 입력한 질문과 연결한 공개 피드·경기 지표 중 답변에 필요한 내용을 처리합니다.</li>
+          <li>운영 사이트에서는 페이지 경로, 유입 주소의 출처, 기능 사용·완료·실패 기록과 오류 유형을 집계합니다. 같은 브라우저의 재방문을 구분하기 위해 서비스가 생성한 브라우저·세션 식별자를 사용합니다.</li>
+          <li>보안과 서비스 안정성을 위해 요청 제한에 접속 IP를 사용하고, 오류와 응답 성능을 운영 로그로 확인합니다.</li>
         </ul>
       </section>
 
@@ -23,33 +23,38 @@ export default function PrivacyPage() {
         <ul className="list">
           <li>전술 코칭 리포트 생성 및 최근 경기 추이 제공</li>
           <li>랭커 비교/선수 리포트/전술 코칭 제공</li>
-          <li>서비스 안정성 확보 및 품질 개선</li>
+          <li>방문과 기능 이용 현황 집계, 요청 제한, 운영 오류 확인 및 서비스 개선</li>
         </ul>
       </section>
 
       <section className="panel">
         <h2 className="section-title">3. 보관 기간 및 파기</h2>
         <ul className="list">
-          <li>분석 데이터는 서비스 제공을 위해 SQLite 저장소에 보관됩니다.</li>
-          <li>{COACH_CHAT_NAME}의 후속 질문에 필요한 비교·추천 문맥과 최근 분석 참조 정보는 서버에서 최대 30분간 보관됩니다.</li>
-          <li>데이터 삭제 요청 접수 시 확인 후 지체 없이 파기합니다.</li>
+          <li>넥슨 경기 원본·감독명 조회 자료와 분석·코칭 상세는 최대 30일을 기준으로 정리합니다.</li>
+          <li>{COACH_CHAT_NAME}의 후속 질문에 필요한 대화 문맥과 최근 분석 참조 정보는 각 저장 시점부터 최대 30분 동안 사용합니다.</li>
+          <li>서비스의 Redis 이용 집계는 시간 단위로 저장하며 각 집계 키의 마지막 기록부터 45일 후 자동 만료됩니다. 임시 SQLite에도 이용 이벤트가 기록되며, 해당 저장 공간이 초기화되면 지워집니다.</li>
+          <li>외부 페이지뷰 집계의 조회·보관 기준은 각 제공자의 정책을 따릅니다. <a href="https://vercel.com/docs/analytics/limits-and-pricing#what-is-the-reporting-window">Vercel Web Analytics 집계 기간 안내</a></li>
+          <li>데이터 삭제 요청을 받으면 본인 확인과 처리 범위 확인을 거쳐 대상 자료를 삭제합니다.</li>
           <li>법령상 보존 의무가 있는 경우 해당 기간 동안 별도 보관할 수 있습니다.</li>
         </ul>
       </section>
 
       <section className="panel">
-        <h2 className="section-title">4. 제3자 제공 및 처리위탁</h2>
-        <p className="muted">
-          본 서비스는 Nexon Open API를 호출하여 데이터를 조회하며, 별도 광고성 제3자 제공을 하지 않습니다.
-        </p>
-        <p className="muted">모델 처리가 필요한 질문과 답변에 사용하는 일부 문맥은 Vercel과 Cloudflare를 거쳐 FCOACH가 운영하는 모델 서버로 전달됩니다.</p>
+        <h2 className="section-title">4. 외부 서비스로 전달하는 정보</h2>
+        <ul className="list">
+          <li>넥슨에는 사용자 요청에 따라 감독명·구단주 식별자·경기 ID 등 조회에 필요한 값을 보냅니다. 페이지뷰 집계에는 페이지 경로, 도메인, 유입 출처, 화면 크기를 별도로 전송합니다.</li>
+          <li>Vercel은 웹과 API를 호스팅합니다. Vercel Web Analytics에는 쿼리와 해시를 제거한 페이지뷰가 전달됩니다. 유입 출처와 기기 등 집계 항목은 <a href="https://vercel.com/docs/analytics/privacy-policy">Vercel Web Analytics 개인정보 안내</a>에서 확인할 수 있습니다.</li>
+          <li>모델 처리가 필요한 질문과 답변에 사용하는 일부 문맥은 Vercel API와 Cloudflare를 거쳐 FCOACH가 운영하는 모델 서버로 전달됩니다.</li>
+          <li>Upstash Redis를 통해 이어 묻기에 필요한 문맥과 이용 집계 등 운영에 필요한 데이터를 보관합니다.</li>
+        </ul>
       </section>
 
       <section className="panel">
-        <h2 className="section-title">5. 이용자 권리</h2>
+        <h2 className="section-title">5. 브라우저 저장소와 이용자 권리</h2>
         <p className="muted">
-          이용자는 자신의 데이터 열람/정정/삭제를 요청할 수 있으며, 운영자는 본인 확인 후 처리합니다.
+          브라우저 식별자, 첫·마지막 방문 시각, 마지막 방문 집계 날짜는 사이트 저장소를 지울 때까지 브라우저에 남습니다. 세션 식별자는 브라우저의 탭 세션 동안 보관합니다. 브라우저 설정에서 FCOACH의 사이트 데이터를 삭제할 수 있습니다.
         </p>
+        <p className="muted">데이터 열람·정정·삭제는 아래 문의처로 요청할 수 있으며, 운영자는 본인 확인 후 처리합니다.</p>
       </section>
 
       <section className="panel">

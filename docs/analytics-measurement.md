@@ -13,14 +13,14 @@
 | 공개 피드 목록 | `squad_feed_list_completed` | `squad_feed_list_failed` | 목록 응답을 화면에 반영. 빈 목록도 조회 완료이며 `result_count=0` |
 | 공개 피드 선택 | `squad_feed_selection_completed` | `squad_feed_selection_failed` | 상세 조회와 작성자 확인 후 선택 반영. 실제 분석 연결과 별개 |
 | 분석 결과에 피드 연결 | `squad_feed_connection_completed` | `squad_feed_connection_failed` | 경기 분석 결과에 `coaching.squad_feed.status=available` 반환 |
-| 전후 비교 경기 목록 | `before_after_match_list_completed` | `before_after_match_list_failed` | 닉네임·경기 목록 응답 반영. 빈 목록은 `result_count=0` |
-| 전후 비교 | `before_after_completed` | `before_after_failed` | 사용자가 요청한 두 구간의 비교 결과를 화면에 반영 |
 
 피드 연결 완료는 설정을 읽었다는 의미이며 선수 일치나 과거 사용을 보장하지 않습니다. `coaching_linked`, `linked_records`, `different_records`, `withheld_records`, 작성자·모드 상태를 함께 확인합니다. 피드가 삭제·비공개로 바뀌거나 분석 중 연결에 실패하면 실패로 기록하고 경기 기록 분석 완료와 구분합니다. 응답 전에 화면이 해제되거나 입력이 바뀌어 폐기한 결과는 완료·실패에 포함하지 않습니다.
 
-전후 비교 완료의 `before_matches`, `after_matches`는 선택한 개수가 아니라 API가 실제 비교에 사용한 경기 수입니다. 실패에는 단계·`error_kind`·HTTP 상태만 기록하고 오류 메시지나 닉네임을 보내지 않습니다.
+### 과거 화면의 이벤트
 
-`adopt_action`, `view_evaluation`은 과거 실험 기능입니다. 현재 전후 비교 이용량으로 합산하지 않습니다. `search_user`도 분석 실행 흐름의 닉네임 조회이며 모든 경기 목록·피드 조회를 뜻하지 않습니다.
+- `before_after_match_list_*`와 `before_after_completed`·`before_after_failed`는 이전의 두 경기 구간 선택 화면에서 기록했습니다. 과거 완료 이벤트의 경기 수는 API가 실제 비교에 사용한 표본 수입니다.
+- 현재 **경기 추이**의 기준 경기 전후 비교는 이미 받은 분석 결과로 화면에서 계산합니다. 기준 경기 선택은 과거 화면의 `before_after_*` 완료 건수에 넣지 않습니다.
+- `adopt_action`, `view_evaluation`은 과거 실험 기능입니다. `search_user`는 분석 실행 흐름 중의 닉네임 조회를 집계합니다.
 
 ## 페이지뷰 범위와 중복 제거
 
@@ -35,6 +35,12 @@
 현재는 공통 경로 계측에서 서비스와 Nexon에 각각 1회 전송합니다. Nexon 어댑터는 [공식 스크립트](https://openapi.nexon.com/js/analytics.js?app_id=289946)의 `analytics/collect` 요청 형식(공개 app_id, href, hostname, referrer, 화면 크기)을 사용합니다. 자동 스크립트를 동시에 로드하지 않습니다. 이 수집 형식은 2026-10-23 확인한 공식 코드에 근거하며 별도 안정 버전 API 문서는 없으므로 Nexon 스크립트 변경 시 재확인해야 합니다. 실제 수집 요청을 생성하지 않는 OPTIONS 검사에서 운영 Origin의 CORS 허용을 확인했습니다.
 
 Vercel은 공식 `Analytics` 컴포넌트를 유지하고 `beforeSend`에 같은 운영 범위와 URL 정규화를 적용합니다. 공급자별 차단·전송 실패·업데이트 지연·고유 방문자 계산이 달라 세 출처의 숫자가 반드시 같아지지는 않습니다.
+
+## 식별자와 보관
+
+- 서비스는 브라우저에 생성한 식별자를 로컬 저장소에, 세션 식별자를 세션 저장소에 보관합니다. 고유 브라우저 수는 브라우저 식별자로 집계합니다.
+- 운영 Redis의 집계 키는 마지막 기록 후 45일에 만료됩니다. 서비스는 임시 SQLite에도 이벤트를 기록합니다. SQLite에 남은 이벤트는 인스턴스 저장 공간이 초기화될 때 지워집니다.
+- PostHog 전송은 별도 서버 키가 있을 때만 동작하며 현재 운영에서는 사용하지 않습니다. 사용자에게 안내하는 항목은 [개인정보처리방침](https://fcoach.fun/privacy)을 참고하세요.
 
 ## 보고할 때 지킬 기준
 

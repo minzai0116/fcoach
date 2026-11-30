@@ -4,16 +4,16 @@
 
 ## 1. 검색/설정
 
-![검색/설정](/Users/kmj/Workspace/fc-habit-lab/docs/promo/inven/simple/screenshots/01_start.png)
+![검색/설정](simple/screenshots/01_start.png)
 
 ## 2. 진단 대시보드
 
-![진단 대시보드](/Users/kmj/Workspace/fc-habit-lab/docs/promo/inven/simple/screenshots/02_dashboard.png)
+![진단 대시보드](simple/screenshots/02_dashboard.png)
 
 ## 3. 전술 코칭
 
-![전술 코칭](/Users/kmj/Workspace/fc-habit-lab/docs/promo/inven/simple/screenshots/03_action_plan.png)
+![전술 코칭](simple/screenshots/03_action_plan.png)
 
 ## 선택. 선수 리포트
 
-![선수 리포트](/Users/kmj/Workspace/fc-habit-lab/docs/promo/inven/simple/screenshots/04_player_report.png)
+![선수 리포트](simple/screenshots/04_player_report.png)
