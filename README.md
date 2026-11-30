@@ -4,7 +4,7 @@
 
 [서비스 열기](https://fcoach.fun/) · [사용자 가이드](https://fcoach.fun/guide) · [개발 문서](docs/README.md) · [API 문서](https://api.fcoach.fun/docs)
 
-[![FCOACH 서비스 소개. COACH톡의 호돈·카카 비교와 100억 BP 이하 4-1-2-3 공격진 추천 화면. 맞춤 코칭, 랭커 비교, 스쿼드 보강 안내.](docs/assets/fcoach-overview.webp)](https://fcoach.fun/)
+[![FCOACH 서비스 소개. 감독명으로 최근 경기를 분석하고, 맞춤 코칭·랭커 비교·경기 추이로 보완점을 찾습니다. COACH톡에 질문하고 공격진 추천·스쿼드 보강으로 다음 경기를 준비합니다.](docs/assets/fcoach-overview.webp)](https://fcoach.fun/)
 
 ## 주요 기능
 
