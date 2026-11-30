@@ -1,10 +1,10 @@
 # FCOACH
 
-[![FCOACH · 내 경기에서 찾는 다음 한 수. COACH톡, 경기 분석, 공격진 추천](docs/assets/fcoach-overview.webp)](https://fcoach.fun/)
-
 **FC 온라인 경기 기록을 읽고, 다음 경기에서 바꿔볼 플레이와 스쿼드를 제안합니다.**
 
 [서비스 열기](https://fcoach.fun/) · [사용자 가이드](https://fcoach.fun/guide) · [개발 문서](docs/README.md) · [API 문서](https://api.fcoach.fun/docs)
+
+[![FCOACH 서비스 소개. COACH톡의 호돈·카카 비교와 100억 BP 이하 4-1-2-3 공격진 추천 화면. 맞춤 코칭, 랭커 비교, 스쿼드 보강 안내.](docs/assets/fcoach-overview.webp)](https://fcoach.fun/)
 
 ## 주요 기능
 
