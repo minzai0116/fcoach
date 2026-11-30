@@ -1,3 +1,4 @@
+from collections import Counter
 import json
 import re
 from functools import lru_cache
@@ -6,6 +7,7 @@ from pathlib import Path
 from app.services.scout_lineup import parse_formation
 from app.services.scout_notices import normalized
 from app.services.squad_feed import get_public_feed
+from app.services.squad_feed_data import TEAM_FIELDS
 
 
 # Compare only settings confirmed in the player's tournament image and the user's feed.
@@ -123,7 +125,8 @@ def tactic_question(message: str) -> bool:
     text = normalized(message)
     return bool(re.search(
         r'전술(?:을|이|은|로)?(?:좀더|좀|하나|다시)?(?:추천|보완|바꿀|바꿔|찾아|비교)|(?:비슷한|같은|어떤)전술|랭커전술.*(?:보완|바꿀설정)', text
-    ) or re.search(r'(?:전술|세팅|설정).{0,8}(?:추천|알려|어떻게|뭐|짜줘)', text) and _play_focus(message))
+    ) or re.search(r'(?:전술|세팅|설정).{0,8}(?:추천|알려|어떻게|뭐|짜줘)', text)
+                and (parse_formation(message) or _play_focus(message)))
 
 
 def crossing_tactics(profile: dict, message: str) -> dict:
@@ -190,6 +193,47 @@ def _references(formation: str, message: str) -> tuple[list[dict], str | None]:
                      'image_url': entry['image_url'],
                      'settings': entry['team']})
     return refs, requested
+
+
+def _formation_tactics(formation: str, message: str) -> tuple[str, dict | None]:
+    references, requested = _references(formation, message)
+    labels = {key: label for key, label, *_ in TEAM_FIELDS}
+    choices = [(ref, tuple((key, ref['settings'][key]) for key in labels if ref['settings'].get(key) is not None))
+               for ref in references]
+    choices = [(ref, settings) for ref, settings in choices if settings]
+    if not choices:
+        scope = f'{requested} 선수의 ' if requested else ''
+        return f'현재 보유한 FSL 자료에서 {scope}{formation} 팀 전술을 확인하지 못했어요.', None
+
+    support = Counter(settings for _, settings in choices)
+    focus = _play_focus(message)
+
+    def rank(choice):
+        ref, settings = choice
+        fit, direction_score = 0, 0
+        for key, direction, _ in focus[1] if focus else ():
+            value = ref['settings'].get(key)
+            if isinstance(direction, tuple) and value in direction:
+                fit += 1
+            elif direction in ('lower', 'higher') and type(value) is int:
+                fit += 1
+                direction_score += value if direction == 'higher' else -value
+        return fit, direction_score, len(settings), support[settings], ref['date']
+
+    ref, settings = max(choices, key=rank)
+    count = support[settings]
+    fit = rank((ref, settings))[0]
+    selection = f'이 설정 조합은 확인한 {formation} 전술 {len(choices)}건 중 {count}건에서 나왔어요.'
+    if focus and fit:
+        selection = f'{focus[0]}에 맞는 항목을 먼저 봤어요. {selection}'
+    selection += ' 조건이 같으면 더 최근 경기의 설정을 골랐어요.'
+    values = '\n'.join(f'{labels[key]} · {value}' for key, value in settings)
+    answer = f'{formation} FSL 팀 전술\n\n{values}\n\n{selection}'
+    return answer, {
+        'kind': 'formation_plan', 'formation': formation, 'selection_reason': selection,
+        'source': {key: ref[key] for key in _SOURCE_FIELDS},
+        'settings': [{'label': labels[key], 'value': value} for key, value in settings],
+    }
 
 
 def _crossing_reference(formation: str, message: str, current: dict) -> dict | None:
@@ -271,6 +315,8 @@ def _focused_plan(focus, profile: dict, mine: dict, references: list[dict]) -> t
 
 
 def recommend_tactics(feed_id: str | None, profile: dict, message: str) -> tuple[str, dict | None]:
+    if requested_formation := parse_formation(message):
+        return _formation_tactics(requested_formation, message)
     if not feed_id:
         return '경기 검색에서 내 공개 피드를 연결한 뒤 분석을 시작해주세요.', None
     if profile.get('feed_id') != feed_id:

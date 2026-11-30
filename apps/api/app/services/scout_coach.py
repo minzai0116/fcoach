@@ -387,6 +387,11 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                 'sources': [{'title': '넥슨 팀·개인 전술 안내', 'url': 'https://fconline.nexon.com/news/notice/view?n4ArticleSN=4279'}]}
     if clear_intent == 'tactics':
         text, tactics = recommend_tactics(feed_id, profile, message)
+        if tactics and tactics.get('kind') == 'formation_plan':
+            source = tactics['source']
+            return {**base, 'answer': text, 'formation_tactics': tactics,
+                    'sources': [{'title': f"공식 경기 전술 원본 · {source['name']} vs {source['opponent']}", 'url': source['image_url']},
+                                {'title': 'FSL 선수 기록', 'url': source['url']}]}
         return {**base, 'answer': text, 'tactics': tactics}
     if clear_intent == 'trait_advice':
         return {**base, **advise_trait(message, traits)}

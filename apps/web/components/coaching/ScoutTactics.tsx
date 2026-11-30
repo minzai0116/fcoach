@@ -39,6 +39,14 @@ type FslTacticRecommendation = {
   }>;
 };
 
+export type FormationPlan = {
+  kind: "formation_plan";
+  formation: string;
+  selection_reason: string;
+  source: TacticSource;
+  settings: Array<{ label: string; value: string | number }>;
+};
+
 export type TacticRecommendation = CrossingPlan | FslTacticRecommendation;
 
 function TacticSourceLinks({ source }: { source: TacticSource }) {
@@ -91,6 +99,22 @@ function CrossingTactics({ plan }: { plan: CrossingPlan }) {
       </div>}
     </section>
     <p>{plan.check}</p>
+  </section>;
+}
+
+export function FormationTactics({ plan }: { plan: FormationPlan }) {
+  const title = `${plan.formation} FSL 팀 전술`;
+  return <section className={styles.tactics} aria-label={title}>
+    <header><h3>{title}</h3></header>
+    <section className={styles.tacticCard} aria-label="추천 팀 전술 설정">
+      <p><strong>선정 이유</strong> · {plan.selection_reason}</p>
+      <div className={styles.tacticGrid}>
+        {plan.settings.map(({ label, value }) => <div key={label} className={styles.tacticMeasure}>
+          <span>{label}</span><strong>{value}</strong>
+        </div>)}
+      </div>
+      <TacticSourceLinks source={plan.source} />
+    </section>
   </section>;
 }
 

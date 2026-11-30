@@ -42,11 +42,41 @@ class ScoutTacticsTest(unittest.TestCase):
     def test_tactic_chat_checks_analysis_connection_before_requesting_sources(self):
         with (patch.object(scout_tactics, 'get_public_feed') as provider,
               patch.object(scout_coach, '_ask_model') as model):
-            result = scout_coach.answer('wrong_feed', None, '4-2-2-2 랭커 전술 추천해줘')
+            result = scout_coach.answer('wrong_feed', None, '내 랭커 전술 추천해줘')
         provider.assert_not_called()
         model.assert_not_called()
         self.assertIsNone(result['tactics'])
         self.assertIn('경기 분석을 다시', result['answer'])
+
+    def test_explicit_formation_uses_same_formation_archive_before_any_personal_feed(self):
+        archive = [
+            {'name': 'A', 'formation': '4-1-2-3', 'date': '2026-08-01', 'team': {'offwidth': 7, 'defdepth': 4}},
+            {'name': 'B', 'formation': '4-1-2-3', 'date': '2026-08-02', 'team': {'offwidth': 7, 'defdepth': 4}},
+            {'name': 'C', 'formation': '4-1-2-3', 'date': '2026-09-03', 'team': {'offwidth': 6, 'defdepth': 3}},
+            {'name': 'D', 'formation': '4-2-2-2', 'date': '2026-09-04', 'team': {'offwidth': 9, 'defdepth': 1}},
+        ]
+        for index, entry in enumerate(archive, 1):
+            entry.update(player_id=index, league='FSL', round='결승', opponent='Light', image_url='https://ssl.nexon.com/tactics.png')
+        analysis = scout_coach._store({'feed_id': 'my_feed', 'formation': '4-2-2-2'})
+        with (patch.object(scout_tactics, '_archive', return_value=archive),
+              patch.object(scout_tactics, 'get_public_feed') as provider,
+              patch.object(scout_coach, '_ask_model') as model):
+            personal = scout_coach.answer('my_feed', None, '4123전술 추천해줘ㅜ', analysis_key=analysis)
+            standalone = scout_coach.answer(None, None, '4-1-2-3 세팅 뭐가 좋아?')
+            focused = scout_coach.answer(None, None, '4123 수비 안정 전술 추천')
+            missing = scout_coach.answer('my_feed', None, '442 전술 추천해줘', analysis_key=analysis)
+        self.assertEqual(personal['formation_tactics'], standalone['formation_tactics'])
+        data = personal['formation_tactics']
+        self.assertEqual((data['kind'], data['formation'], data['source']['name']), ('formation_plan', '4-1-2-3', 'B'))
+        self.assertEqual(data['settings'], [{'label': '수비 깊이', 'value': 4}, {'label': '공격 폭', 'value': 7}])
+        self.assertIn('3건 중 2건', data['selection_reason'])
+        self.assertEqual(focused['formation_tactics']['source']['name'], 'C')
+        self.assertIn('4-1-2-3 FSL 팀 전술', personal['answer'])
+        self.assertEqual(personal['sources'][0]['url'], data['source']['image_url'])
+        self.assertIsNone(missing['tactics'])
+        self.assertIn('4-4-2', missing['answer'])
+        provider.assert_not_called()
+        model.assert_not_called()
 
     def test_two_target_men_crossing_request_wins_over_unrelated_weaknesses(self):
         heading = {'id': 'shooting:heading', 'value': .25, 'success': 3, 'trials': 12, 'matches': 9,
