@@ -3,7 +3,7 @@ import { comparisonValue } from "./MetricComparisonCards";
 import styles from "./SquadScoutPanel.module.css";
 
 type TacticSource = { name: string; league: string; date: string; round: string; opponent: string; url: string; image_url: string };
-type TacticSetting = { label: string; value: string | number };
+type TacticSetting = { label: string; value: string | number; reason?: string };
 type PersonalTactic = { label: string; setting: string; play: string };
 
 type CrossingPlan = {
@@ -48,7 +48,7 @@ type FormationSettings = {
   settings: TacticSetting[];
 };
 export type FormationPlan = FormationSettings & { kind: "formation_plan"; source: TacticSource };
-export type CoachPlan = FormationSettings & { kind: "coach_plan"; personal: PersonalTactic[] };
+export type CoachPlan = FormationSettings & { kind: "coach_plan"; personal: PersonalTactic[]; verification?: string };
 
 export type TacticRecommendation = CrossingPlan | FslTacticRecommendation;
 
@@ -63,8 +63,9 @@ function TacticSourceLinks({ source }: { source: TacticSource }) {
 
 function TacticSettings({ settings }: { settings: TacticSetting[] }) {
   return <div className={styles.tacticGrid}>
-    {settings.map(({ label, value }) => <div key={label} className={styles.tacticMeasure}>
+    {settings.map(({ label, value, reason }) => <div key={label} className={styles.tacticMeasure}>
       <span>{label}</span><strong>{value}</strong>
+      {reason && <small>{reason}</small>}
     </div>)}
   </div>;
 }
@@ -100,10 +101,10 @@ function CrossingTactics({ plan }: { plan: CrossingPlan }) {
       <TacticSourceLinks source={reference.source} />
     </section> : plan.coach_settings?.length ? <section className={styles.tacticCard} aria-label="코치 제안 팀 전술">
       <h4>코치 제안 · 팀 전술</h4>
-      <p>같은 포메이션의 FSL 크로스 설정을 확인하지 못해 측면 전개용 시작값을 제안해요.</p>
+      <p>같은 포메이션의 FSL 크로스 설정이 확인되지 않아 공식 가이드와 포지션 배치를 바탕으로 시작값을 골랐어요.</p>
       <TacticSettings settings={plan.coach_settings} />
     </section> : reference === null && <small>확인한 FSL 자료에서 이 포메이션의 공격 폭과 박스 안 선수 값을 함께 찾지 못했어요.</small>}
-    <h4>크로스에 맞춘 개인 전술</h4>
+    <h4>코치 제안 · 크로스에 맞춘 개인 전술</h4>
     <PersonalTactics steps={plan.steps} />
     <section className={styles.tacticCard} aria-label="내 크로스·헤딩 기록">
       <h4>내 크로스·헤딩 기록</h4>
@@ -117,7 +118,7 @@ function CrossingTactics({ plan }: { plan: CrossingPlan }) {
         <span>{comparisonValue(metric.value, metric.unit)} · 헤딩 {metric.trials}번 중 {metric.success}골 · {metric.matches}경기</span>
       </div>}
     </section>
-    <p>{plan.check}</p>
+    <p><strong>적용 후 확인</strong> · {plan.check}</p>
   </section>;
 }
 
@@ -131,7 +132,11 @@ export function FormationTactics({ plan }: { plan: FormationPlan | CoachPlan }) 
       <TacticSettings settings={plan.settings} />
       {observed && <TacticSourceLinks source={plan.source} />}
     </section>
-    {!observed && <><h4>개인 전술</h4><PersonalTactics steps={plan.personal} /></>}
+    {!observed && <>
+      <h4>개인 전술</h4>
+      <PersonalTactics steps={plan.personal} />
+      {plan.verification && <p><strong>적용 후 확인</strong> · {plan.verification}</p>}
+    </>}
   </section>;
 }
 

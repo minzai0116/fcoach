@@ -129,7 +129,7 @@ class ScoutGameGuideTest(TestCase):
             tactic = scout_coach.answer(None, None, '그럼 4-1-2-3 크로스 전술 추천해줘', first['conversation'])
             missing_topic = scout_coach.answer(None, None, '내 전술에서는?', tactic['conversation'])
         self.assertEqual(tactic['tactics']['formation'], '4-1-2-3')
-        self.assertIsNone(tactic['conversation'])
+        self.assertEqual(scout_coach._load(tactic['conversation']), {'tactic_formation': '4-1-2-3'})
         self.assertIn('특정 자리의 훈련코치 조합', missing_topic['answer'])
         usage.assert_called_once()
         model.assert_not_called()

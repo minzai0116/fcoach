@@ -25,7 +25,10 @@ from app.services.scout_shop import shop_answer, shop_question
 from app.services.scout_shop_purchases import reports_purchase
 from app.services.scout_price import format_bp
 from app.services.scout_traits import advise_trait, trait_addition_question
-from app.services.scout_tactics import compare_formations, crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics, tactic_question
+from app.services.scout_tactics import (
+    compare_formations, crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics,
+    tactic_question, tactic_style_request,
+)
 from app.services.scout_tactic_presets import GUIDE as TACTICS_GUIDE
 from app.services.scout_training import training_answer, training_request
 from app.services.scout_upgrade import grade_policy, upgrade_question, upgrade_settings
@@ -347,6 +350,14 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             return {**base, **reply}
     if currency := currency_answer(message):
         return {**base, **currency}
+    session = None
+    if style_request := tactic_style_request(message):
+        formation, style = style_request
+        if not formation and conversation_key and not new_topic:
+            session = _load(conversation_key)
+            formation = session.get('tactic_formation')
+        if formation:
+            message = f'{formation} {style} 전술 추천'
     training = training_request(message, None)
     if not training and (guide := guide_answer(message)):
         return {**base, **guide}
@@ -354,7 +365,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**base, 'answer': formation_comparison}
     if _whole_squad_question(message):
         return {**base, 'answer': '새 팀을 짜려는 질문이군요. 포메이션과 공격진에 쓸 BP를 알려주면 전방 조합을 추천할 수 있어요. 이미 쓰는 팀이라면 공개 피드를 연결하고 보강할 자리를 알려주세요.'}
-    session = {} if new_topic else _load(conversation_key)
+    if session is None:
+        session = {} if new_topic else _load(conversation_key)
     previous_training = session.get('training_coach')
     standalone = _clear_intent(message, 0) if not training else None
     if previous_training and (standalone in (None, 'change')) and (
@@ -391,10 +403,13 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     plans = review_choices(profile.get('ranker', {}))
     traits = mentioned_traits(message)
     if clear_intent == 'crossing_tactics':
-        return {**base, 'answer': '', 'tactics': crossing_tactics(profile, message),
+        tactics = crossing_tactics(profile, message)
+        return {**base, 'answer': '', 'tactics': tactics, 'conversation': _store({'tactic_formation': tactics['formation']}),
                 'sources': [TACTICS_GUIDE]}
     if clear_intent == 'tactics':
         text, tactics = recommend_tactics(feed_id, profile, message)
+        if tactics:
+            base['conversation'] = _store({'tactic_formation': tactics['formation']})
         if tactics and tactics.get('kind') == 'coach_plan':
             return {**base, 'answer': text, 'coach_tactics': tactics, 'sources': [TACTICS_GUIDE]}
         if tactics and tactics.get('kind') == 'formation_plan':

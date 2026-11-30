@@ -76,10 +76,37 @@ class ScoutTacticsTest(unittest.TestCase):
         self.assertNotIn('formation_tactics', missing)
         preset = missing['coach_tactics']
         self.assertEqual((preset['kind'], preset['formation']), ('coach_plan', '4-4-2'))
-        self.assertIn({'label': '빌드업', 'value': '긴 패스'}, preset['settings'])
+        buildup = next(row for row in preset['settings'] if row['label'] == '빌드업')
+        self.assertEqual(buildup['value'], '긴 패스')
+        self.assertIn('상대 라인이 높을 때', buildup['reason'])
         self.assertEqual(preset['personal'][0]['label'], '두 중앙 공격수 중 한 명')
         self.assertTrue(any('전술 가이드' in source['title'] for source in missing['sources']))
         provider.assert_not_called()
+        model.assert_not_called()
+
+    def test_play_style_followup_retains_formation_until_the_user_changes_it(self):
+        analysis = scout_coach._store({'formation': '4-2-2-2'})
+        with (patch.object(scout_tactics, '_archive', return_value=[]),
+              patch.object(scout_coach, '_ask_model') as model):
+            initial = scout_coach.answer(None, None, '442 역습 전술 추천해줘', analysis_key=analysis)
+            linked = scout_coach.answer(None, None, '그럼 크로스 위주로는?', initial['conversation'], analysis)
+            changed = scout_coach.answer(None, None, '그럼 433 크로스 위주로는?', linked['conversation'], analysis)
+            reset = scout_coach.answer(None, None, '새 질문: 크로스 전술 추천해줘', changed['conversation'], analysis)
+
+        self.assertEqual(initial['coach_tactics']['formation'], '4-4-2')
+        plan = linked['tactics']
+        self.assertEqual(plan['formation'], '4-4-2')
+        self.assertIsNone(plan['fsl_reference'])
+        settings = {row['label']: row for row in plan['coach_settings']}
+        self.assertEqual((settings['공격 폭']['value'], settings['박스 안 선수']['value']), (8, 7))
+        self.assertIn('8~10', settings['공격 폭']['reason'])
+        self.assertIn('4~7', settings['박스 안 선수']['reason'])
+        self.assertTrue(any('LM·RM' in step['label'] for step in plan['steps']))
+        self.assertTrue(any('먼 포스트' in step['play'] for step in plan['steps']))
+        self.assertIn('헤딩 슈팅', plan['check'])
+        self.assertEqual(changed['tactics']['formation'], '4-3-3')
+        self.assertEqual(reset['tactics']['formation'], '4-2-2-2')
+        self.assertIsNone(scout_tactics.tactic_style_request('크로스포처 있는 선수 추천해줘'))
         model.assert_not_called()
 
     def test_two_target_men_crossing_request_wins_over_unrelated_weaknesses(self):
@@ -112,7 +139,7 @@ class ScoutTacticsTest(unittest.TestCase):
         self.assertIn('중앙 톱 한 명', plan['intro'])
         self.assertIsNone(plan['metric'])
         self.assertIsNone(plan['fsl_reference'])
-        self.assertIn({'label': '공격 폭', 'value': 8}, plan['coach_settings'])
+        self.assertEqual(next(row['value'] for row in plan['coach_settings'] if row['label'] == '공격 폭'), 8)
         self.assertIn('타겟맨', plan['steps'][0]['setting'])
 
     def test_crossing_reference_preserves_one_match_settings_and_scope(self):

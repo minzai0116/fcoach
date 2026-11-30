@@ -66,6 +66,11 @@ _FOCUSES = (
 )
 
 _CROSSING = r'크로스|무한크|헤딩|헤더|뚝배기'
+_STYLE_REQUEST = re.compile(
+    rf'(?:그럼|그러면|그렇다면|이어서|이번엔|이번에는|같은포메이션에서)?(?P<formation>[1-5]{{3,5}})?'
+    rf'(?P<style>{_CROSSING}|측면크로스|역습|카운터|전방압박|수비안정|침투|티키타카|점유|짧은패스|패스연결|중거리|볼운반|컷백)'
+    r'(?:위주|중심|우선)?(?:으로|로)?(?:는|은|도)?(?:전술|세팅)?(?:다시)?(?:추천(?:해줘)?|바꿔줘|해줘|어때|어떻게)?(?:요)?'
+)
 _TARGET = r'타(?:깃|겟|게)(?:맨|터)?'
 _TWO_TARGETS = re.compile(
     rf'투톱|쌍{_TARGET}|(?:톱|공격수|{_TARGET})(?:에|을|는|으로)?(?:2|두)(?:명|자리)|(?:2|두)명(?:을|은)?{_TARGET}'
@@ -81,6 +86,15 @@ _FORMATION_PAIR = re.compile(
 def crossing_feed_settings(snapshot: dict) -> dict:
     return {row['key']: row['value'] for row in snapshot.get('team_tactics', [])
             if row['key'] in _CROSSING_TEAM_FIELDS and row['status'] == 'present'}
+
+
+def tactic_style_request(message: str) -> tuple[str | None, str] | None:
+    match = _STYLE_REQUEST.fullmatch(normalized(message))
+    if not match:
+        return None
+    digits = match['formation']
+    formation = parse_formation(digits) if digits else None
+    return (formation, match['style']) if formation or not digits else None
 
 
 def compare_formations(message: str) -> str | None:
@@ -158,14 +172,16 @@ def crossing_tactics(profile: dict, message: str) -> dict:
          'play': '올리는 쪽 윙어로 폭을 확보한 뒤, 가까운 포스트와 먼 포스트 중 공격수가 수비를 벗어난 쪽으로 올려보세요.'},
     ]
     coach_settings = None
+    check = 'FSL 설정을 출발점으로 삼고, 한 번에 한 항목만 바꿔 얼마나 자주 헤딩 기회를 만드는지 비교해보세요.'
     if not fsl_reference:
         _, preset = formation_preset(formation, '측면 크로스·헤딩',
                                     unavailable=f'현재 보유한 FSL 자료에서 {formation}의 크로스 설정을 확인하지 못했어요.')
         coach_settings = preset['settings']
-        first = steps[0]
-        steps = preset['personal']
         if wants_two and not single_central_slot:
-            steps[0] = first
+            steps = [steps[0], *(step for step in preset['personal'][1:] if step['label'] != '다른 중앙 공격수')]
+        else:
+            steps = preset['personal']
+        check = preset['verification']
     heading = next((metric for group in profile.get('own_groups') or [] for metric in group['metrics']
                     if metric['id'] == 'shooting:heading'), {})
     usage = heading.get('usage_sample')
@@ -176,8 +192,7 @@ def crossing_tactics(profile: dict, message: str) -> dict:
     return {
         'kind': 'crossing_plan', 'formation': formation, 'title': '측면 크로스 · 헤딩 전술', 'intro': intro,
         'steps': steps, 'coach_settings': coach_settings,
-        'check': ('FSL 설정을 출발점으로 삼고, 한 번에 한 항목만 바꿔 얼마나 자주 헤딩 기회를 만드는지 비교해보세요.'
-                  if fsl_reference else '먼저 개인 전술부터 적용하고, 공격 폭과 박스 안 선수 값은 한 번에 한 항목씩 바꿔 비교해보세요.'),
+        'check': check,
         'metric': heading if heading.get('value') is not None else None,
         'heading_share': heading_share, 'fsl_reference': fsl_reference,
     }
