@@ -1,27 +1,17 @@
-# UI/UX Wireframe (v1)
+# 화면 흐름
 
-## Screen flow
+## 경기 검색에서 분석까지
 
-1. Search
-2. Diagnosis Dashboard
-3. Habit Analysis
-4. Tactical Coaching
-5. Improvement Tracking
+1. **경기 검색**에서 감독명을 입력하고 분석할 모드와 범위를 선택합니다. 저장한 팀 전술과 특성도 보고 싶으면 본인의 공개 스쿼드 피드를 선택합니다.
+2. **경기 분석**에서 팀 기록, 포메이션 위 선수, 개별 경기 결과를 확인합니다. PC는 포메이션과 선수 상세를 함께 배치하고, 모바일은 선택한 선수의 상세로 이동합니다.
+3. **맞춤 코칭**에서 먼저 시도할 플레이와 확인할 지표를 살펴봅니다. 공개 피드가 연결된 경우 **스쿼드 보강**에서 선수별 교체 후보를 찾을 수 있습니다.
+4. **경기 추이**에서는 최근 경기 그래프를 보고 기준 경기 전후를 비교합니다. **랭커 비교**에서는 공식경기 랭커 표본과 내 지표를 항목별로 비교합니다.
 
-## Key UX rules
+## COACH톡
 
-- Show `Top 3 issues` and `Top 3 actions` first.
-- Keep official/friendly in separate tabs.
-- Keep 5/10/30 window toggle globally visible.
-- Action card order:
-  - issue
-  - evidence
-  - tactic direction
-  - tactic delta
-  - confidence
+- **질문하기**에서 선수 카드 비교, 스쿼드 보강, 게임 전술, 훈련코치, 패치와 웹샵을 묻습니다. 질문 예시는 기능별로 나뉩니다.
+- 앞선 답변의 조건을 활용해 강화나 전술 스타일을 바꿔 물을 수 있습니다. 조건을 새로 시작하려면 “새 질문”이라고 덧붙입니다.
+- 전술 답변은 확인된 FSL 실전 전술과 코치 제안의 근거를 표시합니다. 추천 카드에서 카드 상세를 열고, 답변 출처에서 자료를 확인할 수 있습니다.
+- **공격진 추천**에서 포메이션과 예산, 강화, 특성·팀컬러를 선택합니다. 계산 중에는 검색 상태를 표시하고, 결과에서 LW·ST·RW 등 포메이션 순서대로 카드와 특성을 보여줍니다.
 
-## Mobile policy
-
-- Single-column card layout.
-- Top issue card pinned at top of diagnosis section.
-- Tracking screen defaults to before/after compact summary.
+[서비스 사용자 가이드](https://fcoach.fun/guide)

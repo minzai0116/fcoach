@@ -1,26 +1,20 @@
-# Product Requirements (v1)
+# FCOACH 서비스 기능
 
-## Product statement
+FCOACH는 FC 온라인의 경기 기록을 분석하고, 다음 경기에서 확인할 플레이와 스쿼드 선택지를 제안합니다.
 
-FC Habit Lab identifies repeat loss patterns and provides action cards with tactic guidance.
+| 이용자가 하고 싶은 일 | 기능 |
+| --- | --- |
+| 최근에 왜 졌는지, 무엇을 먼저 고칠지 보고 싶다 | 팀·선수·경기별 분석과 맞춤 코칭에서 기록과 다음 경기의 점검 항목을 봅니다. |
+| 특정 선수나 전술을 바로 비교하고 싶다 | COACH톡으로 시즌·강화 카드를 비교하거나 원하는 포메이션과 플레이스타일을 묻습니다. |
+| 예산과 특성을 맞춘 공격진을 찾고 싶다 | 포메이션·BP·강화·특성·팀컬러를 지정해 조합을 찾습니다. |
+| 현재 팀에서 한 자리를 업그레이드하고 싶다 | 공개 피드를 연결한 뒤 후보의 기준가, 급여, 능력치, 팀컬러 차이를 비교합니다. |
+| 랭커와 내 플레이의 차이, 바꾸기 전후의 기록이 궁금하다 | 공식경기 랭커 평균과 영역별 기록을 비교하거나 기준 경기를 골라 전후 변화를 확인합니다. |
+| 내 예산으로 살 만한 웹샵 조합을 보고 싶다 | 원화·FC·MP 예산과 공식 상품 한도를 기준으로 확정 BP와 확인된 보상의 기댓값을 비교합니다. |
 
-## Scope
+## 판단의 근거
 
-- Match types: official(50), friendly(52), fully separated.
-- Loop: diagnosis -> action recommendation -> experiment tracking.
-- No server DB; SQLite file is source of truth.
+- 기록에 따른 제안에는 관측값과 표본을 함께 보여줍니다. 공개 피드의 저장 설정, 개인 경기 지표, FSL 전술의 출처는 구분해 표시합니다.
+- FSL에서 해당 포메이션의 설정을 확인하지 못하면 공식 가이드와 포지션 배치를 근거로 팀·개인 전술을 제안합니다. 적용 뒤 확인할 지표도 함께 제시합니다.
+- 비교 결과에는 시세와 급여, 포지션에 맞는 능력치, 확인된 특성을 포함합니다. 웹샵 추천은 확인 가능한 보상과 기준가에 따라 달라집니다.
 
-## Success criteria
-
-- User can complete one cycle:
-  1. run diagnosis for selected match type/window
-  2. review top 3 issues/actions
-  3. register experiment
-  4. view before/after evaluation
-
-## Non-goals (v1)
-
-- Real-time ingestion streaming
-- Full tactic optimizer with simulation
-- LLM-dependent scoring decisions
-
+[화면 흐름](UIWireframe.md) · [데이터 명세](DataSpec.md) · [서비스 사용자 가이드](https://fcoach.fun/guide)

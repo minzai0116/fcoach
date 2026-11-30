@@ -1,0 +1,44 @@
+# COACH톡 모델 및 갱신 작업
+
+## 모델 연결
+
+브라우저는 Vercel API에 요청합니다. API는 모델이 필요한 질문만 인증된 Cloudflare Worker로 보냅니다. Worker의 `/api/chat`은 Workers VPC Tunnel을 거쳐 맥미니의 내부 Ollama로 전달됩니다. 웹은 모델 서버에 직접 연결하지 않습니다. [Cloudflare Workers VPC 터널](https://developers.cloudflare.com/workers-vpc/configuration/tunnel/) · [Ollama FAQ](https://docs.ollama.com/faq)
+
+| API 설정 | 용도 |
+| --- | --- |
+| `HABIT_LAB_ENABLE_SQUAD_SCOUT=1`, `HABIT_LAB_ENABLE_REMOTE_SCOUT_COACH=1` | 운영 COACH톡 API 활성화 |
+| `HABIT_LAB_SCOUT_MODEL_TRANSPORT=ollama`, `HABIT_LAB_SCOUT_MODEL_NAME=qwen3.5:4b` | Ollama 호출 방식과 모델 |
+| `HABIT_LAB_SCOUT_MODEL_URL` | 인증된 Worker의 HTTPS 기본 주소. API에서 `/api/chat`을 붙입니다. |
+| `HABIT_LAB_SCOUT_ACCESS_CLIENT_ID`, `HABIT_LAB_SCOUT_ACCESS_CLIENT_SECRET` | Worker에서 검증하는 서버 인증 값 |
+| `REDIS_URL`, `HABIT_LAB_REQUIRE_SHARED_COACH_STATE=1` | 요청 제한, 모델 동시 처리 한도, 검색·대화 상태 공유 |
+| `HABIT_LAB_CACHE_NAMESPACE` | Redis 키 접두사. Preview와 운영의 저장 공간을 구분합니다. |
+
+- 운영과 Preview의 모델 인증 값과 Redis 연결을 분리합니다. Worker는 인증과 경로를 확인한 뒤 요청을 전달합니다.
+- 모델과 터널은 사용자 LaunchAgent로 실행합니다. 내부 Ollama는 루프백에서 수신하고, 모델 예열은 [예열 스크립트](../scripts/warm_scout_model.sh)로 실행합니다.
+- API의 모델 슬롯은 최대 4개입니다. 맥미니는 2개를 병렬 처리하고 2개까지 대기시킵니다. 실제 호출 동작은 [추론 모듈](../apps/api/app/services/scout_inference.py)에서 확인합니다.
+- 장애 중에는 `HABIT_LAB_SCOUT_MODEL_DISABLED=1` 또는 해당 Redis 환경의 `scout-model:disabled` 키로 모델 호출을 중단할 수 있습니다. 접두사를 쓰는 환경에서는 해당 접두사가 포함된 키를 사용합니다.
+- 전원 복구로 맥미니가 시동된 뒤에도 FileVault 잠금 해제와 사용자 로그인 세션이 필요합니다. 로그인 뒤 LaunchAgent, Worker 경로, 실제 COACH톡 요청을 차례로 확인합니다.
+
+## 데이터 갱신
+
+| 자료 | 실행 방식 | 운영 확인 |
+| --- | --- | --- |
+| 웹샵 상품·수수료 쿠폰 | [웹샵 갱신](../scripts/refresh_scout_shop.py)을 15분마다 실행합니다. 공식 쿠폰 공지는 해당 작업에서 한 시간 간격으로 확인합니다. | `/internal/scout-shop/snapshot` 발행 성공과 웹샵 답변의 기준 시각을 비교합니다. |
+| 랭커 평균 | [랭커 발행](../apps/api/scripts/publish_ranker_benchmark.py)을 매일 새벽 4시에 실행하고 실패 시 시간 단위로 재시도합니다. 당일 이미 성공했으면 건너뜁니다. | `/internal/rankers/snapshot` 발행 성공, 랭커 비교의 표본과 갱신 시각을 봅니다. |
+| 공격진 시세 | [시세 갱신](../scripts/refresh_attack_market.py)이 분 단위로 대상 조건이 있는지 확인합니다. 서버가 최근 요청이 있었던 조건을 배정하면 해당 조건의 시세를 조회해 발행합니다. | `/internal/attack-market` 발행 로그와 운영 검색의 `timings_ms`를 확인합니다. 발행량과 시세 사용 기한은 [시세 스냅샷 코드](../apps/api/app/services/attack_market.py)를 따릅니다. |
+
+발행용 값은 갱신 작업의 키 파일과 운영 API에 보관합니다. API는 각 작업에 대응하는 `HABIT_LAB_SHOP_PUBLISH_KEY`, `HABIT_LAB_RANKER_PUBLISH_KEY`, `HABIT_LAB_ATTACK_MARKET_PUBLISH_KEY`로 발행을 검증한 뒤 Redis를 갱신합니다.
+
+웹샵 발행 작업은 `HABIT_LAB_SHOP_PRODUCTION_PUBLISH_URL`과 `HABIT_LAB_SHOP_PRODUCTION_PUBLISH_KEY_FILE`을 사용합니다. 랭커 스크립트와 공격진 시세 스크립트의 인수는 해당 스크립트에서 확인합니다.
+
+## 모델 성능 검증
+
+보호된 Preview 주소의 모델 왕복 시간을 측정합니다. API와 실행 환경에 같은 `HABIT_LAB_SCOUT_BENCHMARK_KEY`를 설정하고, Preview 보호 우회가 필요하면 실행 환경에 `VERCEL_AUTOMATION_BYPASS_SECRET`도 설정합니다. [벤치마크 스크립트](../scripts/benchmark_scout_coach.py)
+
+```bash
+python3 scripts/benchmark_scout_coach.py \
+  --base-url "$FCOACH_API_PREVIEW_URL" \
+  --concurrency 1 2 4 6 --output /tmp/fcoach-coach-benchmark.json
+```
+
+첫 호출과 재호출의 모델 왕복 시간·동시 요청 p95·실패율을 구분합니다. 이후 일반 COACH톡 경로에서 선수 비교와 전술 질문을 보내 외부 데이터 조회와 화면 표시까지 걸리는 시간을 확인합니다.

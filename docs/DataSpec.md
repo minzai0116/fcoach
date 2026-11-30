@@ -1,34 +1,36 @@
-# Data Spec (SQLite-first)
+# 데이터 명세
 
-## Source
+## 원천별로 제공하는 것
 
-- Nexon Open API:
-  - `/fconline/v1/id`
-  - `/fconline/v1/user/match`
-  - `/fconline/v1/match-detail`
+| 원천 | 제공되는 데이터 | 해석할 때 유의할 점 |
+| --- | --- | --- |
+| [Nexon Open API](https://openapi.nexon.com/) | 구단주 식별자, 경기 목록·상세, 팀·선수 경기 기록 | 제공된 성공·시도와 슈팅 좌표를 사용합니다. 패스 방향과 크로스 시도처럼 제공되지 않는 기록은 미확인으로 남깁니다. |
+| [FC 온라인 데이터센터](https://fconline.nexon.com/datacenter)·공개 스쿼드 피드 | 선수 카드 등록 정보·기준가, 랭커 목록, 공개 피드에 저장된 스쿼드와 설정 | 카드 기준가는 시점별 참고값입니다. 피드의 저장 설정을 과거 경기에 사용했는지나 특성·코치가 발동했는지는 확인할 수 없습니다. |
+| [FSL 공식 사이트](https://esports.fconline.nexon.com/FSL) | 출처가 확인되는 경기 전술 | 확인된 포메이션과 팀 설정을 표시합니다. 경기별 크로스·헤딩 성과는 보유한 전술 자료만으로 계산할 수 없습니다. |
+| [넥슨 공식 웹샵](https://shop.fconline.nexon.com/)·공식 공지 | 상품, 판매 기간, 구매 한도와 공개된 보상·쿠폰 정보 | 기댓값은 확인된 보상과 기준가를 토대로 계산합니다. 실제 선수팩 개봉 결과나 판매 대금은 달라질 수 있습니다. |
 
-## Tables
+## 경기 표본과 집계
 
-### `matches_raw`
-- Stores minimal raw match payload by `ouid + match_type + match_id`.
-- De-dup by `UNIQUE(match_id, payload_hash)`.
+- 기본 분석은 공식경기·공식 친선을 합친 최신 최대 30경기를 사용합니다. 별도로 고른 모드와 범위의 결과에는 실제 선택된 경기를 기록합니다.
+- 선수 기록은 카드 ID·강화·등록 포지션이 같은 경기끼리 묶습니다. 비율은 성공 합계 ÷ 시도 합계로 계산하며, 시도가 0이거나 원천 누락으로 계산할 수 없으면 값은 `null`입니다.
+- 팀 패스 유형을 개별 선수에게 배분하지 않습니다. 슈팅 좌표는 확인된 이벤트만 표시하며, 경기 결과의 득점과 슈팅으로 넣은 득점은 용도에 따라 별도 사용합니다.
+- 랭커 비교는 공식경기 랭커의 실제 경기로 만든 평균과 비교합니다. 선수의 이전 경기 기록을 비교할 때는 같은 모드끼리 대조합니다. 전후 비교는 기준 경기로 나눈 두 구간의 관측값을 비교합니다. [비교·집계 방식](comparison-methods.md)
 
-### `user_metrics_snapshot`
-- Stores computed metrics per `ouid/match_type/window`.
-- Includes KPI JSON and issue score JSON.
+## SQLite 저장
 
-### `action_cards`
-- Top action cards generated from issue ranking.
-- Includes evidence, tactic direction, and optional tactic delta.
+| 테이블 | 저장 역할 |
+| --- | --- |
+| `matches_raw` | 구단주·모드별 경기 원본과 응답 해시 |
+| `user_lookup_cache`, `official_rankers` | 닉네임 검색 결과와 공식 랭커 원천 자료 |
+| `user_metrics_snapshot`, `action_cards` | 경기 표본으로 계산한 지표 요약과 교정 제안 |
+| `experiment_runs`, `experiment_eval` | 기존 실험 API에서 사용하는 기록 |
+| `analytics_events` | 로컬 저장을 사용하는 경우의 익명 이용 이벤트 |
 
-### `experiment_runs`
-- Stores user-selected action run metadata.
-- Lifecycle status: `running` or `completed`.
+`NEXON_API_DATA_TTL_DAYS`는 최대 30일로 제한됩니다. 기간이 지난 경기 원본·닉네임 조회·공식 랭커 자료를 정리하며 같은 기간을 넘긴 분석·코칭 상세 JSON도 비웁니다. 실제 보관 경계와 테이블 정의는 [SQLite 코드](../apps/api/app/db.py)를 참고하세요.
 
-### `experiment_eval`
-- Stores before/after metric windows and deltas.
+## Redis와 운영 저장
 
-## Match type policy
-
-- Official and friendly are never aggregated together in one snapshot.
-
+- 인스턴스 간 조회 캐시·요청 제한·락을 공유합니다. COACH톡 문맥과 분석 참조 키의 TTL은 30분입니다.
+- 웹샵·랭커 스냅샷을 백그라운드에서 발행합니다. 공격진 시세는 인기 검색 조건의 조회 묶음을 유효 기간 동안 재사용합니다.
+- Vercel의 SQLite 파일은 인스턴스에 종속됩니다. 운영의 공유 결과와 상태는 Redis에서 읽으며, 장기 데이터 보관이 필요한 배포에는 별도 영속 저장소가 필요합니다.
+- 이용 이벤트 항목과 보고 기준은 [이용 집계 기준](analytics-measurement.md)을 참고하세요.
