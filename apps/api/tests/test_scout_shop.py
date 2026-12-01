@@ -80,6 +80,49 @@ class ScoutShopTest(TestCase):
         self.assertIsNone(repeat['ingame']['expected'])
         self.assertNotIn('ingame', owned)
 
+    def test_black_festa_counts_crossed_bonuses_and_excludes_previous_rewards(self):
+        from app.services import scout_shop_black_festa as festa
+
+        quote = festa.estimate(30, 20)
+        self.assertEqual((quote['entries'], quote['bonus_fc'], quote['minimum_fc'], quote['expected_fc']),
+                         (50, 4000, 4300, 4685.71))
+        self.assertEqual([r['entries'] for r in quote['milestones']], [25, 40])
+        self.assertEqual(quote['next_bonus'], {'entries': 55, 'fc': 2000, 'remaining': 5})
+        self.assertEqual(festa.estimate(10, 0)['bonus_fc'], 900)
+        self.assertIsNone(festa.estimate(1, 1400)['next_bonus'])
+        self.assertIn('51,000,000 BP', festa.answer('쓸돌 코인 30개', datetime(2026, 12, 31, tzinfo=shop.KST), 0))
+
+    def test_black_festa_is_included_in_forward_and_target_package_details(self):
+        now = datetime(2026, 12, 1, 20, tzinfo=shop.KST)
+        coin = '[블랙페스타] 쓸돌 코인'
+        rows = [
+            product(100, '1,000 FC', 10_000, currency='CASH', fc=1000),
+            {**product(101, '쓸돌 패키지', 1000, limit=1), 'components': [('BP 카드 3억', 1), (coin, 11)]},
+            {**product(102, '모바일 패키지', 1000, limit=1, currency='MC'), 'components': [('BP 카드 3억', 1), (coin, 11)]},
+        ]
+        self.pc_catalog.return_value = {'products': [
+            {**product('pc:single', '인게임 쓸돌 패키지', 9000, currency='CASH', limit=1),
+             'components': [('BP 카드 4억', 1), (coin, 16)], 'url': 'https://fconline.nexon.com/',
+             'start': now.isoformat(), 'end': (now + timedelta(days=30)).isoformat()}
+        ]}
+        with (patch.object(shop, 'datetime', wraps=datetime) as clock,
+              patch.object(shop, 'active_products', return_value=(rows, False, now.isoformat())),
+              patch.object(shop, '_published_sources', return_value={}), patch.object(shop, 'probability_index', return_value={}),
+              patch.object(shop, 'available_special_shops', return_value=[])):
+            clock.now.return_value = now
+            rule = scout_coach.answer(None, None, '쓸돌 코인 30개 있고 누적 참여 20회야. 몇 FC 받아?')
+            self.assertIn('최소 4,300 FC', rule['answer'])
+            comparison = scout_coach.answer(None, None, '1만 9천 원으로 뭐 사?', rule['conversation'])['shop_comparison']
+            web, mixed = comparison['expected'], comparison['ingame']['expected']
+            self.assertEqual((web['expected_bp'], web['incomplete'], web['black_festa']['bonus_fc']), ('300000000', False, 2000))
+            self.assertEqual((mixed['expected_bp'], mixed['black_festa']['coins'], mixed['black_festa']['bonus_fc']),
+                             ('700000000', 27, 4000))
+            target = scout_coach.answer(None, None, '5억 BP 필요한데 얼마 현질해야 해?', rule['conversation'])['shop_comparison']['target']
+            self.assertEqual((target['options'][0]['paid_won'], target['options'][0]['plan']['black_festa']['coins']), (19_000, 27))
+            self.assertNotIn('black_festa', shop.shop_answer('1000 MC로 뭐 사?')['shop_comparison']['expected'])
+            clock.now.return_value = datetime(2026, 12, 31, tzinfo=shop.KST)
+            self.assertNotIn('black_festa', shop.shop_answer('1000 FC로 뭐 사?')['shop_comparison']['expected'])
+
     def test_membership_comparison_uses_grade_and_remaining_monthly_purchases(self):
         now = datetime.now(shop.KST)
         rows = [

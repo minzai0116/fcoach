@@ -24,6 +24,7 @@ from app.services.player_datacenter import BASE as DATACENTER, DatacenterError, 
 from app.services.player_names import player_name_catalog
 from app.services.scout_coupon_events import CACHE_KEY as COUPON_CACHE_KEY, TTL as COUPON_TTL, refresh_coupon_events, valid_routes
 from app.services.scout_currency import CURRENCY_ALIASES, PERIOD_GUIDE
+from app.services import scout_shop_black_festa as black_festa
 from app.services.scout_shop_ingame import active_ingame_products, ingame_catalog
 from app.services.scout_shop_market import RankedMarket
 from app.services.scout_shop_purchases import apply_purchase_reports, split_purchase_reports
@@ -127,7 +128,7 @@ def shop_target_followup(message: str) -> int | None:
 
 def shop_question(message: str) -> bool:
     text = message.replace(',', '').strip(' ?!.,')
-    return bool(_SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
+    return bool(black_festa.mentioned(text) or _SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
                 or (_TARGET_SPENDING.search(text) and (_TARGET_NOTATION.search(text) or re.search(r'\d\s*[경조억]', text)))
                 or (_WON.search(text) or _BALANCE.search(text)) and _BUY.search(text)
                 or _membership_request(text) or _MEMBERSHIP.search(text) and _MEMBERSHIP_CHANGE.search(text)
@@ -204,7 +205,7 @@ class Rewards:
     def prepare(self, names: set[str]) -> None:
         ranked, visited = {}, set()
         for _ in range(6):
-            by_key = {item_key(name): name for name in names}
+            by_key = {item_key(name): name for name in names if not black_festa.is_coin(name)}
             batch = {key: name for key, name in by_key.items() if key in self.index and key not in self.tables}
             if batch:
                 tables = _ODDS_POOL.map(lambda key: self._table(batch[key], self.index[key]), batch)
@@ -232,6 +233,8 @@ class Rewards:
         amount = _bp_amount(direct[1]) if direct else _bp_amount(name) if item_key(rating) == 'bp' else None
         if amount is not None:
             return Reward(amount, Decimal(amount))
+        if black_festa.is_coin(name):
+            return Reward(expected=Decimal(0))
         if '시뮬레이션권' in name and not re.search(r'\bBP\b|선수', name, re.I):
             return Reward(expected=Decimal(0))
         key = item_key(name)
@@ -353,7 +356,7 @@ def _best_pack_plan(products: list[tuple[dict, Reward]], fc_limit: int, use_expe
     return (cost, selection) if score > 0 else None
 
 
-def _plan(products, topups, funding, best, currency='FC', budget_unit='KRW', *, cash_products=(), cash_pick=None):
+def _plan(products, topups, funding, best, currency='FC', budget_unit='KRW', *, cash_products=(), cash_pick=None, festa_progress=None):
     if best is None and cash_pick is None:
         return None, set()
     spend, picks = best or (0, ())
@@ -374,6 +377,12 @@ def _plan(products, topups, funding, best, currency='FC', budget_unit='KRW', *, 
     lines.extend({'name': cash_products[i][0]['name'], 'quantity': count, 'unit_price': cash_products[i][0]['price'],
                   'channel': 'pc', 'url': cash_products[i][0]['url']} for i, count in cash_counts.items())
     reference = any(cash_products[i][0].get('reference_url') for i in cash_counts)
+    festa = {}
+    if festa_progress is not None:
+        coins = sum(n * black_festa.product_coins(products[i][0]) for i, n in counts.items())
+        coins += sum(n * black_festa.product_coins(cash_products[i][0]) for i, n in cash_counts.items())
+        if coins:
+            festa['black_festa'] = black_festa.estimate(coins, festa_progress)
     return ({'paid_won': paid + cash_spend if budget_unit == 'KRW' else 0, 'remaining_amount': available - spend, 'spent_amount': spend,
              **({'spent_cash': paid + cash_spend} if budget_unit == 'CASH' else {}),
              **({'direct_cash': cash_spend, 'topup_cash': paid} if cash_spend else {}),
@@ -382,19 +391,21 @@ def _plan(products, topups, funding, best, currency='FC', budget_unit='KRW', *, 
              'expected_bp': str(int(reward.expected)) if reward.expected is not None else None,
              'estimated': reward.estimated, 'incomplete': reward.partial or reference,
              **({'reference_terms': True} if reference else {}),
-             'items': lines, 'topups': [{'name': topups[i]['name'], 'quantity': n, 'unit_won': topups[i]['price'],
+             **festa, 'items': lines, 'topups': [{'name': topups[i]['name'], 'quantity': n, 'unit_won': topups[i]['price'],
                                          'url': shop_product_url(topups[i]['id'])} for i, n in sorted(charges.items())]}, reward.sources)
 
 
-def _retail_plans(rated, game_rated, topups, funding, budget, currency, budget_unit, *, estimate: bool):
+def _retail_plans(rated, game_rated, topups, funding, budget, currency, budget_unit, *, estimate: bool, festa_progress=None):
     if not game_rated:
-        web, sources = _plan(rated, topups, funding, _best_pack_plan(rated, funding[-1][1], estimate), currency, budget_unit)
+        web, sources = _plan(rated, topups, funding, _best_pack_plan(rated, funding[-1][1], estimate), currency, budget_unit,
+                             festa_progress=festa_progress)
         return web, None, sources
     web_frontier = _pack_frontier(rated, funding[-1][1], estimate)
     web_costs = [row[0] for row in web_frontier]
     funding_cash, funding_fc, _ = zip(*funding)
     web_cost, _, web_picks = web_frontier[-1]
-    web, sources = _plan(rated, topups, funding, (web_cost, web_picks) if web_cost else None, currency, budget_unit)
+    web, sources = _plan(rated, topups, funding, (web_cost, web_picks) if web_cost else None, currency, budget_unit,
+                         festa_progress=festa_progress)
 
     best = None
     for cash, game_bp, game_picks in _pack_frontier(game_rated, budget, estimate)[1:]:
@@ -405,11 +416,12 @@ def _retail_plans(rated, game_rated, topups, funding, budget, currency, budget_u
         if best is None or score > best[0]:
             best = (score, (fc, picks), (cash, game_picks))
     mixed, mixed_sources = _plan(rated, topups, funding, best[1], currency, budget_unit,
-                                 cash_products=game_rated, cash_pick=best[2]) if best else (None, set())
+                                 cash_products=game_rated, cash_pick=best[2],
+                                 festa_progress=festa_progress) if best else (None, set())
     return web, mixed, sources | mixed_sources
 
 
-def _target_retail_plans(rated, game_rated, topups, funding, budget, target):
+def _target_retail_plans(rated, game_rated, topups, funding, budget, target, *, festa_progress=None):
     web_frontier = _pack_frontier(rated, funding[-1][1], True)
     web_costs, web_values, _ = zip(*web_frontier)
     funding_cash, funding_fc, _ = zip(*funding)
@@ -424,18 +436,19 @@ def _target_retail_plans(rated, game_rated, topups, funding, budget, target):
         return (fc, picks) if fc else None, score
 
     web_pick, _ = pick(0, 0)
-    web, _ = _plan(rated, topups, funding, web_pick)
+    web, _ = _plan(rated, topups, funding, web_pick, festa_progress=festa_progress)
     best = None
     for cash, points, game_picks in _pack_frontier(game_rated, budget, True)[1:]:
         web_pick, score = pick(cash, points)
         if best is None or score > best[0]:
             best = score, web_pick, (cash, game_picks)
-    mixed, _ = _plan(rated, topups, funding, best[1], cash_products=game_rated, cash_pick=best[2]) if best else (None, set())
+    mixed, _ = _plan(rated, topups, funding, best[1], cash_products=game_rated, cash_pick=best[2],
+                     festa_progress=festa_progress) if best else (None, set())
     return web, mixed
 
 
-def _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards):
-    web, mixed = _target_retail_plans(rated, game_rated, topups, funding, budget, target)
+def _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards, *, festa_progress=None):
+    web, mixed = _target_retail_plans(rated, game_rated, topups, funding, budget, target, festa_progress=festa_progress)
     rows = [
         {'kind': kind, 'label': label, 'plan': plan, 'paid_won': plan['paid_won'], 'url': ''}
         for kind, label, plan in [('retail', '웹샵 패키지', web), ('ingame', '인게임 포함', mixed)] if plan
@@ -613,6 +626,10 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     sources = [{'title': '넥슨 공식 웹 상점', 'url': SHOP}]
     previous = previous or {}
     question, reports = split_purchase_reports(message)
+    now = datetime.now(KST)
+    asks_festa = black_festa.mentioned(question)
+    reported_progress = black_festa.reported_progress(question) if asks_festa else None
+    prior_festa = previous.get('black_festa_progress', 0) if reported_progress is None else reported_progress
     membership = _membership_request(question)
     tier = membership or previous.get('membership', 'none')
     membership_change = bool(_MEMBERSHIP.search(question) and _MEMBERSHIP_CHANGE.search(question))
@@ -642,8 +659,13 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
             and not (_WON.search(question) or _BALANCE.search(question) or _IMPLIED_WON.search(question))):
         parsed = previous.get('budget')
     if not parsed:
+        if asks_festa:
+            reply = {'answer': black_festa.answer(question, now, prior_festa),
+                     'sources': [{'title': black_festa.TITLE, 'url': black_festa.URL}]}
+            if reported_progress is not None and black_festa.active(now):
+                reply['shop_context'] = {**previous, 'black_festa_progress': reported_progress}
+            return reply
         if in_game and not (_WON.search(question) or _BALANCE.search(question)):
-            now = datetime.now(KST)
             catalog = _published_sources().get('ingame') or ingame_catalog(now)
             if url := catalog.get('notice_url'):
                 sources.append({'title': '넥슨 유료화 상품 판매 공지', 'url': url})
@@ -666,7 +688,6 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                     'sources': sources}
         return {'answer': '예산의 금액과 단위를 한 가지 알려주세요. “5,500 FC로 뭐 살까?”, “10만 MP로 뭐 살까?”, “3만 원이면 뭐 사?”처럼 적을 수 있어요.', 'sources': sources}
     unit, budget = parsed
-    now = datetime.now(KST)
     month = now.strftime('%Y-%m')
     prior_membership = previous.get('membership_purchases', {}) if previous.get('membership_month') == month else {}
     prior_counts = {**previous.get('purchases', {}), **prior_membership}
@@ -674,6 +695,12 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                                 'membership_month': month, 'membership_purchases': prior_membership}}
     charged = unit in ('KRW', 'CASH')
     currency = 'FC' if charged else unit
+    festa_progress = None
+    if black_festa.active(now):
+        if reported_progress is not None or 'black_festa_progress' in previous:
+            session['shop_context']['black_festa_progress'] = prior_festa
+        if currency == 'FC':
+            festa_progress = prior_festa
     result = {'budget_unit': unit, 'budget_amount': budget, 'spend_unit': currency,
               **({'budget_won': budget} if unit == 'KRW' else {}), 'checked_at': now.isoformat(timespec='seconds'),
               'guaranteed': None, 'expected': None, 'unpriced_count': 0, 'partial': False}
@@ -747,14 +774,16 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
               if p['components'] else rewards.item(p['name'])) for p in candidates + pc_candidates]
     rated, game_rated = rated[:len(candidates)], rated[len(candidates):]
     if target:
-        comparison = _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards)
+        comparison = _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards, festa_progress=festa_progress)
         sources.extend([{'title': '넥슨 공식 보상 정보', 'url': ODDS}, *(
             {'title': event[1], 'url': event[2]} for event in events if event[3])])
         return {**session, 'answer': '', 'sources': sources, 'shop_comparison': {**result, 'status': 'ready',
                 'partial': partial or any(reward.partial or reward.expected is None for _, reward in rated + game_rated),
                 'target': comparison}}
-    floor, pc_floor, floor_sources = _retail_plans(rated, game_rated, topups, funding, budget, currency, unit, estimate=False)
-    expected, pc_expected, expected_sources = _retail_plans(rated, game_rated, topups, funding, budget, currency, unit, estimate=True)
+    floor, pc_floor, floor_sources = _retail_plans(rated, game_rated, topups, funding, budget, currency, unit, estimate=False,
+                                                     festa_progress=festa_progress)
+    expected, pc_expected, expected_sources = _retail_plans(rated, game_rated, topups, funding, budget, currency, unit, estimate=True,
+                                                                festa_progress=festa_progress)
     # A known immediate BP payment cannot stand in for unpriced probabilistic rewards.
     if expected and expected['expected_bp'] == expected['guaranteed_bp'] and any(
             reward.expected is None or reward.partial for _, reward in rated):

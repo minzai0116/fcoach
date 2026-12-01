@@ -2,11 +2,16 @@ import { priceText } from "../../lib/formatScoutPrice";
 import styles from "./SquadScoutPanel.module.css";
 
 type ShopLine = { name: string; quantity: number; url?: string; unit_price?: number; channel?: "pc" };
+type BlackFesta = {
+  coins: number; prior_entries: number; entries: number; bonus_fc: number; minimum_fc: number; expected_fc: number;
+  milestones: { entries: number; fc: number }[]; next_bonus: { entries: number; fc: number; remaining: number } | null;
+  url: string; exchange_until: string; fc_until: string;
+};
 type Plan = {
   remaining_amount?: number; spent_amount?: number; spent_fc?: number; guaranteed_bp: string; expected_bp: string | null;
   paid_won?: number; spent_cash?: number; direct_cash?: number;
   reference_terms?: boolean;
-  estimated?: boolean; incomplete?: boolean; items: ShopLine[];
+  estimated?: boolean; incomplete?: boolean; items: ShopLine[]; black_festa?: BlackFesta;
 };
 const PACHINKO_MODES = { normal: "일반만", special: "스페셜만", mixed: "혼합" };
 type PachinkoStrategy = {
@@ -34,7 +39,7 @@ type ShopTarget = {
   target_bp: string; search_limit_won: number;
   options: { kind: string; label: string; paid_won: number; reaches_target: boolean; url: string;
     plan: { expected_bp: string; spent_fc?: number; guaranteed_bp?: string; incomplete?: boolean;
-      estimated?: boolean; items: ShopLine[]; strategy?: PachinkoStrategy["strategy"] } }[];
+      estimated?: boolean; items: ShopLine[]; strategy?: PachinkoStrategy["strategy"]; black_festa?: BlackFesta } }[];
 };
 export type MembershipTier = "none" | "silver" | "gold";
 export type ShopComparison = {
@@ -74,6 +79,22 @@ function meanBudgetText(box: ExchangeBox) {
 function exchangeBudgetText(box: ExchangeBox, amount: number) {
   const suffix = { KRW: "원", CASH: "캐시", FC: " FC" }[box.budget_unit];
   return number.format(amount) + suffix;
+}
+
+const eventDate = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric" });
+
+function BlackFestaReward({ reward }: { reward: BlackFesta }) {
+  const endDate = (until: string) => eventDate.format(Date.parse(until) - 1);
+  return <details className={styles.shopExtra}>
+    <summary>블랙 페스타 · 쓸돌 {number.format(reward.coins)}개 · <strong>평균 {number.format(Math.round(reward.expected_fc))} 기간제 FC</strong></summary>
+    <p>최소 {number.format(reward.minimum_fc)} FC · 누적 보너스 {number.format(reward.bonus_fc)} FC 포함</p>
+    <p>누적 참여 {number.format(reward.prior_entries)}회 → {number.format(reward.entries)}회</p>
+    {reward.milestones.length > 0 && <p>{reward.milestones.map(row =>
+      `${number.format(row.entries)}회 +${number.format(row.fc)} FC`).join(" · ")}</p>}
+    {reward.next_bonus && <p>다음 보너스 {number.format(reward.next_bonus.fc)} FC까지 코인 {number.format(reward.next_bonus.remaining)}개</p>}
+    <p>코인 참여 {endDate(reward.exchange_until)}까지 · 기간제 FC 사용 {endDate(reward.fc_until)}까지</p>
+    <a href={reward.url} target="_blank" rel="noreferrer">넥슨 블랙 페스타 안내 ↗</a>
+  </details>;
 }
 
 function ShopItems({ items }: { items: ShopLine[] }) {
@@ -198,6 +219,7 @@ function ShopTargetComparison({ target, data, onMembershipChange, disabled }: {
         <p>{row.reaches_target ? "목표 도달" : "목표 미달"} · 기대 BP {expectedText(row.plan)}</p>
         {row.plan.guaranteed_bp && row.plan.guaranteed_bp !== "0" && <p>즉시 확정 BP {priceText(row.plan.guaranteed_bp)}</p>}
         {row.plan.incomplete && <p>보상 또는 조건을 확인한 범위 기준</p>}
+        {row.plan.black_festa && <BlackFestaReward reward={row.plan.black_festa} />}
         <details><summary>구매 구성</summary><ShopItems items={row.plan.items} />
           {row.url && <a href={row.url} target="_blank" rel="noreferrer">공식 상점 ↗</a>}</details>
       </article>)}
@@ -276,6 +298,7 @@ export function ScoutShopComparison({ data, onMembershipChange, disabled }: {
                   <dd>{detail.text}{detail.text && detail.bp && " · "}{detail.bp && expectedText({ expected_bp: detail.bp, estimated: true })}</dd>
                 </div>)}
               </dl>}
+              {"black_festa" in plan && plan.black_festa && <BlackFestaReward reward={plan.black_festa} />}
               <details><summary>구매 구성{kind !== "retail" && "과 계산 기준"}</summary>
                 <ShopItems items={plan.items} />
                 {kind === "pachinko" && "strategies" in plan && plan.strategies && plan.strategies.length > 1 &&
@@ -294,10 +317,12 @@ export function ScoutShopComparison({ data, onMembershipChange, disabled }: {
       {data.ingame?.guaranteed && <details className={styles.shopExtra}>
         <summary>인게임 포함 즉시 확정 BP · {priceText(data.ingame.guaranteed.guaranteed_bp)}</summary>
         <ShopItems items={data.ingame.guaranteed.items} />
+        {data.ingame.guaranteed.black_festa && <BlackFestaReward reward={data.ingame.guaranteed.black_festa} />}
       </details>}
       {data.guaranteed && <details className={styles.shopExtra}>
         <summary>일반 패키지 즉시 확정 BP · {priceText(data.guaranteed.guaranteed_bp)}</summary>
         <ShopItems items={data.guaranteed.items} />
+        {data.guaranteed.black_festa && <BlackFestaReward reward={data.guaranteed.black_festa} />}
       </details>}
       {!!data.item_estimates?.length && <details className={styles.shopExtra}>
         <summary>일반 상품별 기댓값</summary>
