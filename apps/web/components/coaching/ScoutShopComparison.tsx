@@ -30,6 +30,12 @@ type ItemEstimate = { name: string; url: string; price?: number; price_fc?: numb
 type InGame = { notice_url?: string; pending: string[]; expected: Plan | null; guaranteed: Plan | null;
   items: { name: string; price: number; limit: number; end: string; components: [string, number][];
     expected_bp: string | null; incomplete: boolean; reference_url?: string | null; within_budget?: boolean }[] };
+type ShopTarget = {
+  target_bp: string; search_limit_won: number;
+  options: { kind: string; label: string; paid_won: number; reaches_target: boolean; url: string;
+    plan: { expected_bp: string; spent_fc?: number; guaranteed_bp?: string; incomplete?: boolean;
+      estimated?: boolean; items: ShopLine[]; strategy?: PachinkoStrategy["strategy"] } }[];
+};
 export type MembershipTier = "none" | "silver" | "gold";
 export type ShopComparison = {
   status: "ready" | "maintenance" | "unavailable" | "no_topup" | "no_products";
@@ -46,6 +52,7 @@ export type ShopComparison = {
   membership?: { tier: MembershipTier; available: boolean; url: string;
     used?: { fc: number; price: number; url: string }[] };
   exchange_only?: boolean;
+  target?: ShopTarget;
 };
 
 const number = new Intl.NumberFormat("ko-KR");
@@ -153,9 +160,57 @@ function InGameProducts({ data }: { data: InGame }) {
   </details>;
 }
 
+function ShopFundingSelect({ tier, onChange, disabled }: {
+  tier: MembershipTier; onChange: (tier: MembershipTier) => void; disabled?: boolean;
+}) {
+  return <label>충전 조건
+    <select value={tier} disabled={disabled} onChange={event => onChange(event.target.value as MembershipTier)}>
+      <option value="none">일반 충전</option><option value="silver">실버 멤버십</option><option value="gold">골드 이상 멤버십</option>
+    </select>
+  </label>;
+}
+
+function ShopTargetComparison({ target, data, onMembershipChange, disabled }: {
+  target: ShopTarget; data: ShopComparison; onMembershipChange?: (tier: MembershipTier) => void; disabled?: boolean;
+}) {
+  const lead = target.options[0];
+  const label = priceText(target.target_bp);
+  return <section className={styles.shopComparison} aria-label="목표 BP 예산 비교">
+    <div className={styles.shopHeading}>
+      <h3>{label}에 필요한 예산</h3>
+      <span>{checkedAt.format(new Date(data.checked_at))} 확인</span>
+    </div>
+    <div className={styles.shopFunding}>
+      <p>{lead?.reaches_target
+        ? <>비교한 방식 중 최소 <strong>{number.format(lead.paid_won)}원</strong> · {lead.label}</>
+        : lead
+          ? <>{number.format(target.search_limit_won)}원 이내에서 확인된 기댓값은 최대 <strong>{expectedText(lead.plan)}</strong>이에요.</>
+          : "목표 예산을 계산할 수 있는 판매 상품과 보상 정보를 확인하지 못했어요."}</p>
+      {data.membership && onMembershipChange && <ShopFundingSelect tier={data.membership.tier} onChange={onMembershipChange} disabled={disabled} />}
+    </div>
+    {data.membership?.tier !== "none" && data.membership?.available === false &&
+      <p>멤버십 상품을 확인할 수 없어 일반 충전으로 계산했어요.</p>}
+    {target.options.length > 0 && <div className={styles.shopPlans}>
+      {target.options.map((row, index) => <article className={styles.shopPlan} key={row.kind} data-leading={index === 0 && row.reaches_target}>
+        <div className={styles.shopCardHeading}><h4>{row.label}</h4>
+          {row.plan.strategy && <span>{PACHINKO_MODES[row.plan.strategy]}</span>}</div>
+        <strong className={styles.shopAmount}>{number.format(row.paid_won)}원</strong>
+        <p>{row.reaches_target ? "목표 도달" : "목표 미달"} · 기대 BP {expectedText(row.plan)}</p>
+        {row.plan.guaranteed_bp && row.plan.guaranteed_bp !== "0" && <p>즉시 확정 BP {priceText(row.plan.guaranteed_bp)}</p>}
+        {row.plan.incomplete && <p>보상 또는 조건을 확인한 범위 기준</p>}
+        <details><summary>구매 구성</summary><ShopItems items={row.plan.items} />
+          {row.url && <a href={row.url} target="_blank" rel="noreferrer">공식 상점 ↗</a>}</details>
+      </article>)}
+    </div>}
+    <p>보유 FC·BP 0 기준이에요. 선수팩은 판매 수수료 차감 전 기준가로 계산하며, 실제 획득 BP는 개봉 결과에 따라 달라져요.</p>
+  </section>;
+}
+
 export function ScoutShopComparison({ data, onMembershipChange, disabled }: {
   data: ShopComparison; onMembershipChange?: (tier: MembershipTier) => void; disabled?: boolean;
 }) {
+  if (data.target) return <ShopTargetComparison target={data.target} data={data}
+    onMembershipChange={onMembershipChange} disabled={disabled} />;
   const unit = data.spend_unit ?? "FC";
   const budget = number.format(data.budget_amount ?? data.budget_won ?? 0);
   const charged = data.budget_unit === "KRW" || data.budget_unit === "CASH" || data.budget_unit === undefined;
@@ -188,12 +243,7 @@ export function ScoutShopComparison({ data, onMembershipChange, disabled }: {
       {charged && <div className={styles.shopFunding}>
         <p>최대 <strong>{number.format(data.spend_budget ?? data.fc_budget ?? 0)} FC</strong>
           {data.membership?.tier === "none" || !data.membership?.available ? " · 일반 충전" : " · 멤버십 기준"}</p>
-        {data.membership && onMembershipChange && <label>충전 조건
-          <select value={data.membership.tier} disabled={disabled}
-            onChange={event => onMembershipChange(event.target.value as MembershipTier)}>
-            <option value="none">일반 충전</option><option value="silver">실버 멤버십</option><option value="gold">골드 이상 멤버십</option>
-          </select>
-        </label>}
+        {data.membership && onMembershipChange && <ShopFundingSelect tier={data.membership.tier} onChange={onMembershipChange} disabled={disabled} />}
       </div>}
       {data.membership && data.membership.tier !== "none" && <p className={styles.shopDiscounts}>
         {data.membership.available ? (data.membership.used?.length ?

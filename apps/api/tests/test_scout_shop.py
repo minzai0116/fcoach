@@ -111,6 +111,41 @@ class ScoutShopTest(TestCase):
             again = scout_coach.answer(None, None, '골드 멤버십 할인 적용', regular['conversation'])
             self.assertEqual(again['shop_comparison']['fc_budget'], 7280)
 
+    def test_target_bp_quotes_minimum_cash_and_supports_followups(self):
+        now = datetime.now(shop.KST)
+        rows = [
+            product(100, '1,000 FC', 10_000, currency='CASH', fc=1000),
+            product(101, '2,500 FC', 20_000, currency='CASH', fc=2500),
+            product(102, 'BP 카드 30억', 1000, limit=1),
+            product(103, 'BP 카드 24억', 700, limit=2),
+        ]
+        discount = {**product(104, '골드 할인 FC', 5000, currency='CASH', fc=1000, limit=1), 'membership_tier': 'gold'}
+        self.pc_catalog.return_value = {'products': [
+            {**product('pc:single', 'PC 전용 상자', 9000, currency='CASH', limit=1), 'components': [('BP 카드 45억', 1)],
+             'start': (now - timedelta(days=1)).isoformat(), 'end': (now + timedelta(days=1)).isoformat(),
+             'url': 'https://fconline.nexon.com/'}
+        ]}
+        with (patch.object(shop, 'active_products', return_value=(rows, False, now.isoformat())),
+              patch.object(shop, '_published_sources', return_value={}), patch.object(shop, 'probability_index', return_value={}),
+              patch.object(shop, 'available_special_shops', return_value=[]),
+              patch.object(shop, 'membership_topups', return_value=[discount])):
+            first = scout_coach.answer(None, None, '50억비피 필요한데 얼마 질러야됨?')
+            comparison = first['shop_comparison']['target']
+            self.assertEqual(comparison['target_bp'], '5000000000')
+            self.assertEqual([(row['kind'], row['paid_won']) for row in comparison['options']], [('ingame', 19_000), ('retail', 20_000)])
+            self.assertTrue(all(row['reaches_target'] for row in comparison['options']))
+            lowered = scout_coach.answer(None, None, '그럼 25억은?', first['conversation'])
+            self.assertEqual(lowered['shop_comparison']['target']['options'][0]['paid_won'], 9000)
+            gold = scout_coach.answer(None, None, '골드 멤버십 할인 적용', lowered['conversation'])
+            self.assertEqual(gold['shop_comparison']['target']['options'][0]['paid_won'], 5000)
+            capped = scout_coach.answer(None, None, '그럼 1조 5천억 BP는?', first['conversation'])
+            self.assertEqual(capped['shop_comparison']['target']['target_bp'], '1500000000000')
+            self.assertFalse(any(row['reaches_target'] for row in capped['shop_comparison']['target']['options']))
+            forward = scout_coach.answer(None, None, '3만원 현질하면 50억 BP 나와?', gold['conversation'])
+            self.assertNotIn('target', forward['shop_comparison'])
+            self.assertEqual(forward['shop_comparison']['budget_won'], 30_000)
+        self.assertIsNone(shop._target_bp('10억 BP 있고 50억까지 얼마 현질해야 해?'))
+
     def test_official_monthly_discount_product_requires_grade_and_end_date(self):
         page = BeautifulSoup('''
             <img alt="[멤버십할인] 5,000 (+400) FC">
@@ -449,6 +484,22 @@ class ScoutShopTest(TestCase):
         self.assertGreater(mixed_plan['special_draws'], 0)
         self.assertTrue(all(plan['spent_fc'] <= 14_290 for plan in result['strategies']))
         self.assertEqual(result['expected_bp'], max((plan['expected_bp'] for plan in result['strategies']), key=int))
+
+    def test_special_shop_target_uses_cheapest_eligible_ticket_plan(self):
+        state = {'SSS_ItemsList_1': [], 'SSS_ItemsList_2': [], 'ChangeItemInfo': []}
+        rewards = SimpleNamespace(item=lambda name: SimpleNamespace(expected=100))
+        normal = {'SSS': 100, 'A': 100}
+        special_items = {grade: 100 for grade in ('SSS', 'SS', 'S', 'A')}
+        with patch.object(special, '_best_items', side_effect=[normal, special_items]):
+            quote = special._sss_plan(state, 14_290, rewards, target_bp=200)
+        self.assertEqual((quote['strategy'], quote['spent_fc'], quote['expected_bp']), ('normal', 1980, '200'))
+
+        name = sources.item_key(special._KEY_BOX)
+        tables = {name: [[{'quantity': count, 'probability': count == 1} for count in (1, 3, 20, 800)]]}
+        rewards = SimpleNamespace(index={name: 'fixture'}, tables=tables, item=lambda name: SimpleNamespace(expected=100))
+        with patch.object(special, '_KEY_TRIALS', 4):
+            quote = special._key_plan({'initial_gauge': 0}, 20_000, rewards, target_bp=200)
+        self.assertEqual((quote['spent_fc'], quote['expected_bp']), (3180, '200'))
 
     def test_discounted_ticket_bundle_limit_applies(self):
         choices = (special.Bundle('할인', 90, 1, 1), special.Bundle('일반', 100, 1))

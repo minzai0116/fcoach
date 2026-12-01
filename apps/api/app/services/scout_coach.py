@@ -21,7 +21,7 @@ from app.services.scout_lineup import describe_lineup, lineup_question, parse_fo
 from app.services.scout_notices import mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
 from app.services.scout_game_guide import guide_answer
 from app.services.scout_review import build_review, review_choices
-from app.services.scout_shop import shop_answer, shop_question
+from app.services.scout_shop import shop_answer, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
 from app.services.scout_price import format_bp
 from app.services.scout_traits import advise_trait, trait_addition_question
@@ -344,9 +344,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if coupon := coupon_answer(message):
         return {**base, **coupon}
     shop = shop_question(message)
-    if shop or (conversation_key and not new_topic and reports_purchase(message)):
+    if shop or (conversation_key and not new_topic and (reports_purchase(message) or shop_target_followup(message))):
         previous_shop = None if new_topic else _load(conversation_key).get('shop')
-        if shop or previous_shop:
+        if shop or (previous_shop and (reports_purchase(message) or previous_shop.get('target_bp'))):
             reply = shop_answer(message, previous=previous_shop) if previous_shop else shop_answer(message)
             if shop_context := reply.pop('shop_context', previous_shop):
                 reply['conversation'] = _store({'shop': shop_context})

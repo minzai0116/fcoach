@@ -70,6 +70,12 @@ _BUY = re.compile(
 )
 _BP_CARD = re.compile(r'BP\s*카드\s*(.+?)(?:\s*BP)?$', re.I)
 _BP_NUMBER = re.compile(r'(\d+(?:\.\d+)?)\s*(경|조|억|만|천)?')
+_BP_TERM = r'\d+(?:\.\d+)?\s*(?:(?:[천백십]\s*)?[경조억만]|천)'
+_TARGET_AMOUNT = rf'(?:{_BP_TERM}\s*){{0,5}}(?:{_BP_TERM}|\d+(?:\.\d+)?)'
+_TARGET_NOTATION = re.compile(rf'(?<![a-z0-9.])(?:bp|비피)\s*[가를은는]?\s*({_TARGET_AMOUNT})|(?<![0-9.])({_TARGET_AMOUNT})\s*(?:bp(?![a-z])|비피)', re.I)
+_TARGET_LARGE = re.compile(rf'(?<![0-9.])({_TARGET_AMOUNT})(?![0-9.])')
+_TARGET_FOLLOWUP = re.compile(rf'(?:그럼\s*|그러면\s*|목표\s*)?(?:bp\s*)?({_TARGET_AMOUNT})\s*(?:bp|비피)?(?:\s*(?:은|는|이면|이라면|으로|로|필요해|필요한데|필요하면))?\s*[?!.]*', re.I)
+_TARGET_SPENDING = re.compile(r'현질|과금|(?:현금|캐시|넥슨캐시)\s*(?:얼마|충전|결제)|얼마(?:나)?\s*(?:더\s*)?(?:질러|지르|써|쓰|결제|충전)')
 _BP_UNITS = {'경': 10**16, '조': 10**12, '억': 10**8, '만': 10**4, '천': 1000, None: 1}
 _CARD_NAME = re.compile(r'(?:(?P<season>[A-Z0-9_]+)\s+)?(?P<name>.+?)\s+(?P<grade>[1-9]|1[0-3])\s*강', re.I)
 _TOLERANCE = Decimal('0.00000001')
@@ -94,9 +100,35 @@ def _membership_request(message: str) -> str | None:
     return _MEMBERSHIP_LEVELS[match[0].lower()] if match else None
 
 
+def _target_bp(message: str) -> int | None:
+    text = message.replace(',', '')
+    if not _TARGET_SPENDING.search(text):
+        return None
+    explicit = list(_TARGET_NOTATION.finditer(text))
+    amounts = [m[1] or m[2] for m in explicit]
+    amounts.extend(m[1] for m in _TARGET_LARGE.finditer(text) if re.search(r'[경조억]', m[1])
+                   and not any(m.start() < found.end() and found.start() < m.end() for found in explicit))
+    return _target_value(amounts[0]) if len(amounts) == 1 else None
+
+
+def _target_value(amount: str) -> int | None:
+    scale = {'천': 1_000, '백': 100, '십': 10}
+    text = re.sub(r'(\d+)\s*([천백십])\s*(?=[경조억만])',
+                  lambda match: str(int(match[1]) * scale[match[2]]), amount)
+    return _bp_amount(text)
+
+
+def shop_target_followup(message: str) -> int | None:
+    match = _TARGET_FOLLOWUP.fullmatch(message.replace(',', '').strip())
+    if not match or not re.search(r'[경조억]|bp|비피', message, re.I):
+        return None
+    return _target_value(match[1])
+
+
 def shop_question(message: str) -> bool:
     text = message.replace(',', '').strip(' ?!.,')
     return bool(_SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
+                or (_TARGET_SPENDING.search(text) and (_TARGET_NOTATION.search(text) or re.search(r'\d\s*[경조억]', text)))
                 or (_WON.search(text) or _BALANCE.search(text)) and _BUY.search(text)
                 or _membership_request(text) or _MEMBERSHIP.search(text) and _MEMBERSHIP_CHANGE.search(text)
                 or _BALANCE.fullmatch(text))
@@ -377,6 +409,49 @@ def _retail_plans(rated, game_rated, topups, funding, budget, currency, budget_u
     return web, mixed, sources | mixed_sources
 
 
+def _target_retail_plans(rated, game_rated, topups, funding, budget, target):
+    web_frontier = _pack_frontier(rated, funding[-1][1], True)
+    web_costs, web_values, _ = zip(*web_frontier)
+    funding_cash, funding_fc, _ = zip(*funding)
+
+    def pick(game_cash, game_bp):
+        fc_cap = funding_fc[bisect_right(funding_cash, budget - game_cash) - 1]
+        last = bisect_right(web_costs, fc_cap) - 1
+        index = min(last, bisect_left(web_values, target - game_bp))
+        fc, points, picks = web_frontier[index]
+        cash = game_cash + funding_cash[bisect_left(funding_fc, fc)]
+        score = (True, -cash, points + game_bp) if points + game_bp >= target else (False, points + game_bp, -cash)
+        return (fc, picks) if fc else None, score
+
+    web_pick, _ = pick(0, 0)
+    web, _ = _plan(rated, topups, funding, web_pick)
+    best = None
+    for cash, points, game_picks in _pack_frontier(game_rated, budget, True)[1:]:
+        web_pick, score = pick(cash, points)
+        if best is None or score > best[0]:
+            best = score, web_pick, (cash, game_picks)
+    mixed, _ = _plan(rated, topups, funding, best[1], cash_products=game_rated, cash_pick=best[2]) if best else (None, set())
+    return web, mixed
+
+
+def _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards):
+    web, mixed = _target_retail_plans(rated, game_rated, topups, funding, budget, target)
+    rows = [
+        {'kind': kind, 'label': label, 'plan': plan, 'paid_won': plan['paid_won'], 'url': ''}
+        for kind, label, plan in [('retail', '웹샵 패키지', web), ('ingame', '인게임 포함', mixed)] if plan
+    ]
+    funding_fc = [state[1] for state in funding]
+    for event in special_shop_plans(events, funding[-1][1], rewards, target_bp=target):
+        if plan := event['plan']:
+            paid, _, _ = funding[bisect_left(funding_fc, plan['spent_fc'])]
+            rows.append({'kind': event['kind'], 'label': event['label'], 'plan': plan, 'paid_won': paid, 'url': event['url']})
+    for row in rows:
+        row['reaches_target'] = int(row['plan']['expected_bp']) >= target
+    rows.sort(key=lambda row: (not row['reaches_target'], row['paid_won'] if row['reaches_target'] else
+                               -int(row['plan']['expected_bp']), row['paid_won']))
+    return {'target_bp': str(target), 'search_limit_won': budget, 'options': rows}
+
+
 def _market_day(now: datetime) -> str:
     # The daily Top X selection uses basis prices from the midnight-to-01:00 KST window.
     return (now - timedelta(hours=1)).date().isoformat()
@@ -542,6 +617,21 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     tier = membership or previous.get('membership', 'none')
     membership_change = bool(_MEMBERSHIP.search(question) and _MEMBERSHIP_CHANGE.search(question))
     parsed = _shop_budget(question)
+    target = None
+    target_shops = ()
+    if not parsed:
+        target = _target_bp(question)
+        if previous.get('target_bp'):
+            target = target or shop_target_followup(question)
+            if not target and (reports or membership or membership_change):
+                target = previous['target_bp']
+        if target:
+            parsed = ('KRW', _MAX_WON)
+            target_shops = tuple(kind for kind, pattern in [('keys', _KEY_TARGET), ('pachinko', _COIN_TARGET)]
+                                 if pattern.search(question))
+            if not target_shops and (shop_target_followup(question) or reports or membership or membership_change):
+                target_shops = previous.get('target_shops', ())
+
     if not membership and tier == 'none' and _MEMBERSHIP.search(question) and (membership_change or parsed):
         return {'answer': '멤버십 등급을 알려주세요. 예를 들어 “5만 원 골드 멤버십 할인 적용”이나 “실버 멤버십 할인 적용”이라고 물어보세요.',
                 'sources': sources}
@@ -571,13 +661,16 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                                                                     or _IMPLIED_WON.search(question))
                 and (targets := (bool(_KEY_TARGET.search(question)), bool(_COIN_TARGET.search(question)))) != (False, False)):
             return _exchange_answer(*targets, sources, tier)
+        if _TARGET_SPENDING.search(question) and re.search(r'bp|비피|[경조억]', question, re.I):
+            return {'answer': '필요한 BP를 한 가지 금액으로 알려주세요. “50억 BP 필요한데 얼마 현질해야 해?”처럼 물어보세요.',
+                    'sources': sources}
         return {'answer': '예산의 금액과 단위를 한 가지 알려주세요. “5,500 FC로 뭐 살까?”, “10만 MP로 뭐 살까?”, “3만 원이면 뭐 사?”처럼 적을 수 있어요.', 'sources': sources}
     unit, budget = parsed
     now = datetime.now(KST)
     month = now.strftime('%Y-%m')
     prior_membership = previous.get('membership_purchases', {}) if previous.get('membership_month') == month else {}
     prior_counts = {**previous.get('purchases', {}), **prior_membership}
-    session = {'shop_context': {'budget': parsed, 'purchases': previous.get('purchases', {}), 'membership': tier,
+    session = {'shop_context': {**({'target_bp': target, 'target_shops': target_shops} if target else {'budget': parsed}), 'purchases': previous.get('purchases', {}), 'membership': tier,
                                 'membership_month': month, 'membership_purchases': prior_membership}}
     charged = unit in ('KRW', 'CASH')
     currency = 'FC' if charged else unit
@@ -643,6 +736,9 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         return {**session, 'answer': info, 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     states = published.get('events')
     events = available_special_shops(now, limit, published=states) if currency == 'FC' else []
+    if target_shops:
+        events = [event for event in events if event[0] in target_shops]
+        candidates, pc_candidates = [], []
     rewards, missing_odds = _reward_catalog(published, now, load_index=bool(candidates or pc_candidates or any(event[3] for event in events)))
     partial = partial or missing_odds
     names = {name for p in candidates + pc_candidates for name, _ in (p['components'] or [(p['name'], 1)])}
@@ -650,6 +746,13 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     rated = [(p, _sum_rewards([(qty, rewards.item(name)) for name, qty in p['components']])
               if p['components'] else rewards.item(p['name'])) for p in candidates + pc_candidates]
     rated, game_rated = rated[:len(candidates)], rated[len(candidates):]
+    if target:
+        comparison = _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards)
+        sources.extend([{'title': '넥슨 공식 보상 정보', 'url': ODDS}, *(
+            {'title': event[1], 'url': event[2]} for event in events if event[3])])
+        return {**session, 'answer': '', 'sources': sources, 'shop_comparison': {**result, 'status': 'ready',
+                'partial': partial or any(reward.partial or reward.expected is None for _, reward in rated + game_rated),
+                'target': comparison}}
     floor, pc_floor, floor_sources = _retail_plans(rated, game_rated, topups, funding, budget, currency, unit, estimate=False)
     expected, pc_expected, expected_sources = _retail_plans(rated, game_rated, topups, funding, budget, currency, unit, estimate=True)
     # A known immediate BP payment cannot stand in for unpriced probabilistic rewards.

@@ -28,6 +28,7 @@ export function ScoutQuestionExamples({ hasFeed, hasAnalysis, hasCandidates, bus
     { label: "웹샵·쿠폰", examples: [
       ["보유 FC로 비교", "5500FC로 뭐 삼?"],
       ["현금 예산으로 비교", "30만 원이면 패키지, 열쇠 상점, 빠칭코 중 뭐가 좋아?"],
+      ["목표 BP로 예산 계산", "50억 BP 필요한데 얼마 현질해야 해?"],
       ["쿠폰 받는 곳", "30% 수쿠 어디서 얻어?"],
     ] },
     { label: "경기·업데이트", examples: [
