@@ -12,7 +12,7 @@ _PAST_PURCHASE = re.compile(
 _COUNTS = {'한': 1, '두': 2, '세': 3, '네': 4}
 _SEPARATOR = r'[;!。\n]|\?(?!strPid=)|(?<!\d),|,(?!\d)|\b(?:그리고|근데|참고로|대신)\s+'
 _CLAUSES = re.compile(r'\[[^\]\n]*\]|\([^\)\n]*\)|(?P<separator>' + _SEPARATOR + ')', re.I)
-_PRODUCT_PRICE = re.compile(r'(?<!\d)([\d,]+)\s*(FC|MC|MP)(?![a-z])', re.I)
+_PRODUCT_PRICE = re.compile(r'(?<!\d)([\d,]+)\s*(FC|MC|MP|CASH|(?:넥슨\s*)?캐시)(?![a-z])', re.I)
 _PRODUCT_ID = re.compile(r'(?:[?&]strPid=|상품번호\s*)(\d+)\b', re.I)
 _QUERY_END = re.compile(r'현질(?:하면|할건데|할 건데)|(?:추천|비교|계산)해\s*줘|(?:뭐|머)\s*살까\b|(?:원|마넌|마논|만넌|처넌)으로')
 _PAST_WORDS = re.compile(r'이미|벌써|전에')
@@ -57,7 +57,11 @@ def apply_purchase_reports(products: list[dict], counts: dict[str, int], reports
             matches = [row for row in products if row['id'] == int(pid[1])]
         else:
             price = _PRODUCT_PRICE.search(label)
-            pool = [row for row in products if row['price'] == int(price[1].replace(',', '')) and row['currency'] == price[2].upper()] if price else products
+            pool = products
+            if price:
+                currency = 'CASH' if price[2].endswith('캐시') else price[2].upper()
+                amount = int(price[1].replace(',', ''))
+                pool = [row for row in products if row['price'] == amount and row['currency'] == currency]
             detail = normalized(_PRODUCT_PRICE.sub('', label))
             details = (detail, re.sub(r'[은는을를도]$', '', detail))
             matches = [row for row in pool if any(len(hint) >= 3 and hint in normalized(row['name']) for hint in details)]

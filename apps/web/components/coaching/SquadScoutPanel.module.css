@@ -169,7 +169,7 @@
 .shopHeading h3, .shopPlan h4, .shopComparison p { margin: 0; }
 .shopHeading h3 { font-size: 1.08rem; }
 .shopHeading span, .shopComparison p, .shopPlan summary, .shopExtra { font-size: .81rem; color: #405a77; }
-.shopPlans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); gap: 8px; }
+.shopPlans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); align-items: start; gap: 8px; }
 .shopPlan { display: grid; gap: 6px; align-content: start; padding: 11px; min-width: 0; border: 1px solid #d9e4f2; border-radius: 10px; background: #fff; }
 .shopPlan[data-leading="true"] { border-color: #8db7eb; background: #edf5ff; }
 .shopCardHeading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 6px; }
@@ -182,7 +182,9 @@
 .shopDetails dd { margin: 0; font-weight: 700; }
 .shopItems { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .shopItems li { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 8px; font-size: .8rem; }
-.shopItems a, .shopPlan a { color: #21559a; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.shopItems a, .shopPlan a, .shopExtra a { color: #21559a; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.shopItems small { display: block; color: #405a77; }
+.shopInGameItem { display: grid; gap: 3px; padding-block: 8px; border-top: 1px solid #dbe6f4; }
 .shopPlan summary, .shopExtra summary { cursor: pointer; padding-block: 4px; }
 .shopPlan details > :not(summary), .shopExtra .shopItems { margin-top: 6px; }
 .shopPlan details > a { font-size: .8rem; }
@@ -192,15 +194,32 @@
 .pachinkoStrategies summary { min-height: 44px; box-sizing: border-box; }
 .pachinkoStrategies summary strong { margin-inline-start: 5px; color: #154b87; white-space: nowrap; }
 .pachinkoStrategies summary small { color: #38618f; }
-.shopExchanges { display: grid; gap: 8px; margin: 8px 0; padding: 0; list-style: none; }
-.shopExchanges li { display: grid; gap: 8px; min-width: 0; padding: 10px; border: 1px solid #dbe6f4; border-radius: 8px; background: #fff; }
-.shopExchangeTitle { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
-.shopExchangeTitle strong { color: #173654; overflow-wrap: anywhere; }
-.shopExchangeStats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr)); gap: 6px 12px; margin: 0; }
-.shopExchangeStats dt { font-size: .75rem; color: #405a77; }
-.shopExchangeStats dd { margin: 0; font-weight: 700; color: #153e6e; }
-.shopExchangeStats small { display: block; font-weight: 400; color: #405a77; }
-.shopExchanges .shopExchangeNearby { padding: 6px 8px; border-radius: 5px; background: #edf4ff; color: #194577; }
+.shopBoxPanel { min-width: 0; border: 1px solid #d9e4f2; border-radius: 10px; background: #fff; }
+.shopBoxPanel > summary { min-height: 44px; padding: 10px 11px; color: #194577; cursor: pointer; }
+.shopBoxPanel > summary span { margin-inline-start: 7px; font-size: .78rem; color: #405a77; }
+.shopBoxPanel > .shopExtra { padding: 6px 11px 8px; border-top: 1px solid #e2eaf5; }
+.shopExchanges { width: 100%; border-collapse: collapse; font-size: .82rem; color: #173654; }
+.shopExchanges :is(th, td) { padding: 8px 10px; text-align: start; vertical-align: middle; }
+.shopExchanges thead { background: #f1f6fd; color: #405a77; }
+.shopExchanges thead th { font-size: .74rem; }
+.shopExchanges tbody + tbody { border-top: 1px solid #e2eaf5; }
+.shopExchanges tbody th { width: 43%; overflow-wrap: anywhere; font-weight: 600; }
+.shopExchanges tbody td { color: #154b87; font-variant-numeric: tabular-nums; }
+.shopExchanges tbody td > span { display: none; }
+.shopExchanges small { display: block; margin-top: 2px; color: #405a77; font-size: .73rem; font-weight: 400; }
+.shopExchanges .shopExchangeExtra td { padding-top: 0; }
+.shopExchangeNearby { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 9px; padding: 6px 8px; border-radius: 5px; background: #edf4ff; color: #194577; }
+.shopExchangeNearby small { margin: 0; }
+@media (max-width: 660px) {
+  .shopExchanges, .shopExchanges tbody { display: block; }
+  .shopExchanges thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .shopExchanges tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 9px 10px; }
+  .shopExchanges[data-chance="false"] tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shopExchanges tbody th, .shopExchanges .shopExchangeExtra td { grid-column: 1 / -1; width: auto; }
+  .shopExchanges tbody :is(th, td) { padding: 0; }
+  .shopExchanges tbody td > span { display: block; margin-bottom: 2px; color: #405a77; font-size: .72rem; }
+  .shopExchanges tbody .shopExchangeExtra { padding-top: 0; }
+}
 .chatFooter { border-top: 1px solid #dce7f4; background: #fff; padding: 10px clamp(12px, 3vw, 25px) 3px; }
 .coachForm { display: grid; gap: 6px; }
 .coachForm > div { display: flex; align-items: center; gap: 7px; min-width: 0; border: 1px solid #bccfe4; border-radius: 15px; padding: 4px; }

@@ -1,9 +1,11 @@
 import { priceText } from "../../lib/formatScoutPrice";
 import styles from "./SquadScoutPanel.module.css";
 
-type ShopLine = { name: string; quantity: number; url?: string; unit_fc?: number };
+type ShopLine = { name: string; quantity: number; url?: string; unit_price?: number; channel?: "pc" };
 type Plan = {
   remaining_amount?: number; spent_amount?: number; spent_fc?: number; guaranteed_bp: string; expected_bp: string | null;
+  paid_won?: number; spent_cash?: number; direct_cash?: number;
+  reference_terms?: boolean;
   estimated?: boolean; incomplete?: boolean; items: ShopLine[];
 };
 const PACHINKO_MODES = { normal: "일반만", special: "스페셜만", mixed: "혼합" };
@@ -24,6 +26,9 @@ type Special = {
     details: { label: string; text?: string; bp?: string }[] } | null;
 };
 type ItemEstimate = { name: string; url: string; price?: number; price_fc?: number; expected_bp: string; estimated: boolean; incomplete: boolean };
+type InGame = { notice_url?: string; pending: string[]; expected: Plan | null; guaranteed: Plan | null;
+  items: { name: string; price: number; limit: number; end: string; components: [string, number][];
+    expected_bp: string | null; incomplete: boolean; reference_url?: string | null; within_budget?: boolean }[] };
 export type ShopComparison = {
   status: "ready" | "maintenance" | "unavailable" | "no_topup" | "no_products";
   budget_won?: number; checked_at: string; fc_budget?: number;
@@ -35,6 +40,7 @@ export type ShopComparison = {
   item_estimates?: ItemEstimate[];
   special?: Special[];
   retail_scope?: "web"; retail_scope_url?: string;
+  ingame?: InGame;
   exchange_only?: boolean;
 };
 
@@ -49,9 +55,16 @@ function expectedText(result: { expected_bp: string | null; estimated?: boolean 
   return "약 " + priceText(String(((amount + unit / 2n) / unit) * unit));
 }
 
+function meanBudgetText(box: ExchangeBox) {
+  const step = box.budget_unit === "KRW" ? 1000 : 10;
+  const unit = box.budget_unit === "KRW" ? "원" : " FC";
+  return `약 ${number.format(Math.round(box.mean_budget / step) * step)}${unit}`;
+}
+
 function ShopItems({ items }: { items: ShopLine[] }) {
-  return <ul className={styles.shopItems}>{items.map(item => <li key={item.url || item.name}>
-    {item.url ? <a href={item.url} target="_blank" rel="noreferrer">{item.name}</a> : <span>{item.name}</span>}
+  return <ul className={styles.shopItems}>{items.map(item => <li key={item.name}>
+    <div>{item.url ? <a href={item.url} target="_blank" rel="noreferrer">{item.name}</a> : <span>{item.name}</span>}
+      {item.channel === "pc" && <small>PC 인게임 · {number.format(item.unit_price ?? 0)}캐시</small>}</div>
     <span>{number.format(item.quantity)}개</span>
   </li>)}</ul>;
 }
@@ -78,28 +91,54 @@ function ExchangeBoxes({ event, expanded }: { event: Special; expanded?: boolean
   const boxes = event.exchange_boxes;
   if (!boxes?.length) return null;
   const currency = event.kind === "keys" ? "열쇠" : "프리미엄 코인";
-  return <details className={styles.shopExtra} open={expanded || boxes.some(box => box.nearby) || undefined}>
-    <summary>{event.label} 교환 상자별 기댓값·비용</summary>
-    {event.exchange_note && <p>{event.exchange_note}</p>}
-    <ul className={styles.shopExchanges}>{boxes.map(box => <li key={box.name}>
-      <div className={styles.shopExchangeTitle}><strong>{box.name.replace(/^\[열쇠 \d+개\]\s*/, "")}</strong>
-        <span>{currency} {number.format(box.cost)}개{box.limit !== null && ` · 최대 ${number.format(box.limit)}회`}{box.quantity > 1 && ` · ${box.quantity}개 지급`}</span>
-      </div>
-      <dl className={styles.shopExchangeStats}>
-        <div><dt>상자 1개 기댓값</dt><dd>{expectedText({ ...box, estimated: true })}{box.expected_bp && box.incomplete && <small>확인된 보상 기준</small>}</dd></div>
-        <div><dt>첫 교환 평균 필요 예산</dt><dd>약 {number.format(box.mean_budget)}{box.budget_unit === "KRW" ? "원" : " FC"}</dd></div>
-        {box.reach_pct !== undefined && <div><dt>현재 예산으로 교환할 확률</dt><dd>{number.format(box.reach_pct)}%</dd></div>}
-      </dl>
-      {box.nearby && <p className={styles.shopExchangeNearby}>
-        {number.format(box.nearby.extra_won)}원 추가하면 총 {number.format(box.nearby.total_won)}원에서 교환 확률 {number.format(box.nearby.reach_pct)}%
-        {box.nearby.expected_box_gain_bp && Number(box.nearby.expected_box_gain_bp) > 0 && <>
-          {" · 첫 상자의 기대 BP 증가분 "}{expectedText({ expected_bp: box.nearby.expected_box_gain_bp, estimated: true })}
-        </>}
-      </p>}
-    </li>)}</ul>
-    <p>평균은 필요한 개봉 횟수를 채우는 최소 구매 예산 기준이에요.{boxes.some(box => box.nearby) &&
-      " 추가 예산은 교환 확률 50%에 처음 도달하는 경우를 보여줘요."}</p>
-    <a href={event.url} target="_blank" rel="noreferrer">공식 교환소 안내 ↗</a>
+  const showChance = boxes.some(box => box.reach_pct !== undefined);
+  const hasNearby = boxes.some(box => box.nearby);
+  return <details className={styles.shopBoxPanel} open={expanded || undefined}>
+    <summary><strong>{event.label} 교환 상자</strong><span>{boxes.length}종{hasNearby && " · 추가 예산 비교"}</span></summary>
+    <table className={styles.shopExchanges} data-chance={showChance} aria-label={`${event.label} 상자 비교`}>
+      <thead><tr><th scope="col">교환 상자</th><th scope="col">상자당 기대 BP</th><th scope="col">첫 교환 평균 비용</th>
+        {showChance && <th scope="col">내 예산 교환 확률</th>}</tr></thead>
+      {boxes.map(box => <tbody key={box.name}><tr>
+        <th scope="row"><strong>{box.name.replace(/^\[열쇠 \d+개\]\s*/, "").replace(/\s*\(\d{1,2}\.\d{1,2}\)$/, "")}</strong>
+          <small>{currency} {number.format(box.cost)}개{box.limit !== null && ` · 최대 ${box.limit}회`}{box.quantity > 1 && ` · ${box.quantity}개 지급`}</small></th>
+        <td><span aria-hidden="true">기대 BP</span><strong>{expectedText({ ...box, estimated: true })}</strong>
+          {box.expected_bp && box.incomplete && <small>확인된 보상</small>}</td>
+        <td><span aria-hidden="true">평균 비용</span><strong>{meanBudgetText(box)}</strong></td>
+        {showChance && <td><span aria-hidden="true">교환 확률</span><strong>{box.reach_pct === undefined ? "—" : `${number.format(box.reach_pct)}%`}</strong></td>}
+      </tr>{box.nearby && <tr className={styles.shopExchangeExtra}><td colSpan={showChance ? 4 : 3}>
+        <div className={styles.shopExchangeNearby}>
+          <strong>+{number.format(box.nearby.extra_won)}원</strong>
+          <span>교환 확률 <b>{number.format(box.reach_pct ?? 0)}% → {number.format(box.nearby.reach_pct)}%</b></span>
+          <small>총 {number.format(box.nearby.total_won)}원{box.nearby.expected_box_gain_bp && Number(box.nearby.expected_box_gain_bp) > 0 &&
+            ` · 첫 상자 기대 BP +${expectedText({ expected_bp: box.nearby.expected_box_gain_bp, estimated: true }).replace(/^약 /, "")}`}</small>
+        </div>
+      </td></tr>}</tbody>)}
+    </table>
+    <details className={styles.shopExtra}><summary>계산 기준과 출처</summary>
+      {event.exchange_note && <p>{event.exchange_note}</p>}
+      <p>평균은 필요한 개봉 횟수를 채우는 최소 구매 예산 기준이에요.{hasNearby &&
+        " 추가 예산은 교환 확률 50%에 처음 도달하는 금액이에요."}</p>
+      <a href={event.url} target="_blank" rel="noreferrer">넥슨 공식 교환소 ↗</a>
+    </details>
+  </details>;
+}
+
+function InGameProducts({ data }: { data: InGame }) {
+  if (!data.items.length && !data.pending.length) return null;
+  return <details className={styles.shopExtra}>
+    <summary>인게임 전용 상품{data.pending.length > 0 && ` · 조건 확인 대기 ${data.pending.length}종`}</summary>
+    {data.items.map(item => <div key={item.name} className={styles.shopInGameItem}>
+      <strong>{item.name}</strong>
+      <p>{number.format(item.price)}캐시 · {item.limit === 0 ? "이전 구매 반영" : item.reference_url ? "1회 구매 기준" : `${item.limit}회까지`} · {checkedAt.format(new Date(item.end))}까지</p>
+      {item.within_budget === false ? <p>현재 예산 초과</p> : item.limit > 0 &&
+        <p>상품당 {expectedText({ ...item, estimated: true })}{item.incomplete && " · 확인된 보상 기준"}</p>}
+      <ShopItems items={item.components.map(([name, quantity]) => ({ name, quantity }))} />
+      {item.reference_url && <a href={item.reference_url} target="_blank" rel="noreferrer">구성과 기간 참고 · FCGG ↗</a>}
+    </div>)}
+    {data.pending.map(name => <div className={styles.shopInGameItem} key={name}>
+      <strong>{name}</strong><p>공식 공지에서 PC 전용 판매를 확인했어요. 가격·구매 한도·구성품·판매 기간이 확인되면 예산 비교에 포함돼요.</p>
+    </div>)}
+    {data.notice_url && <a href={data.notice_url} target="_blank" rel="noreferrer">넥슨 유료화 상품 판매 공지 ↗</a>}
   </details>;
 }
 
@@ -111,7 +150,8 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
     ? data.budget_unit === "CASH" ? `${budget} 넥슨캐시 예산 비교` : `${budget}원 예산 비교`
     : `보유 ${budget} ${unit} 비교`;
   const categories = [
-    { label: "일반 패키지", kind: "retail", plan: data.expected, url: "" },
+    { label: data.ingame?.expected ? "웹샵 패키지" : "일반 패키지", kind: "retail", plan: data.expected, url: "" },
+    ...(data.ingame?.expected ? [{ label: data.ingame.expected.reference_terms ? "인게임 1회 포함" : "인게임 포함", kind: "ingame", plan: data.ingame.expected, url: data.ingame.notice_url ?? "" }] : []),
     ...(data.special ?? []),
   ];
   const highest = categories.reduce((best, row) => {
@@ -133,7 +173,7 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
     {data.exchange_only && <p>선수팩은 수수료 차감 전 데이터센터 기준가를 사용했어요.</p>}
     {data.status === "ready" && !data.exchange_only && <>
       {charged && <p>최대 <strong>{number.format(data.spend_budget ?? data.fc_budget ?? 0)} FC</strong> · 일반 충전 · 개인 할인 제외</p>}
-      {data.retail_scope === "web" && <p>일반 패키지는 공식 웹 상점 기준이에요. {data.retail_scope_url &&
+      {data.retail_scope === "web" && !data.ingame && <p>일반 패키지는 공식 웹 상점 기준이에요. {data.retail_scope_url &&
         <a href={data.retail_scope_url} target="_blank" rel="noreferrer">인게임 전용 상품 안내 ↗</a>}</p>}
       <div className={styles.shopPlans}>
         {categories.map(({ label, kind, plan, url }) => {
@@ -147,19 +187,21 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
             </div>
             {plan ? <>
               <strong className={styles.shopAmount}>{expectedText(plan)}</strong>
-              {"incomplete" in plan && plan.incomplete && <p>가치를 확인한 보상 기준</p>}
+              {"reference_terms" in plan && plan.reference_terms ? <p>상세 조건은 참고 자료 기준</p> :
+                "incomplete" in plan && plan.incomplete && <p>가치를 확인한 보상 기준</p>}
+              {"direct_cash" in plan && plan.direct_cash ? <p>총 {number.format(plan.spent_cash ?? plan.paid_won ?? 0)}{data.budget_unit === "CASH" ? "캐시" : "원"} · 인게임 {number.format(plan.direct_cash)}캐시{(plan.spent_fc ?? 0) > 0 && ` + 웹샵 ${number.format(plan.spent_fc ?? 0)} FC`}</p> :
               <p>{number.format(("spent_amount" in plan ? plan.spent_amount : undefined) ?? plan.spent_fc ?? 0)} {unit} 사용
                 {"remaining_amount" in plan && !charged && plan.remaining_amount !== undefined && <> · {number.format(plan.remaining_amount)} {unit} 남음</>}
-              </p>
+              </p>}
               {"details" in plan && <dl className={styles.shopDetails}>
                 {plan.details.map(detail => <div key={detail.label}><dt>{detail.label}</dt>
                   <dd>{detail.text}{detail.text && detail.bp && " · "}{detail.bp && expectedText({ expected_bp: detail.bp, estimated: true })}</dd>
                 </div>)}
               </dl>}
-              {kind === "pachinko" && "strategies" in plan && plan.strategies && plan.strategies.length > 1 &&
-                <PachinkoStrategies strategies={plan.strategies} leading={plan.strategy} unit={unit} />}
               <details><summary>구매 구성{kind !== "retail" && "과 계산 기준"}</summary>
                 <ShopItems items={plan.items} />
+                {kind === "pachinko" && "strategies" in plan && plan.strategies && plan.strategies.length > 1 &&
+                  <PachinkoStrategies strategies={plan.strategies} leading={plan.strategy} unit={unit} />}
                 {"note" in plan && <p>{plan.note}</p>}
                 {kind === "retail" && "incomplete" in plan && plan.incomplete &&
                   <p>가치를 확인하지 못한 교환 재료와 보상을 제외했어요.</p>}
@@ -169,7 +211,12 @@ export function ScoutShopComparison({ data }: { data: ShopComparison }) {
           </article>;
         })}
       </div>
+      {data.ingame && <InGameProducts data={data.ingame} />}
       {data.special?.map(event => <ExchangeBoxes key={event.kind} event={event} />)}
+      {data.ingame?.guaranteed && <details className={styles.shopExtra}>
+        <summary>인게임 포함 즉시 확정 BP · {priceText(data.ingame.guaranteed.guaranteed_bp)}</summary>
+        <ShopItems items={data.ingame.guaranteed.items} />
+      </details>}
       {data.guaranteed && <details className={styles.shopExtra}>
         <summary>일반 패키지 즉시 확정 BP · {priceText(data.guaranteed.guaranteed_bp)}</summary>
         <ShopItems items={data.guaranteed.items} />

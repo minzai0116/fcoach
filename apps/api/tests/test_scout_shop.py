@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 
-from app.services import scout_coach, scout_shop as shop, scout_shop_market as market, scout_shop_sources as sources
+from app.services import scout_coach, scout_shop as shop, scout_shop_ingame as ingame, scout_shop_market as market, scout_shop_sources as sources
 from app.services import scout_shop_special as special
 from app.services.scout_shop_exchange import ExchangeBox, exchange_quotes
 
@@ -20,6 +20,66 @@ def product(pid, name, price, *, currency='FC', fc=None, limit=None):
 
 
 class ScoutShopTest(TestCase):
+    def setUp(self):
+        self.pc_catalog = self.enterContext(patch.object(shop, 'ingame_catalog', return_value={}))
+
+    def test_pc_notice_only_enables_official_packages_with_complete_terms(self):
+        url = 'https://fconline.nexon.com/news/notice/view?n4ArticleSN=6403'
+        page = BeautifulSoup('''<table>
+            <tr><td colspan="4">1. 단품, 패키지 상품</td></tr>
+            <tr><td>상품명</td><td>FC 온라인(PC)</td><td>FC 온라인 M(모바일)</td><td>웹 상점</td></tr>
+            <tr><td>PC 판매 조건 확인</td><td>판매 [쓸돌]</td><td>-</td><td>-</td></tr>
+            <tr><td>PC 조건 확인 대기</td><td>판매</td><td>-</td><td>-</td></tr>
+            <tr><td>웹과 공통</td><td>판매</td><td>-</td><td>판매</td></tr>
+            <tr><td>상품명</td><td>판매 가격</td><td>구매 제한</td><td>판매 기간</td><td>구성품</td></tr>
+            <tr><td>PC 판매 조건 확인</td><td>99,000 넥슨캐시</td><td>계정당 1회</td>
+              <td>2026.12.01(화) 00:00 ~ 12.10(목) 08:00</td><td>BP 카드 5천만 ×2<br>선수팩 6개</td></tr>
+            <tr><td>PC 조건 확인 대기</td><td>99,000 넥슨캐시</td><td>-</td>
+              <td>2026.12.01(화) 00:00 ~ 12.10(목) 08:00</td><td>BP 카드 5천만 ×2</td></tr>
+            </table>''', 'lxml')
+        catalog = ingame._catalog_from_notice(page, url)
+        row, = catalog['products']
+        self.assertEqual((row['price'], row['limit'], row['components']), (99_000, 1, [('BP 카드 5천만', 2), ('선수팩', 6)]))
+        self.assertEqual(catalog['pending'], ['PC 조건 확인 대기'])
+        self.assertEqual(ingame.active_ingame_products(catalog, datetime(2026, 12, 10, 8, tzinfo=shop.KST)), [])
+
+    def test_december_pc_package_is_a_single_purchase_reference_until_its_end(self):
+        catalog = {'notice_url': ingame._DECEMBER_NOTICE, 'pending': [ingame._DECEMBER_PACK], 'products': []}
+        now = datetime(2026, 12, 1, 13, tzinfo=shop.KST)
+        row, = ingame.active_ingame_products(catalog, now)
+        self.assertEqual((row['price'], row['limit'], row['reference_url']), (99_000, 1, ingame._DECEMBER_PACK_TERMS))
+        self.assertEqual([quantity for _, quantity in row['components']], [2, 6, 6, 40])
+        self.assertFalse(ingame.active_ingame_products(catalog, datetime(2026, 12, 10, 8, tzinfo=shop.KST)))
+        self.assertFalse(ingame.active_ingame_products({**catalog, 'pending': []}, now))
+        official = {key: value for key, value in row.items() if key != 'reference_url'}
+        self.assertEqual(ingame.active_ingame_products({**catalog, 'products': [official]}, now), [official])
+
+    def test_verified_pc_purchase_reserves_cash_before_buying_web_products(self):
+        now = datetime.now(shop.KST)
+        url = 'https://fconline.nexon.com/news/notice/view?n4ArticleSN=6403'
+        pc_product = {**product('pc:confirmed', 'PC 전용 상자', 99_000, currency='CASH', limit=1), 'url': url,
+                      'components': [('BP 카드 5,000만', 2)], 'start': (now - timedelta(days=1)).isoformat(),
+                      'end': (now + timedelta(days=1)).isoformat()}
+        self.pc_catalog.return_value = {'notice_url': url, 'products': [pc_product], 'pending': []}
+        rows = [product(100, '1,000 FC', 10_000, currency='CASH', fc=1000), product(101, 'BP 카드 300만', 500, limit=4)]
+        with (patch.object(shop, 'active_products', return_value=(rows, False, now.isoformat())),
+              patch.object(shop, '_published_sources', return_value={}), patch.object(shop, 'probability_index', return_value={}),
+              patch.object(shop, 'available_special_shops', return_value=[])):
+            first = shop.shop_answer('11만원 현질하면 뭐 사?')
+            below = shop.shop_answer('98,999원이면 뭐 살까?')['shop_comparison']
+            repeat = shop.shop_answer('인게임 99,000캐시 1개 샀어', previous=first['shop_context'])['shop_comparison']
+            owned = shop.shop_answer('5500 FC로 뭐 삼?')['shop_comparison']
+        comparison = first['shop_comparison']
+        self.assertEqual(comparison['expected']['expected_bp'], '12000000')
+        plan = comparison['ingame']['expected']
+        self.assertEqual((plan['paid_won'], plan['direct_cash'], plan['spent_fc'], plan['expected_bp']),
+                         (109_000, 99_000, 1000, '106000000'))
+        self.assertEqual([r['quantity'] for r in plan['items']], [2, 1])
+        self.assertIsNone(below['ingame']['expected'])
+        self.assertEqual(repeat['purchase_history'][0]['remaining'], 0)
+        self.assertIsNone(repeat['ingame']['expected'])
+        self.assertNotIn('ingame', owned)
+
     def test_production_snapshot_requires_fresh_official_sources(self):
         checked = datetime.now(shop.KST)
         snapshot = {'checked_at': checked.isoformat(), 'index': {'pack': shop.ODDS + '?sn=1'},
