@@ -176,6 +176,25 @@
 .shopPlans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); align-items: start; gap: 8px; }
 .shopPlan { display: grid; gap: 6px; align-content: start; padding: 11px; min-width: 0; border: 1px solid #d9e4f2; border-radius: 10px; background: #fff; }
 .shopPlan[data-leading="true"] { border-color: #8db7eb; background: #edf5ff; }
+.shopBest { display: grid; gap: 9px; min-width: 0; padding: clamp(11px, 3vw, 17px); border: 1px solid #a9c9ef; border-radius: 12px; background: #edf5ff; }
+.shopBest h4 { margin: 0; color: #153d70; font-size: .9rem; }
+.shopBestMetrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 8px; margin: 0; }
+.shopBestMetrics > div { min-width: 0; padding: 8px 10px; background: #fff; border-radius: 8px; }
+.shopBestMetrics dt { margin-bottom: 2px; font-size: .78rem; color: #405a77; }
+.shopBestMetrics dd { margin: 0; color: #154b87; font-size: clamp(1.05rem, 4.6vw, 1.45rem); font-weight: 750; line-height: 1.26; overflow-wrap: anywhere; }
+.shopCartAmounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.shopCartAmounts > div { min-width: 0; padding: 10px; background: #f3f7fc; border-radius: 8px; }
+.shopCartAmounts > div:first-child { background: #e7f1ff; }
+.shopCartAmounts strong { color: #174f91; font-size: clamp(1rem, 4vw, 1.4rem); overflow-wrap: anywhere; }
+.shopCartPicker { display: grid; gap: 9px; min-width: 0; }
+.shopCartControls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.shopCartControls label { min-width: 0; display: grid; gap: 3px; font-size: .82rem; }
+.shopCartControls select { min-width: 0; width: 100%; min-height: 40px; border: 1px solid #b4cae3; border-radius: 8px; padding: 6px; }
+.shopCartQuantity { display: flex; align-items: center; gap: 4px; }
+.shopCartQuantity input { width: 52px; min-height: 34px; border: 1px solid #b4cae3; border-radius: 6px; padding: 4px; }
+.shopReuseSteps { display: grid; gap: 10px; margin: 6px 0 0; padding-inline-start: 1.35rem; }
+.shopReuseSteps > li { padding-inline-start: 2px; overflow-wrap: anywhere; }
+.shopReuseSteps > li::marker { color: #254e80; font-weight: 700; }
 .shopCardHeading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 6px; }
 .shopCardHeading h4 { font-size: .9rem; }
 .shopCardHeading span { color: #15518f; font-size: .72rem; font-weight: 750; }
@@ -191,6 +210,7 @@
 .shopInGameItem { display: grid; gap: 3px; padding-block: 8px; border-top: 1px solid #dbe6f4; }
 .shopPlan summary, .shopExtra summary { cursor: pointer; padding-block: 4px; }
 .shopPlan details > :not(summary), .shopExtra .shopItems { margin-top: 6px; }
+.shopExtra > .shopPlans { margin-top: 6px; }
 .shopPlan details > a { font-size: .8rem; }
 .pachinkoStrategies { display: grid; gap: 4px; margin-top: 6px; }
 .pachinkoStrategies h5 { margin: 0; font-size: .8rem; color: #21416a; }

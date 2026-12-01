@@ -27,6 +27,7 @@ from app.services.scout_currency import CURRENCY_ALIASES, PERIOD_GUIDE
 from app.services import scout_shop_black_festa as black_festa
 from app.services.scout_shop_ingame import active_ingame_products, ingame_catalog
 from app.services.scout_shop_market import RankedMarket
+from app.services import scout_shop_reinvestment as reinvestment
 from app.services.scout_shop_purchases import apply_purchase_reports, split_purchase_reports
 from app.services.scout_shop_sources import (
     KST, MEMBERSHIP, ODDS, SHOP, ShopMaintenance, ShopSourceError,
@@ -77,6 +78,7 @@ _TARGET_NOTATION = re.compile(rf'(?<![a-z0-9.])(?:bp|비피)\s*[가를은는]?\s
 _TARGET_LARGE = re.compile(rf'(?<![0-9.])({_TARGET_AMOUNT})(?![0-9.])')
 _TARGET_FOLLOWUP = re.compile(rf'(?:그럼\s*|그러면\s*|목표\s*)?(?:bp\s*)?({_TARGET_AMOUNT})\s*(?:bp|비피)?(?:\s*(?:은|는|이면|이라면|으로|로|필요해|필요한데|필요하면))?\s*[?!.]*', re.I)
 _TARGET_SPENDING = re.compile(r'현질|과금|(?:현금|캐시|넥슨캐시)\s*(?:얼마|충전|결제)|얼마(?:나)?\s*(?:더\s*)?(?:질러|지르|써|쓰|결제|충전)')
+_TARGET_NEEDED = re.compile(r'\s*(?:이|가|는|은|정도)?\s*(?:필요(?:해요?|한데|하다|함|합니다)?|모으고\s*싶어요?)\s*[?!.]*\s*$')
 _BP_UNITS = {'경': 10**16, '조': 10**12, '억': 10**8, '만': 10**4, '천': 1000, None: 1}
 _CARD_NAME = re.compile(r'(?:(?P<season>[A-Z0-9_]+)\s+)?(?P<name>.+?)\s+(?P<grade>[1-9]|1[0-3])\s*강', re.I)
 _TOLERANCE = Decimal('0.00000001')
@@ -103,9 +105,11 @@ def _membership_request(message: str) -> str | None:
 
 def _target_bp(message: str) -> int | None:
     text = message.replace(',', '')
-    if not _TARGET_SPENDING.search(text):
-        return None
     explicit = list(_TARGET_NOTATION.finditer(text))
+    if not _TARGET_SPENDING.search(text):
+        if len(explicit) == 1 and _TARGET_NEEDED.fullmatch(text[explicit[0].end():]):
+            return _target_value(explicit[0][1] or explicit[0][2])
+        return None
     amounts = [m[1] or m[2] for m in explicit]
     amounts.extend(m[1] for m in _TARGET_LARGE.finditer(text) if re.search(r'[경조억]', m[1])
                    and not any(m.start() < found.end() and found.start() < m.end() for found in explicit))
@@ -128,8 +132,8 @@ def shop_target_followup(message: str) -> int | None:
 
 def shop_question(message: str) -> bool:
     text = message.replace(',', '').strip(' ?!.,')
-    return bool(black_festa.mentioned(text) or _SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
-                or (_TARGET_SPENDING.search(text) and (_TARGET_NOTATION.search(text) or re.search(r'\d\s*[경조억]', text)))
+    return bool(reinvestment.requested(text) or black_festa.mentioned(text) or _SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
+                or _target_bp(text) or (_TARGET_SPENDING.search(text) and (_TARGET_NOTATION.search(text) or re.search(r'\d\s*[경조억]', text)))
                 or (_WON.search(text) or _BALANCE.search(text)) and _BUY.search(text)
                 or _membership_request(text) or _MEMBERSHIP.search(text) and _MEMBERSHIP_CHANGE.search(text)
                 or _BALANCE.fullmatch(text))
@@ -421,8 +425,7 @@ def _retail_plans(rated, game_rated, topups, funding, budget, currency, budget_u
     return web, mixed, sources | mixed_sources
 
 
-def _target_retail_plans(rated, game_rated, topups, funding, budget, target, *, festa_progress=None):
-    web_frontier = _pack_frontier(rated, funding[-1][1], True)
+def _target_retail_plans(rated, game_rated, topups, funding, budget, target, web_frontier, pc_frontier, *, festa_progress=None):
     web_costs, web_values, _ = zip(*web_frontier)
     funding_cash, funding_fc, _ = zip(*funding)
 
@@ -438,7 +441,7 @@ def _target_retail_plans(rated, game_rated, topups, funding, budget, target, *, 
     web_pick, _ = pick(0, 0)
     web, _ = _plan(rated, topups, funding, web_pick, festa_progress=festa_progress)
     best = None
-    for cash, points, game_picks in _pack_frontier(game_rated, budget, True)[1:]:
+    for cash, points, game_picks in pc_frontier[1:]:
         web_pick, score = pick(cash, points)
         if best is None or score > best[0]:
             best = score, web_pick, (cash, game_picks)
@@ -448,21 +451,75 @@ def _target_retail_plans(rated, game_rated, topups, funding, budget, target, *, 
 
 
 def _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards, *, festa_progress=None):
-    web, mixed = _target_retail_plans(rated, game_rated, topups, funding, budget, target, festa_progress=festa_progress)
+    web_frontier = _pack_frontier(rated, funding[-1][1], True)
+    pc_frontier = _pack_frontier(game_rated, budget, True)
+    web, mixed = _target_retail_plans(rated, game_rated, topups, funding, budget, target, web_frontier, pc_frontier,
+                                     festa_progress=festa_progress)
     rows = [
         {'kind': kind, 'label': label, 'plan': plan, 'paid_won': plan['paid_won'], 'url': ''}
         for kind, label, plan in [('retail', '웹샵 패키지', web), ('ingame', '인게임 포함', mixed)] if plan
     ]
     funding_fc = [state[1] for state in funding]
-    for event in special_shop_plans(events, funding[-1][1], rewards, target_bp=target):
+    frontiers = {} if rated or game_rated or len(events) > 1 else None
+    for event in special_shop_plans(events, funding[-1][1], rewards, target_bp=target,
+                                    purchase_frontiers=frontiers):
         if plan := event['plan']:
             paid, _, _ = funding[bisect_left(funding_fc, plan['spent_fc'])]
             rows.append({'kind': event['kind'], 'label': event['label'], 'plan': plan, 'paid_won': paid, 'url': event['url']})
     for row in rows:
         row['reaches_target'] = int(row['plan']['expected_bp']) >= target
     rows.sort(key=lambda row: (not row['reaches_target'], row['paid_won'] if row['reaches_target'] else
-                               -int(row['plan']['expected_bp']), row['paid_won']))
-    return {'target_bp': str(target), 'search_limit_won': budget, 'options': rows}
+                               -int(row['plan']['expected_bp']), -int(row['plan']['expected_bp']), row['paid_won']))
+    result = {'target_bp': str(target), 'search_limit_won': budget, 'options': rows, 'festa_progress': festa_progress}
+    ceiling = rows[0]['paid_won'] if rows and rows[0]['reaches_target'] else budget
+    result['reinvestment'] = _optimized_plans(rated, game_rated, funding, topups, ceiling, festa_progress, frontiers,
+                                               target=target, pc_frontier=pc_frontier)
+    return result
+
+
+def _optimized_plans(rated, game_rated, funding, topups, budget, progress, frontiers, *, target=None, pc_frontier=None):
+    if not any((frontiers or {}).values()) and (progress is None or not any(
+            black_festa.product_coins(product) for product, _ in rated + game_rated)):
+        return []
+    maximum_fc = funding[bisect_right(funding, budget, key=lambda row: row[0]) - 1][1]
+    pc_options = _pack_frontier(game_rated, budget, True) if pc_frontier is None else pc_frontier
+    pc_options = [row for row in pc_options if row[0] <= budget]
+    carts, exhaustive = reinvestment.purchase_options(rated, game_rated, maximum_fc, budget, progress,
+                                                     _pack_frontier, pc_options)
+    tickets = reinvestment.ticket_options(frontiers or {}, maximum_fc)
+    plans = reinvestment.optimize_plans(rated, game_rated, carts, tickets, funding, topups, budget, progress, target)
+    if not exhaustive and target is not None and plans and plans[0]['reaches_target'] and plans[0]['paid_won'] < budget:
+        ceiling = plans[0]['paid_won']
+        limit = funding[bisect_right(funding, ceiling, key=lambda row: row[0]) - 1][1]
+        exact, exhaustive = reinvestment.purchase_options(rated, game_rated, limit, ceiling, progress, _pack_frontier,
+                                                          [row for row in pc_options if row[0] <= ceiling], exact_only=True)
+        if exact and exhaustive:
+            refined = reinvestment.optimize_plans(rated, game_rated, exact, tickets, funding, topups, ceiling, progress, target)
+            leading = refined[0] if refined else None
+            if leading and leading['reaches_target'] and (leading['paid_won'], -int(leading['expected_bp'])) < (
+                    plans[0]['paid_won'], -int(plans[0]['expected_bp'])):
+                plans = [leading, *(plan for plan in plans if (plan['kind'] == 'packages') != (leading['kind'] == 'packages'))]
+    return plans
+
+
+def _budget_recommendation(expected, pc_expected, special, checkout_plans, funding, unit):
+    options = []
+    for kind, label, plan in [('retail', '웹샵 패키지', expected), ('ingame', '인게임 포함', pc_expected),
+                              *((row['kind'], row['label'], row['plan']) for row in special)]:
+        if not plan or not plan['expected_bp']:
+            continue
+        spent = plan.get('spent_amount', plan.get('spent_fc', 0))
+        paid = plan.get('spent_cash', plan.get('paid_won'))
+        if paid is None:
+            paid = funding[bisect_left(funding, spent, key=lambda row: row[1])][0]
+        options.append({'kind': kind, 'label': label, 'expected_bp': plan['expected_bp'], 'spent': spent,
+                        'paid_won': paid, 'items': plan['items'], 'incomplete': bool(plan.get('incomplete')),
+                        'reference_terms': bool(plan.get('reference_terms'))})
+    for checkout in checkout_plans:
+        options.append({'kind': checkout['kind'], 'expected_bp': checkout['expected_bp'], 'spent': checkout['needed_fc'],
+                        'paid_won': checkout['paid_won'], 'checkout': checkout})
+    return max(options, key=lambda row: (int(row['expected_bp']), -row['paid_won'] if unit in ('KRW', 'CASH') else -row['spent']),
+               default=None)
 
 
 def _market_day(now: datetime) -> str:
@@ -628,25 +685,36 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     question, reports = split_purchase_reports(message)
     now = datetime.now(KST)
     asks_festa = black_festa.mentioned(question)
-    reported_progress = black_festa.reported_progress(question) if asks_festa else None
+    festa_active = black_festa.active(now)
+    reported_progress = black_festa.reported_progress(question) if asks_festa and festa_active else None
+    progress_update = reported_progress is not None and black_festa.held_coins(question) is None
     prior_festa = previous.get('black_festa_progress', 0) if reported_progress is None else reported_progress
     membership = _membership_request(question)
     tier = membership or previous.get('membership', 'none')
     membership_change = bool(_MEMBERSHIP.search(question) and _MEMBERSHIP_CHANGE.search(question))
     parsed = _shop_budget(question)
-    target = None
+    target = None if parsed else _target_bp(question)
+    cart_request = reinvestment.requested(question)
+    cart_followup = 'cart' in previous and not parsed and not target and bool(
+        reports or membership or membership_change or progress_update and previous['cart'])
+    cart_mode = cart_request or cart_followup
+    if cart_mode:
+        parsed = ('KRW', _MAX_WON)
+        target = None
     target_shops = ()
     if not parsed:
-        target = _target_bp(question)
+        followup = None
         if previous.get('target_bp'):
-            target = target or shop_target_followup(question)
-            if not target and (reports or membership or membership_change):
+            followup = shop_target_followup(question)
+            target = target or followup
+            if not target and (reports or membership or membership_change or progress_update):
                 target = previous['target_bp']
+                followup = target
         if target:
             parsed = ('KRW', _MAX_WON)
             target_shops = tuple(kind for kind, pattern in [('keys', _KEY_TARGET), ('pachinko', _COIN_TARGET)]
                                  if pattern.search(question))
-            if not target_shops and (shop_target_followup(question) or reports or membership or membership_change):
+            if not target_shops and followup:
                 target_shops = previous.get('target_shops', ())
 
     if not membership and tier == 'none' and _MEMBERSHIP.search(question) and (membership_change or parsed):
@@ -655,14 +723,14 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     in_game = bool(_IN_GAME_SHOP.search(question))
     if in_game:
         sources.append({'title': '넥슨 인게임 상품 판매 위치 안내', 'url': _SHOP_POLICY})
-    if (not parsed and (reports or membership or membership_change)
+    if (not parsed and (reports or membership or membership_change or progress_update)
             and not (_WON.search(question) or _BALANCE.search(question) or _IMPLIED_WON.search(question))):
         parsed = previous.get('budget')
     if not parsed:
         if asks_festa:
-            reply = {'answer': black_festa.answer(question, now, prior_festa),
+            reply = {'answer': black_festa.answer(question, now, prior_festa, record_progress=progress_update),
                      'sources': [{'title': black_festa.TITLE, 'url': black_festa.URL}]}
-            if reported_progress is not None and black_festa.active(now):
+            if reported_progress is not None:
                 reply['shop_context'] = {**previous, 'black_festa_progress': reported_progress}
             return reply
         if in_game and not (_WON.search(question) or _BALANCE.search(question)):
@@ -691,12 +759,19 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     month = now.strftime('%Y-%m')
     prior_membership = previous.get('membership_purchases', {}) if previous.get('membership_month') == month else {}
     prior_counts = {**previous.get('purchases', {}), **prior_membership}
-    session = {'shop_context': {**({'target_bp': target, 'target_shops': target_shops} if target else {'budget': parsed}), 'purchases': previous.get('purchases', {}), 'membership': tier,
+    request_context = {'budget': parsed}
+    if cart_mode:
+        requested_cash = _budget_won(reinvestment.payment_text(question)) if cart_request else None
+        request_context = {'cart': previous.get('cart', {}),
+                           'cart_cash': requested_cash or previous.get('cart_cash')}
+    elif target:
+        request_context = {'target_bp': target, 'target_shops': target_shops}
+    session = {'shop_context': {**request_context, 'purchases': previous.get('purchases', {}), 'membership': tier,
                                 'membership_month': month, 'membership_purchases': prior_membership}}
     charged = unit in ('KRW', 'CASH')
     currency = 'FC' if charged else unit
     festa_progress = None
-    if black_festa.active(now):
+    if festa_active:
         if reported_progress is not None or 'black_festa_progress' in previous:
             session['shop_context']['black_festa_progress'] = prior_festa
         if currency == 'FC':
@@ -745,7 +820,7 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     cash_rates = ()
     if charged:
         topups = _standard_topups(products) + [p for p in discounts if p['limit']]
-        if not pc_candidates and not any(product['price'] <= budget for product in topups):
+        if not cart_mode and not pc_candidates and not any(product['price'] <= budget for product in topups):
             return {**session, 'answer': '이 예산에서 가격을 확인한 일반 FC 충전 상품이 없어요.', 'sources': sources,
                     'shop_comparison': {**result, 'status': 'no_topup', 'partial': partial}}
         cash_rates = _cash_rates(topups)
@@ -754,7 +829,24 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     if discounts:
         result['membership']['used'] = [{'fc': topups[i]['fc'], 'price': topups[i]['price'], 'url': shop_product_url(topups[i]['id'])}
                                         for i in funding[-1][2] if topups[i].get('membership_tier')]
-    candidates = [p for p in retail if p['price'] <= limit and _eligible_retail_product(p)]
+    if cart_mode:
+        package_catalog = retail + pc_products
+        picks, error = reinvestment.request_items(question, package_catalog, _bp_amount) if cart_request else (previous['cart'], '')
+        if picks:
+            session['shop_context']['cart'] = picks
+        plan = None
+        if picks and not error:
+            plan, error = reinvestment.cart_quote(package_catalog, picks, funding, topups, budget, festa_progress)
+        cart = {'plan': plan, 'active': festa_progress is not None, 'progress': festa_progress, 'error': error,
+                'requested_cash': session['shop_context']['cart_cash']}
+        if not plan:
+            cart['products'] = reinvestment.catalog_options(package_catalog)
+            cart['items'] = picks or (previous.get('cart', {}) if '수정' in question else {})
+        return {**session, 'answer': '', 'sources': sources, 'shop_comparison': {**result, 'status': 'ready', 'cart': cart}}
+    eligible = [p for p in retail if _eligible_retail_product(p)]
+    gross_limit = reinvestment.checkout_limit([(p, None) for p in eligible], [(p, None) for p in pc_candidates],
+                                               limit, budget, festa_progress)
+    candidates = [p for p in eligible if p['price'] <= gross_limit]
     if not candidates and currency != 'FC':
         info = f'이 예산으로 살 수 있는 {currency} 가격 상품을 공식 웹 상점에서 확인하지 못했어요.'
         if currency == 'MC':
@@ -777,6 +869,8 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         comparison = _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards, festa_progress=festa_progress)
         sources.extend([{'title': '넥슨 공식 보상 정보', 'url': ODDS}, *(
             {'title': event[1], 'url': event[2]} for event in events if event[3])])
+        if any(plan['reused_fc'] for plan in comparison['reinvestment']):
+            sources.append({'title': black_festa.TITLE, 'url': black_festa.URL})
         return {**session, 'answer': '', 'sources': sources, 'shop_comparison': {**result, 'status': 'ready',
                 'partial': partial or any(reward.partial or reward.expected is None for _, reward in rated + game_rated),
                 'target': comparison}}
@@ -790,8 +884,16 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         expected, expected_sources = None, set()
     unpriced = [{'name': product['name'], 'url': shop_product_url(product['id'])}
                 for product, reward in rated if reward.expected is None]
-    special = special_shop_plans(events, limit, rewards, topups=cash_rates,
-                                 cash_budget=budget if cash_rates else None, cash_unit=unit) if events else []
+    frontiers = {} if currency == 'FC' and (rated or game_rated or len(events) > 1) else None
+    special = special_shop_plans(events, limit, rewards, topups=cash_rates, cash_budget=budget if cash_rates else None,
+                                 cash_unit=unit, purchase_frontiers=frontiers) if events else []
+    checkout_plans = (_optimized_plans(rated, game_rated, funding, topups, budget, festa_progress, frontiers)
+                      if currency == 'FC' else [])
+    if best := _budget_recommendation(expected, pc_expected, special, checkout_plans, funding, unit):
+        result['recommendation'] = best
+        if best.get('checkout', {}).get('reused_fc'):
+            result['festa_progress'] = festa_progress
+            sources.append({'title': black_festa.TITLE, 'url': black_festa.URL})
     if not candidates and not pc_candidates and not any(event['plan'] or event['exchange_boxes'] for event in special):
         return {**session, 'answer': f'이 예산에서 비교할 수 있는 {_MIN_RETAIL_FC:,} FC 이상 일반 상품이나 스페셜 상점 구성을 확인하지 못했어요.',
                 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}

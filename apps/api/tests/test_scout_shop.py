@@ -123,6 +123,112 @@ class ScoutShopTest(TestCase):
             clock.now.return_value = datetime(2026, 12, 31, tzinfo=shop.KST)
             self.assertNotIn('black_festa', shop.shop_answer('1000 FC로 뭐 사?')['shop_comparison']['expected'])
 
+    def test_fixed_cart_reuses_only_fc_received_before_each_payment(self):
+        now = datetime(2026, 12, 2, tzinfo=shop.KST)
+        rows = [
+            product(100, '1,000 FC', 10_000, currency='CASH', fc=1000),
+            {**product(101, '쓸돌 패키지', 1200, limit=1), 'components': [('[블랙페스타] 쓸돌 코인', 10)]},
+            product(102, '선수팩 상자', 900, limit=1),
+        ]
+        with (patch.object(shop, 'datetime', wraps=datetime) as clock,
+              patch.object(shop, 'active_products', return_value=(rows, False, now.isoformat())),
+              patch.object(shop, '_published_sources', return_value={}),
+              patch.object(shop, '_reward_catalog') as rewards):
+            clock.now.return_value = now
+            price_hint = scout_coach.answer(None, None, '10만원짜리 하나 5만원짜리 하나, 1만원 먼저 현질하고 쓸돌까지 써서 살 수 있어?')
+            picker = price_hint['shop_comparison']['cart']
+            self.assertIsNone(picker['plan'])
+            self.assertEqual(picker['requested_cash'], 10_000)
+            self.assertIn('실제 FC 가격', picker['error'])
+            self.assertEqual({item['code'] for item in picker['products']}, {'101', '102'})
+            reply = scout_coach.answer(None, None, '쓸돌 장바구니 1200 FC 하나랑 900 FC 하나', price_hint['conversation'])
+            cart = reply['shop_comparison']['cart']
+            plan = cart['plan']
+            self.assertEqual(cart['requested_cash'], 10_000)
+            self.assertEqual((plan['paid_won'], plan['baseline_won'], plan['needed_fc']), (20_000, 30_000, 1200))
+            self.assertEqual([(row['id'], row['quantity'], row['used_fc'], row['earned_fc']) for row in plan['steps']],
+                             [(101, 1, 0, 1000), (102, 1, 900, 0)])
+            edit = scout_coach.answer(None, None, '쓸돌 장바구니 수정', reply['conversation'])
+            self.assertEqual(edit['shop_comparison']['cart']['items'], {'101': 1, '102': 1})
+            exceeded = scout_coach.answer(None, None, '쓸돌 장바구니 상품코드 101 2개, 상품코드 102 1개')
+            self.assertIn('남은 구매 한도가 1개', exceeded['shop_comparison']['cart']['error'])
+            clock.now.return_value = datetime(2026, 12, 31, tzinfo=shop.KST)
+            expired = scout_coach.answer(None, None, '쓸돌 장바구니 상품코드 101 1개, 상품코드 102 1개')['shop_comparison']['cart']
+            self.assertEqual((expired['active'], expired['plan']['paid_won'], expired['plan']['reused_fc']), (False, 30_000, 0))
+        rewards.assert_not_called()
+
+    def test_target_bp_reuses_only_guaranteed_fc_and_inherits_reported_progress(self):
+        now = datetime(2026, 12, 2, tzinfo=shop.KST)
+        coin = '[블랙페스타] 쓸돌 코인'
+        rows = [
+            product(100, '1,000 FC', 10_000, currency='CASH', fc=1000),
+            {**product(101, '쓸돌 패키지', 1200, limit=1), 'components': [('BP 카드 20억', 1), (coin, 10)]},
+            product(102, 'BP 카드 30억', 1900, limit=1),
+        ]
+        with (patch.object(shop, 'datetime', wraps=datetime) as clock,
+              patch.object(shop, 'active_products', return_value=(rows, False, now.isoformat())),
+              patch.object(shop, '_published_sources', return_value={}), patch.object(shop, 'probability_index', return_value={}),
+              patch.object(shop, 'available_special_shops', return_value=[])):
+            clock.now.return_value = now
+            question = '50억비피 필요해'
+            first = scout_coach.answer(None, None, question)['shop_comparison']['target']
+            self.assertEqual(first['festa_progress'], 0)
+            self.assertEqual(first['reinvestment'][0]['paid_won'], 30_000)
+            report = scout_coach.answer(None, None, '쓸돌 20회 이미 진행했어')
+            self.assertIn('누적 20회를 반영', report['answer'])
+            self.assertIn('5회 더 참여', report['answer'])
+            stored = scout_coach.answer(None, None, question, report['conversation'])
+            result = stored['shop_comparison']['target']
+            plan, = result['reinvestment']
+            self.assertEqual(result['festa_progress'], 20)
+            self.assertEqual((plan['expected_bp'], plan['paid_won'], plan['baseline_won']), ('5000000000', 20_000, 40_000))
+            self.assertEqual([(step['earned_fc'], step['used_fc']) for step in plan['steps']], [(2_100, 0), (0, 1_900)])
+            updated = scout_coach.answer(None, None, '쓸돌 40회까지 이미 했어', stored['conversation'])
+            new_target = updated['shop_comparison']['target']
+            self.assertEqual((new_target['festa_progress'], new_target['reinvestment'][0]['paid_won']), (40, 30_000))
+            cart = scout_coach.answer(None, None, '쓸돌 장바구니 1200 FC 하나랑 1900 FC 하나', updated['conversation'])
+            adjusted = scout_coach.answer(None, None, '쓸돌 20번 했어', cart['conversation'])['shop_comparison']['cart']
+            self.assertEqual((adjusted['progress'], adjusted['plan']['paid_won']), (20, 20_000))
+            self.assertIsNone(shop.black_festa.reported_progress('쓸돌 누적 20회 참여하면?'))
+            self.assertFalse(shop.shop_question('50억 BP로 스쿼드 추천해줘'))
+
+    def test_package_rebate_can_pay_for_pachinko_after_package_checkout(self):
+        package = {**product(101, '쓸돌 패키지', 1200, limit=1), 'components': [('[블랙페스타] 쓸돌 코인', 10)]}
+        products = [(package, shop.Reward(expected=Decimal(30)))]
+        topups = [product(100, '1,000 FC', 10_000, currency='CASH', fc=1000)]
+        funding = shop._topups(topups, 100_000)
+        candidates, exhaustive = shop.reinvestment.purchase_options(products, [], funding[-1][1], 100_000, 20,
+                                                                    shop._pack_frontier, shop._pack_frontier([], 100_000, True))
+        self.assertTrue(exhaustive)
+        ticket = {'spent_fc': 2200, 'expected_bp': '70', 'strategy': 'normal', 'items': []}
+        tickets = shop.reinvestment.ticket_options({'pachinko': [(2200, 70, ticket)]}, 10_000)
+        plan = shop.reinvestment.optimize_plans(products, [], candidates, tickets, funding, topups, 100_000, 20, 100)[0]
+        self.assertEqual((plan['kind'], plan['expected_bp'], plan['paid_won'], plan['baseline_won']), ('pachinko', '100', 20_000, 40_000))
+        ticket_step, = plan['ticket_steps']
+        self.assertEqual((plan['steps'][0]['used_fc'], ticket_step['used_fc'], ticket_step['balance_fc']), (0, 2100, 700))
+        affordable = shop.reinvestment.optimize_plans(products, [], candidates, tickets, funding, topups, 20_000, 20)[0]
+        self.assertEqual((affordable['expected_bp'], affordable['paid_won']), ('100', 20_000))
+
+    def test_budget_uses_cash_once_across_both_special_shops_and_reuses_coins(self):
+        package = {**product(101, '쓸돌 패키지', 1200, limit=1),
+                   'components': [('[블랙페스타] 쓸돌 코인', 10)]}
+        products = [(package, shop.Reward(expected=Decimal(30)))]
+        topups = [product(100, '1,000 FC', 10_000, currency='CASH', fc=1000)]
+        funding = shop._topups(topups, 20_000)
+        candidates, _ = shop.reinvestment.purchase_options(products, [], 2000, 20_000, 0,
+                                                          shop._pack_frontier, shop._pack_frontier([], 20_000, True))
+        frontiers = {'keys': [(600, 20, {'spent_fc': 600, 'items': []})],
+                     'pachinko': [(800, 40, {'spent_fc': 800, 'items': []})]}
+        tickets = shop.reinvestment.ticket_options(frontiers, 2000)
+        plan = shop.reinvestment.optimize_plans(products, [], candidates, tickets, funding, topups, 20_000, 0)[0]
+        self.assertEqual((plan['expected_bp'], plan['paid_won'], plan['reused_fc']), ('90', 20_000, 1000))
+        self.assertEqual([(step['kind'], step['balance_fc']) for step in plan['ticket_steps']], [('keys', 1200), ('pachinko', 400)])
+        winner = shop._budget_recommendation(None, None, [], [plan], funding, 'KRW')
+        self.assertEqual(winner['checkout']['expected_bp'], '90')
+        goal = shop.reinvestment.optimize_plans(products, [], candidates, tickets, funding, topups, 20_000, 0, 100)[0]
+        self.assertFalse(goal['reaches_target'])
+        self.assertEqual(goal['expected_bp'], '90')
+
     def test_membership_comparison_uses_grade_and_remaining_monthly_purchases(self):
         now = datetime.now(shop.KST)
         rows = [
@@ -533,9 +639,11 @@ class ScoutShopTest(TestCase):
         rewards = SimpleNamespace(item=lambda name: SimpleNamespace(expected=100))
         normal = {'SSS': 100, 'A': 100}
         special_items = {grade: 100 for grade in ('SSS', 'SS', 'S', 'A')}
+        frontier = []
         with patch.object(special, '_best_items', side_effect=[normal, special_items]):
-            quote = special._sss_plan(state, 14_290, rewards, target_bp=200)
+            quote = special._sss_plan(state, 14_290, rewards, target_bp=200, purchase_frontier=frontier)
         self.assertEqual((quote['strategy'], quote['spent_fc'], quote['expected_bp']), ('normal', 1980, '200'))
+        self.assertEqual([(cost, bp) for cost, bp, _ in frontier[:2]], [(990, 100), (1980, 200)])
 
         name = sources.item_key(special._KEY_BOX)
         tables = {name: [[{'quantity': count, 'probability': count == 1} for count in (1, 3, 20, 800)]]}

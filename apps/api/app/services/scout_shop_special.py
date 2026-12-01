@@ -256,7 +256,8 @@ def _key_exchange_values(maximum: int, base: float, double_draws: list, second_c
     return states[-1]
 
 
-def _key_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW', target_bp: int | None = None) -> dict | None:
+def _key_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW',
+              target_bp: int | None = None, purchase_frontier: list | None = None) -> dict | None:
     odds = rewards.index.get(item_key(_KEY_BOX))
     gauge = state.get('initial_gauge')
     if not odds or type(gauge) is not int or not 0 <= gauge <= 11:
@@ -282,22 +283,37 @@ def _key_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
     boxes = max(options)
     if not boxes:
         return exchange
-    prefixes = {count: Counter() for count in options if 0 < count < boxes} if target_bp is not None else None
+    prefixes = ({count: Counter() for count in options if 0 < count < boxes}
+                if target_bp is not None or purchase_frontier is not None else None)
     totals = _key_counts(boxes, distribution, gauge, prefixes)
     base = float(cashout.expected)
     best = _key_exchange_values(max(totals), base, double_draws, second_chances)
-    expected = sum(best[keys] * n for keys, n in totals.items()) / _KEY_TRIALS
-    if prefixes is not None and round(expected) >= target_bp:
-        for count, histogram in sorted(prefixes.items(), key=lambda pair: options[pair[0]][0]):
-            if options[count][0] >= options[boxes][0]:
-                break
-            points = sum(best[keys] * n for keys, n in histogram.items()) / _KEY_TRIALS
-            if round(points) >= target_bp:
-                boxes, totals, expected = count, histogram, points
-                break
+    if prefixes is not None:
+        prefixes[boxes] = totals
+        high = 0
+        lead = None
+        for count in sorted(prefixes, key=lambda count: (options[count][0], -count)):
+            histogram = prefixes[count]
+            points = round(sum(best[keys] * n for keys, n in histogram.items()) / _KEY_TRIALS)
+            if points <= high:
+                continue
+            high = points
+            if purchase_frontier is not None:
+                purchase_frontier.append((options[count][0], points, _key_purchase(options[count], points, histogram, base)))
+            if lead is None and target_bp is not None and points >= target_bp:
+                lead = count
+                if purchase_frontier is None:
+                    break
+        if lead is not None:
+            boxes, totals = lead, prefixes[lead]
+    expected = round(sum(best[keys] * n for keys, n in totals.items()) / _KEY_TRIALS)
+    return {**exchange, **_key_purchase(options[boxes], expected, totals, base)}
+
+
+def _key_purchase(option, expected, totals, base):
     expected_keys = sum(keys * n for keys, n in totals.items()) / _KEY_TRIALS
-    return {**exchange, 'spent_fc': options[boxes][0], 'items': _bundle_lines(_KEY_BUNDLES, options[boxes]),
-            'expected_bp': str(round(expected)), 'estimated': True, 'incomplete': True,
+    return {'spent_fc': option[0], 'items': _bundle_lines(_KEY_BUNDLES, option),
+            'expected_bp': str(expected), 'estimated': True, 'incomplete': True,
             'details': [{'label': '열쇠 획득', 'text': f'평균 {expected_keys:,.1f}개 · 스페셜 부스트 포함'},
                         {'label': '열쇠 교환으로 늘어난 기댓값', 'bp': str(round(max(0, expected - expected_keys * base)))}],
             'note': '새 계정 게이지에서 시작해 잔여 열쇠 BP, 치얼업, 보상 업그레이드와 복사기를 계산했어요. 더블 드로우의 두 보상은 독립 추첨으로 가정했어요.'}
@@ -374,7 +390,8 @@ def _best_items(rewards, pool) -> dict[str, float]:
     return by_grade
 
 
-def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW', target_bp: int | None = None) -> dict | None:
+def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW', target_bp: int | None = None,
+              purchase_frontier: list | None = None) -> dict | None:
     try:
         variants = []
         exchange_boxes = []
@@ -427,6 +444,7 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
             strategies.append((draws, upgrades, direct, exchange, coins, bonus))
         ticket_strategies[bought] = strategies
     best = {}
+    by_cost = {} if purchase_frontier is not None else None
     for normal_count, normal_plan in normal_options.items():
         normal_draws = _pachinko_draws(normal_count)
         for special_count, special_plan in special_options.items():
@@ -437,18 +455,32 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
                 upgrade_value = upgraded_reward - bonus_reward
                 max_upgrades = min((allowance - cost) // 1400, draws // 7 - sss_upgrades) if upgrade_value > 0 else 0
                 points = normal_draws * normal_per_draw + direct + exchange + initial_bonus
-                upgrades = max_upgrades
                 if target_bp is not None and max_upgrades and round(points + max_upgrades * upgrade_value) >= target_bp:
                     upgrades = min(max_upgrades, max(0, ceil((target_bp - 0.5 - points) / upgrade_value)))
                     if round(points + upgrades * upgrade_value) < target_bp:
                         upgrades += 1
-                bonus = initial_bonus + upgrades * upgrade_value
-                total_cost = cost + upgrades * 1400
-                total = points + upgrades * upgrade_value
-                score = _shop_plan_score(total, total_cost, target_bp)
-                if total > 0 and (mode not in best or score > best[mode][0]):
-                    best[mode] = (score, total, total_cost, normal_plan, special_plan, normal_draws,
-                                  draws, exchange, coins, bonus, upgrades, sss_upgrades)
+                else:
+                    upgrades = max_upgrades
+                choices = range(max_upgrades + 1) if by_cost is not None else (upgrades,)
+                for count in choices:
+                    total_cost = cost + count * 1400
+                    total = points + count * upgrade_value
+                    if total <= 0:
+                        continue
+                    score = _shop_plan_score(total, total_cost, target_bp)
+                    record = (score, total, total_cost, normal_plan, special_plan, normal_draws,
+                              draws, exchange, coins, initial_bonus + count * upgrade_value, count, sss_upgrades)
+                    if mode not in best or score > best[mode][0]:
+                        best[mode] = record
+                    if by_cost is not None and (total_cost not in by_cost or total > by_cost[total_cost][1][1]):
+                        by_cost[total_cost] = mode, record
+    if by_cost:
+        highest = 0
+        for cost, (mode, record) in sorted(by_cost.items()):
+            value = round(record[1])
+            if value > highest:
+                purchase_frontier.append((cost, value, _sss_purchase_plan(mode, record)))
+                highest = value
     if not best:
         return exchange_info
 
@@ -511,15 +543,16 @@ def special_rewards(events: list) -> set[str]:
 
 
 def special_shop_plans(events: list, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW',
-                       target_bp: int | None = None) -> list[dict]:
+                       target_bp: int | None = None, purchase_frontiers: dict | None = None) -> list[dict]:
     results = []
     for kind, label, url, state, plan in events:
+        extra = {'purchase_frontier': purchase_frontiers.setdefault(kind, [])} if purchase_frontiers is not None else {}
         if not state:
             computed = {}
         elif target_bp is not None:
-            computed = plan(state, allowance, rewards, target_bp=target_bp) or {}
+            computed = plan(state, allowance, rewards, target_bp=target_bp, **extra) or {}
         else:
-            computed = plan(state, allowance, rewards, topups=topups, cash_budget=cash_budget, cash_unit=cash_unit) or {}
+            computed = plan(state, allowance, rewards, topups=topups, cash_budget=cash_budget, cash_unit=cash_unit, **extra) or {}
         boxes = computed.pop('exchange_boxes', [])
         note = computed.pop('exchange_note', None)
         results.append({'kind': kind, 'label': label, 'url': url, 'plan': computed or None,

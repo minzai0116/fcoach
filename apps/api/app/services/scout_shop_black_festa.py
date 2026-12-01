@@ -19,7 +19,13 @@ _BONUSES = (
     (150, 4_000), (200, 5_000), (350, 27_000), (600, 35_000), (950, 40_000), (1_400, 60_000),
 )
 _QUESTION = re.compile(r'블랙\s*페스타|쓸돌')
-_PROGRESS = re.compile(r'누적\s*(?:참여\s*)?([0-9,]+)\s*(?:회|번)|이미\s*([0-9,]+)\s*(?:회|번)\s*참여')
+_ENTRIES = r'(?<![\d,.])([0-9,]+)\s*(?:회|번)'
+_PROGRESS = re.compile(
+    rf'누적\s*(?:(?:참여|진행)\s*)?(?:횟수[가는은]?\s*)?{_ENTRIES}(?!\s*(?:하면|할|부터|보상|참여하면))'
+    rf'|{_ENTRIES}\s*(?:까지\s*)?(?:는\s*)?(?:이미\s*)?'
+    r'(?:(?:참여|진행|완료)\s*)?(?:했|했음|함|돌렸|깠|채웠|완료|이야|예요|이에요)'
+    rf'|이미\s*{_ENTRIES}\s*(?:까지\s*)?(?:참여|진행)(?!\s*(?:하면|할|하[면려]))'
+)
 _QUANTITY = re.compile(r'(?:쓸돌\s*(?:코인)?|블랙\s*페스타\s*코인)\s*(?:이|을|은|는)?\s*([0-9,]+)\s*개|'
                        r'([0-9,]+)\s*개(?:의)?\s*(?:쓸돌\s*(?:코인)?|블랙\s*페스타\s*코인)')
 
@@ -34,7 +40,7 @@ def mentioned(text: str) -> bool:
 
 def _count(pattern: re.Pattern, text: str) -> int | None:
     if match := pattern.search(text):
-        digits = (match[1] or match[2]).replace(',', '')
+        digits = next(group for group in match.groups() if group is not None).replace(',', '')
         if digits.isdecimal() and len(digits) <= 7:
             return int(digits)
     return None
@@ -44,12 +50,20 @@ def reported_progress(text: str) -> int | None:
     return _count(_PROGRESS, text)
 
 
+def held_coins(text: str) -> int | None:
+    return _count(_QUANTITY, text)
+
+
 def is_coin(name: str) -> bool:
     return item_key(name) == _COIN_KEY
 
 
 def product_coins(product: dict) -> int:
     return sum(count for name, count in product['components'] if is_coin(name))
+
+
+def minimum_fc(coins: int, progress: int) -> int:
+    return coins * 10 + sum(fc for entries, fc in _BONUSES if progress < entries <= progress + coins)
 
 
 def estimate(coins: int, progress: int) -> dict:
@@ -64,8 +78,8 @@ def estimate(coins: int, progress: int) -> dict:
             'exchange_until': _END.isoformat(), 'fc_until': _FC_EXPIRY.isoformat()}
 
 
-def answer(text: str, now: datetime, progress: int) -> str:
-    coins = _count(_QUANTITY, text)
+def answer(text: str, now: datetime, progress: int, *, record_progress: bool = False) -> str:
+    coins = held_coins(text)
     if now >= _END:
         intro = '이번 블랙 페스타의 기간제 FC 교환은 12월 30일에 종료됐어요.'
         if now.astimezone(KST).date() <= _BP_EXCHANGE_END_DAY:
@@ -76,6 +90,11 @@ def answer(text: str, now: datetime, progress: int) -> str:
         return '이번 블랙 페스타 쓸돌 코인 상점은 11월 26일 점검 후에 열려요.'
     deadline = '코인으로 FC를 받는 기한은 12월 30일, 받은 기간제 FC 사용 기한은 12월 31일이에요.'
     if coins is None:
+        if record_progress:
+            reply = f'쓸돌 누적 {progress:,}회를 반영했어요. 같은 대화에서 다음 구매나 목표 BP를 계산할 때 이 횟수부터 이어갈게요.'
+            if upcoming := estimate(0, progress)['next_bonus']:
+                reply += f" 다음 확정 보너스는 {upcoming['remaining']:,}회 더 참여하면 받는 {upcoming['fc']:,} FC예요."
+            return reply
         return ('쓸돌 코인이 들어 있는 대상 상품을 구매하면 코인을 받아요. 게임 내 쓸돌 코인 상점에서 '
                 '1개를 쓰면 같은 확률의 14칸 중 1칸에서 10 FC(12칸) 또는 100 FC(2칸)를 받아요. '
                 '누적 구간별 확정 보너스도 받을 수 있어요. MC 구매는 이벤트 대상에서 제외돼요.\n\n'

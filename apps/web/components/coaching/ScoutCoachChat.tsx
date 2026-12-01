@@ -187,6 +187,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
             {turn.reply.review && <CoachingReviewContent review={turn.reply.review} />}
             {turn.reply.insight && <Insight data={turn.reply.insight} />}
             {turn.reply.shop_comparison && <ScoutShopComparison data={turn.reply.shop_comparison} disabled={busy}
+              onCartSubmit={turn === newest ? message => void ask({ message, conversation: turn.reply.conversation ?? undefined }) : undefined}
               onMembershipChange={turn === newest && turn.reply.conversation ? tier => void ask({
                 conversation: turn.reply.conversation ?? undefined,
                 message: tier === "gold" ? "골드 멤버십 할인 적용" : tier === "silver" ? "실버 멤버십 할인 적용" : "일반 충전으로 다시 비교",
