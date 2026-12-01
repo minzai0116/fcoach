@@ -97,7 +97,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
   const lastUpdate = useRef<{ turn: Turn | undefined; pending: string }>({ turn: undefined, pending: "" });
   const newest = turns.at(-1);
 
-  async function ask(retry?: { message: string; context: string }) {
+  async function ask(retry?: { message: string; context?: string; conversation?: string }) {
     const message = (retry?.message ?? draft.message).trim();
     if (!message || busy) return;
     if (window.matchMedia("(pointer: coarse)").matches) input.current?.blur();
@@ -107,7 +107,8 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
     try {
       const reply = await requestApi<Reply>("/scout-coach", {
         method: "POST",
-        body: JSON.stringify({ context: retry?.context ?? draft.context ?? activeContext, feed_id: feedId, conversation, analysis, message }),
+        body: JSON.stringify({ context: retry?.context ?? draft.context ?? activeContext, feed_id: feedId,
+          conversation: retry?.conversation ?? conversation, analysis, message }),
       }, { timeoutMs: 115_000 });
       setTurns(previous => [...previous, { question: message, reply }]);
       setPendingQuestion("");
@@ -185,7 +186,11 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
             {turn.reply.trait_usage && <TraitUsageTable usage={turn.reply.trait_usage} />}
             {turn.reply.review && <CoachingReviewContent review={turn.reply.review} />}
             {turn.reply.insight && <Insight data={turn.reply.insight} />}
-            {turn.reply.shop_comparison && <ScoutShopComparison data={turn.reply.shop_comparison} />}
+            {turn.reply.shop_comparison && <ScoutShopComparison data={turn.reply.shop_comparison} disabled={busy}
+              onMembershipChange={turn === newest && turn.reply.conversation ? tier => void ask({
+                conversation: turn.reply.conversation ?? undefined,
+                message: tier === "gold" ? "골드 멤버십 할인 적용" : tier === "silver" ? "실버 멤버십 할인 적용" : "일반 충전으로 다시 비교",
+              }) : undefined} />}
             {turn.reply.recommendation && <RecommendationScope result={turn.reply.recommendation} />}
             {turn.reply.recommendation && canRelaxFeatureColor(turn.reply.recommendation) &&
               turn.reply.recommendation.coach_context && <button type="button" className="btn secondary" disabled={busy}

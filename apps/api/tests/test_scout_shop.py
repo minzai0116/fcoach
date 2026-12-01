@@ -80,6 +80,49 @@ class ScoutShopTest(TestCase):
         self.assertIsNone(repeat['ingame']['expected'])
         self.assertNotIn('ingame', owned)
 
+    def test_membership_comparison_uses_grade_and_remaining_monthly_purchases(self):
+        now = datetime.now(shop.KST)
+        rows = [
+            product(100, '500 (+10) FC', 5000, currency='CASH', fc=510),
+            product(101, '5,000 (+400) FC', 50_000, currency='CASH', fc=5400),
+            product(102, 'BP 카드 300만', 500, limit=4),
+        ]
+        discounts = [
+            {**product(630039, '[멤버십할인] 1,000 (+40) FC', 5000, currency='CASH', fc=1040, limit=1), 'membership_tier': 'silver'},
+            {**product(630040, '[멤버십할인] 3,000 (+180) FC', 15_000, currency='CASH', fc=3180, limit=1), 'membership_tier': 'silver'},
+            {**product(630041, '[멤버십할인] 5,000 (+400) FC', 25_000, currency='CASH', fc=5400, limit=1), 'membership_tier': 'gold'},
+        ]
+        with (patch.object(shop, 'active_products', return_value=(rows, False, now.isoformat())),
+              patch.object(shop, '_published_sources', return_value={}), patch.object(shop, 'probability_index', return_value={}),
+              patch.object(shop, 'available_special_shops', return_value=[]),
+              patch.object(shop, 'membership_topups', return_value=discounts) as source):
+            first = scout_coach.answer(None, None, '5만원 현질하면 뭐 사?')
+            self.assertEqual(first['shop_comparison']['fc_budget'], 5400)
+            source.assert_not_called()
+            gold = scout_coach.answer(None, None, '골드 멤버십 할인 적용', first['conversation'])
+            self.assertEqual(gold['shop_comparison']['fc_budget'], 10_130)
+            self.assertCountEqual([item['fc'] for item in gold['shop_comparison']['membership']['used']], [1040, 3180, 5400])
+            silver = scout_coach.answer(None, None, '실버 멤버십 할인 적용', gold['conversation'])
+            self.assertEqual(silver['shop_comparison']['fc_budget'], 7280)
+            bought = scout_coach.answer(None, None, '25,000캐시 멤버십 상품 1개 샀어', gold['conversation'])
+            self.assertEqual(bought['shop_comparison']['fc_budget'], 7280)
+            self.assertEqual(bought['shop_comparison']['purchase_history'][0]['remaining'], 0)
+            regular = scout_coach.answer(None, None, '일반 충전으로 다시 비교', bought['conversation'])
+            again = scout_coach.answer(None, None, '골드 멤버십 할인 적용', regular['conversation'])
+            self.assertEqual(again['shop_comparison']['fc_budget'], 7280)
+
+    def test_official_monthly_discount_product_requires_grade_and_end_date(self):
+        page = BeautifulSoup('''
+            <img alt="[멤버십할인] 5,000 (+400) FC">
+            <p>골드 이상 구매제한 월 1회 할인</p>
+            <h3>[멤버십할인] 5,000 (+400) FC</h3>
+            <p>2026.12.01(화) 00:00 ~ 12.31(목) 23:59</p>
+            <p>25,000 CASH</p><p>수량</p><button>구매하기 (0/1)</button>
+        ''', 'lxml')
+        self.assertIsNone(sources._product(page, 630041))
+        row = sources._product(page, 630041, membership=True)
+        self.assertEqual((row['price'], row['fc'], row['limit'], row['membership_tier']), (25_000, 5400, 1, 'gold'))
+
     def test_production_snapshot_requires_fresh_official_sources(self):
         checked = datetime.now(shop.KST)
         snapshot = {'checked_at': checked.isoformat(), 'index': {'pack': shop.ODDS + '?sn=1'},
@@ -348,12 +391,20 @@ class ScoutShopTest(TestCase):
         topups = ((10_000, 1000), (500_000, 50_000))
         quote, = exchange_quotes([box], hits, costs, 50_000, topups, 500_000)
         self.assertEqual((quote['mean_budget'], quote['reach_pct'], quote['expected_bp']), (555_000, 20.0, '100'))
+        self.assertEqual((quote['budget_50'], quote['budget_90']), (550_000, 600_000))
         self.assertEqual(quote['nearby'], {'extra_won': 50_000, 'total_won': 550_000, 'reach_pct': 70.0,
                                            'expected_box_gain_bp': '50'})
         estimate, = exchange_quotes([box], hits, costs, None, topups)
         self.assertEqual(estimate['budget_unit'], 'KRW')
         self.assertNotIn('reach_pct', estimate)
         self.assertNotIn('nearby', estimate)
+
+    def test_exchange_probability_budgets_use_the_monthly_discount_once(self):
+        box = ExchangeBox('교환 상자', 3, 100, False)
+        quote, = exchange_quotes([box], {3: (0, 0.2, 0.3, 0.5)}, (0, 1000, 2000, 3000), 2000,
+                                 ((10_000, 1000), (5000, 1000, 1)), 15_000, cash_unit='CASH')
+        self.assertEqual((quote['budget_unit'], quote['budget_50'], quote['budget_90'], quote['reach_pct']),
+                         ('CASH', 15_000, 25_000, 50.0))
 
     def test_first_exchange_respects_key_boost_and_coin_board(self):
         key_hits = special._key_first_hits((1, 0, 0, 0), 2, (12, 13), 10)

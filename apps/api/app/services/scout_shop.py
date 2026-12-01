@@ -28,8 +28,8 @@ from app.services.scout_shop_ingame import active_ingame_products, ingame_catalo
 from app.services.scout_shop_market import RankedMarket
 from app.services.scout_shop_purchases import apply_purchase_reports, split_purchase_reports
 from app.services.scout_shop_sources import (
-    KST, ODDS, SHOP, ShopMaintenance, ShopSourceError,
-    active_products, item_key, probability_groups, probability_index, shop_product_url,
+    KST, MEMBERSHIP, ODDS, SHOP, ShopMaintenance, ShopSourceError,
+    active_products, item_key, membership_topups, probability_groups, probability_index, shop_product_url,
 )
 from app.services.scout_shop_special import available_special_shops, special_rewards, special_shop_plans
 
@@ -54,6 +54,9 @@ _KEY_TARGET = re.compile(r'열쇠\s*(?:상자|상점|교환)|드로우\s*상자|
 _COIN_TARGET = re.compile(r'빠칭코|프리미엄\s*코인|붕어빵\s*상자')
 _BOX_QUESTION = re.compile(r'상자|교환|얼마|몇\s*(?:개|번)|기댓값|기대\s*BP', re.I)
 _SHOP_POLICY = SHOP + 'shop/PaidItemPolicy'
+_MEMBERSHIP_LEVELS = {'실버': 'silver', '골드': 'gold', '플래티넘': 'gold', '다이아': 'gold', 'vip': 'gold'}
+_MEMBERSHIP = re.compile(r'멤버[십쉽]|일반\s*충전', re.I)
+_MEMBERSHIP_CHANGE = re.compile(r'적용|다시|포함|제외|빼|(?:으)?로는')
 _WON = re.compile(
     r'(?<![\d.])(?:'
     r'(\d+(?:\.\d+)?)\s*(?:만(?:\s*(\d)\s*천)?\s*(?:원|넌|언)|마넌|마논)|'
@@ -82,10 +85,20 @@ class Reward:
     partial: bool = False
 
 
+def _membership_request(message: str) -> str | None:
+    if not _MEMBERSHIP.search(message):
+        return None
+    if re.search(r'일반\s*충전|멤버[십쉽](?:\s*할인)?\s*(?:빼|제외|미적용|없이|없)', message):
+        return 'none'
+    match = re.search(r'실버|골드|플래티넘|다이아|vip', message, re.I)
+    return _MEMBERSHIP_LEVELS[match[0].lower()] if match else None
+
+
 def shop_question(message: str) -> bool:
     text = message.replace(',', '').strip(' ?!.,')
     return bool(_SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
                 or (_WON.search(text) or _BALANCE.search(text)) and _BUY.search(text)
+                or _membership_request(text) or _MEMBERSHIP.search(text) and _MEMBERSHIP_CHANGE.search(text)
                 or _BALANCE.fullmatch(text))
 
 
@@ -247,15 +260,25 @@ def _topups(products: list[dict], cash_budget: int) -> list[tuple[int, int, tupl
     unit = gcd(*(p['price'] for p in products))
     affordable = [None] * (cash_budget // unit + 1)
     affordable[0] = (0, ())
+    regular = [(i, p) for i, p in enumerate(products) if p['limit'] is None]
     for paid in range(len(affordable)):
         if affordable[paid] is None:
             continue
         fc, chosen = affordable[paid]
-        for i, product in enumerate(products):
+        for i, product in regular:
             cost = paid + product['price'] // unit
             added_fc = fc + product['fc']
             if cost < len(affordable) and (affordable[cost] is None or added_fc > affordable[cost][0]):
                 affordable[cost] = added_fc, (*chosen, i)
+    for i, product in enumerate(products):
+        for _ in range(product['limit'] or 0):
+            cost = product['price'] // unit
+            for paid in range(len(affordable) - 1, cost - 1, -1):
+                if available := affordable[paid - cost]:
+                    fc, chosen = available
+                    added_fc = fc + product['fc']
+                    if affordable[paid] is None or added_fc > affordable[paid][0]:
+                        affordable[paid] = added_fc, (*chosen, i)
     frontier = []
     for paid, state in enumerate(affordable):
         if state is not None and (not frontier or state[0] > frontier[-1][1]):
@@ -472,11 +495,23 @@ def _standard_topups(products: list[dict]) -> list[dict]:
     return [p for p in products if p['currency'] == 'CASH' and p['fc'] and p['price'] and p['limit'] is None]
 
 
-def _cash_rates(products: list[dict]) -> tuple[tuple[int, int], ...]:
-    return tuple(sorted({(p['price'], p['fc']) for p in products}))
+def _cash_rates(products: list[dict]) -> tuple[tuple[int, ...], ...]:
+    regular = sorted({(p['price'], p['fc']) for p in products if p['limit'] is None})
+    discounts = sorted((p['price'], p['fc'], p['limit']) for p in products if p['limit'])
+    return (*regular, *discounts) if regular else ()
 
 
-def _exchange_answer(keys: bool, coins: bool, sources: list[dict]) -> dict:
+def _available_discounts(tier: str, now: datetime) -> tuple[list[dict], bool]:
+    if tier == 'none':
+        return [], True
+    try:
+        rows = membership_topups(now)
+    except ShopSourceError:
+        return [], False
+    return [p for p in rows if p['membership_tier'] == 'silver' or tier == 'gold'], bool(rows)
+
+
+def _exchange_answer(keys: bool, coins: bool, sources: list[dict], tier: str = 'none') -> dict:
     now = datetime.now(KST)
     published = _published_sources()
     events = [event for event in available_special_shops(now, float('inf'), published=published.get('events'))
@@ -485,7 +520,8 @@ def _exchange_answer(keys: bool, coins: bool, sources: list[dict]) -> dict:
         return {'answer': '현재 공식 교환소에서 이 상자의 교환 조건을 확인하지 못했어요.', 'sources': sources}
     try:
         products, _, _ = active_products(now)
-        rates = _cash_rates(_standard_topups(products))
+        discounts, _ = _available_discounts(tier, now)
+        rates = _cash_rates(_standard_topups(products) + discounts)
     except ShopSourceError:
         rates = ()
     rewards, partial = _reward_catalog(published, now, load_index=True)
@@ -502,11 +538,18 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     sources = [{'title': '넥슨 공식 웹 상점', 'url': SHOP}]
     previous = previous or {}
     question, reports = split_purchase_reports(message)
+    membership = _membership_request(question)
+    tier = membership or previous.get('membership', 'none')
+    membership_change = bool(_MEMBERSHIP.search(question) and _MEMBERSHIP_CHANGE.search(question))
+    parsed = _shop_budget(question)
+    if not membership and tier == 'none' and _MEMBERSHIP.search(question) and (membership_change or parsed):
+        return {'answer': '멤버십 등급을 알려주세요. 예를 들어 “5만 원 골드 멤버십 할인 적용”이나 “실버 멤버십 할인 적용”이라고 물어보세요.',
+                'sources': sources}
     in_game = bool(_IN_GAME_SHOP.search(question))
     if in_game:
         sources.append({'title': '넥슨 인게임 상품 판매 위치 안내', 'url': _SHOP_POLICY})
-    parsed = _shop_budget(question)
-    if not parsed and reports and not (_WON.search(question) or _BALANCE.search(question)):
+    if (not parsed and (reports or membership or membership_change)
+            and not (_WON.search(question) or _BALANCE.search(question) or _IMPLIED_WON.search(question))):
         parsed = previous.get('budget')
     if not parsed:
         if in_game and not (_WON.search(question) or _BALANCE.search(question)):
@@ -527,13 +570,17 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         if (_BOX_QUESTION.search(question) and not reports and not (_WON.search(question) or _BALANCE.search(question)
                                                                     or _IMPLIED_WON.search(question))
                 and (targets := (bool(_KEY_TARGET.search(question)), bool(_COIN_TARGET.search(question)))) != (False, False)):
-            return _exchange_answer(*targets, sources)
+            return _exchange_answer(*targets, sources, tier)
         return {'answer': '예산의 금액과 단위를 한 가지 알려주세요. “5,500 FC로 뭐 살까?”, “10만 MP로 뭐 살까?”, “3만 원이면 뭐 사?”처럼 적을 수 있어요.', 'sources': sources}
     unit, budget = parsed
-    prior_counts = previous.get('purchases', {})
-    session = {'shop_context': {'budget': parsed, 'purchases': prior_counts}}
-    currency = 'FC' if unit in ('KRW', 'CASH') else unit
     now = datetime.now(KST)
+    month = now.strftime('%Y-%m')
+    prior_membership = previous.get('membership_purchases', {}) if previous.get('membership_month') == month else {}
+    prior_counts = {**previous.get('purchases', {}), **prior_membership}
+    session = {'shop_context': {'budget': parsed, 'purchases': previous.get('purchases', {}), 'membership': tier,
+                                'membership_month': month, 'membership_purchases': prior_membership}}
+    charged = unit in ('KRW', 'CASH')
+    currency = 'FC' if charged else unit
     result = {'budget_unit': unit, 'budget_amount': budget, 'spend_unit': currency,
               **({'budget_won': budget} if unit == 'KRW' else {}), 'checked_at': now.isoformat(timespec='seconds'),
               'guaranteed': None, 'expected': None, 'unpriced_count': 0, 'partial': False}
@@ -545,17 +592,22 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         return {**session, 'answer': str(error), 'sources': sources, 'shop_comparison': {**result, 'status': 'unavailable'}}
 
     published = _published_sources()
-    pc_catalog = (published.get('ingame') or ingame_catalog(now)) if unit in ('KRW', 'CASH') else {}
+    pc_catalog = (published.get('ingame') or ingame_catalog(now)) if charged else {}
     pc_products = active_ingame_products(pc_catalog, now)
     if url := pc_catalog.get('notice_url'):
         sources.append({'title': '넥슨 유료화 상품 판매 공지', 'url': url})
     result['checked_at'] = checked_at
     retail = [p for p in products if p['currency'] == currency]
-    catalog = retail + pc_products
+    discounts, membership_available = _available_discounts(tier, now) if charged else ([], True)
+    if charged:
+        result['membership'] = {'tier': tier, 'available': membership_available, 'url': MEMBERSHIP}
+    catalog = retail + pc_products + discounts
     counts, error = apply_purchase_reports(catalog, prior_counts, reports)
     if error:
         return {**session, 'answer': error, 'sources': sources}
-    session['shop_context']['purchases'] = counts
+    member_ids = prior_membership.keys() | {str(p['id']) for p in discounts}
+    session['shop_context']['purchases'] = {key: value for key, value in counts.items() if key not in member_ids}
+    session['shop_context']['membership_purchases'] = {key: value for key, value in counts.items() if key in member_ids}
     history = []
     for index, product in enumerate(catalog):
         count = counts.get(str(product['id']), 0)
@@ -566,19 +618,22 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         if remaining is not None:
             catalog[index] = {**product, 'limit': remaining}
     result['purchase_history'] = history
-    retail, pc_products = catalog[:len(retail)], catalog[len(retail):]
+    pc_end = len(retail) + len(pc_products)
+    retail, pc_products, discounts = catalog[:len(retail)], catalog[len(retail):pc_end], catalog[pc_end:]
     pc_candidates = [p for p in pc_products if p['price'] <= budget and _eligible_retail_product(p)]
     topups = []
     cash_rates = ()
-    if unit in ('KRW', 'CASH'):
-        topups = _standard_topups(products)
+    if charged:
+        topups = _standard_topups(products) + [p for p in discounts if p['limit']]
         if not pc_candidates and not any(product['price'] <= budget for product in topups):
             return {**session, 'answer': '이 예산에서 가격을 확인한 일반 FC 충전 상품이 없어요.', 'sources': sources,
                     'shop_comparison': {**result, 'status': 'no_topup', 'partial': partial}}
-        if unit == 'KRW':
-            cash_rates = _cash_rates(topups)
-    funding = (_topups(topups, budget) if topups else [(0, 0, ())]) if unit in ('KRW', 'CASH') else [(0, budget, ())]
+        cash_rates = _cash_rates(topups)
+    funding = (_topups(topups, budget) if topups else [(0, 0, ())]) if charged else [(0, budget, ())]
     limit = funding[-1][1]
+    if discounts:
+        result['membership']['used'] = [{'fc': topups[i]['fc'], 'price': topups[i]['price'], 'url': shop_product_url(topups[i]['id'])}
+                                        for i in funding[-1][2] if topups[i].get('membership_tier')]
     candidates = [p for p in retail if p['price'] <= limit and _eligible_retail_product(p)]
     if not candidates and currency != 'FC':
         info = f'이 예산으로 살 수 있는 {currency} 가격 상품을 공식 웹 상점에서 확인하지 못했어요.'
@@ -603,7 +658,8 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         expected, expected_sources = None, set()
     unpriced = [{'name': product['name'], 'url': shop_product_url(product['id'])}
                 for product, reward in rated if reward.expected is None]
-    special = special_shop_plans(events, limit, rewards, topups=cash_rates, cash_budget=budget if cash_rates else None) if events else []
+    special = special_shop_plans(events, limit, rewards, topups=cash_rates,
+                                 cash_budget=budget if cash_rates else None, cash_unit=unit) if events else []
     if not candidates and not pc_candidates and not any(event['plan'] or event['exchange_boxes'] for event in special):
         return {**session, 'answer': f'이 예산에서 비교할 수 있는 {_MIN_RETAIL_FC:,} FC 이상 일반 상품이나 스페셜 상점 구성을 확인하지 못했어요.',
                 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}

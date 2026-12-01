@@ -17,6 +17,7 @@ from app.services.cache import CacheClient
 
 
 SHOP = 'https://shop.fconline.nexon.com/'
+MEMBERSHIP = SHOP + 'Membership'
 ODDS = 'https://iteminfo.nexon.com/probability/fco'
 FEE_CALCULATOR = 'https://fconline.nexon.com/common/calculator'
 KST = ZoneInfo('Asia/Seoul')
@@ -79,7 +80,7 @@ def _period(match: re.Match) -> tuple[datetime, datetime | None]:
     return start, end
 
 
-def _product(page: BeautifulSoup, product_id: int) -> dict | None:
+def _product(page: BeautifulSoup, product_id: int, *, membership: bool = False) -> dict | None:
     fragments = list(page.stripped_strings)
     text = ' '.join(fragments)
     match = _SALE.search(text)
@@ -99,10 +100,12 @@ def _product(page: BeautifulSoup, product_id: int) -> dict | None:
     image_names = [image['alt'].strip() for image in page.select('img[alt]') if image['alt'].strip()]
     name = next((name for name in image_names if header_key.endswith(item_key(name))),
                 next((value for value in reversed(fragments) if value and header.endswith(value)), ''))
-    if not name or len(name) > 160 or _RESTRICTED_NAME.search(name):
+    if not name or len(name) > 160 or not membership and _RESTRICTED_NAME.search(name):
         return None
     eligibility = header[-220:] + ' ' + after_period[:250]
-    if re.search(r'판매\s*종료|품절|판매\s*예정|구매\s*불가|\S+\s*등급\s*이상|(?:실버|골드|프레스티지|VIP|브론즈)\s*이상', eligibility, re.I):
+    if re.search(r'판매\s*종료|품절|판매\s*예정|구매\s*불가', eligibility):
+        return None
+    if not membership and re.search(r'\S+\s*등급\s*이상|(?:실버|골드|프레스티지|VIP|브론즈)\s*이상', eligibility, re.I):
         return None
     limit = re.search(r'구매\s*제한\s*(?:계정\s*(?:당)?|월|주|일)?\s*(\d+)\s*회|구매하기\s*\(\s*\d+\s*/\s*(\d+)\s*\)', text)
     if not limit and '구매제한' in re.sub(r'\s+', '', header):
@@ -128,10 +131,22 @@ def _product(page: BeautifulSoup, product_id: int) -> dict | None:
                 if title and len(following) < 4:
                     following.append(node.strip())
         add_component()
-    fc_match = re.fullmatch(r'([\d,]+)\s*(?:\(\s*\+\s*([\d,]+)\s*\))?\s*FC', name, re.I) if currency.upper() == 'CASH' else None
+    fc_name = name
+    tier = None
+    if membership:
+        grade = re.search(r'(실버|골드)\s*이상', eligibility)
+        monthly = re.search(r'구매\s*제한\s*월\s*1\s*회', eligibility)
+        if not (grade and monthly and name.startswith('[멤버십할인]') and end):
+            return None
+        tier = {'실버': 'silver', '골드': 'gold'}[grade[1]]
+        fc_name = name.removeprefix('[멤버십할인]').strip()
+    fc_match = re.fullmatch(r'([\d,]+)\s*(?:\(\s*\+\s*([\d,]+)\s*\))?\s*FC', fc_name, re.I) if currency.upper() == 'CASH' else None
+    if membership and not fc_match:
+        return None
     return {'id': product_id, 'name': name, 'price': int(price.replace(',', '')), 'currency': currency.upper(),
             'start': start.isoformat(), 'end': end.isoformat() if end else None,
-            'limit': int(next(group for group in limit.groups() if group)) if limit else None,
+            'limit': 1 if membership else int(next(group for group in limit.groups() if group)) if limit else None,
+            **({'membership_tier': tier} if tier else {}),
             'components': list(components.items()),
             'fc': sum(int(group.replace(',', '')) for group in fc_match.groups() if group) if fc_match else None}
 
@@ -187,6 +202,30 @@ def active_products(now: datetime) -> tuple[list[dict], bool, str]:
     products = [p for p in cached['products'] if datetime.fromisoformat(p['start']) <= now
                 and (p['end'] is None or now < datetime.fromisoformat(p['end']))]
     return products, cached['partial'], cached['checked_at']
+
+
+def membership_topups(now: datetime) -> list[dict]:
+    key = f'scout-shop:membership-topups:v2:{now:%Y-%m}'
+    cached = _CACHE.get_json(key)
+    if cached is None:
+        params = urlencode({'n1TabType': 11, 'n1OrderType': 0, 'n1PageNo': 1, 'strSType': ''})
+        page = _html(SHOP + 'Shop/List?' + params)
+        ids = set()
+        for row in page.select('li > .product-inner'):
+            title = row.select_one('p.text')
+            link = row.select_one('a.bt-view-product-03[href]')
+            if title and link and title.get_text(' ', strip=True).startswith('[멤버십할인]'):
+                match = re.fullmatch(r'/Shop/View\?strPid=(\d{5,8})', link['href'], re.I)
+                if match:
+                    ids.add(int(match[1]))
+        def detail(product_id):
+            try:
+                return _product(_html(shop_product_url(product_id)), product_id, membership=True)
+            except ShopSourceError:
+                return None
+        cached = [product for product in _POOL.map(detail, sorted(ids)) if product]
+        _CACHE.set_json(key, cached, ttl_sec=600 if cached else 60)
+    return [p for p in cached if datetime.fromisoformat(p['start']) <= now < datetime.fromisoformat(p['end'])]
 
 
 def probability_index() -> dict[str, str]:

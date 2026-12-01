@@ -250,7 +250,7 @@ def _key_exchange_values(maximum: int, base: float, double_draws: list, second_c
     return states[-1]
 
 
-def _key_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None) -> dict | None:
+def _key_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW') -> dict | None:
     odds = rewards.index.get(item_key(_KEY_BOX))
     gauge = state.get('initial_gauge')
     if not odds or type(gauge) is not int or not 0 <= gauge <= 11:
@@ -265,7 +265,7 @@ def _key_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
     exchange_boxes, double_draws, second_chances = _key_exchange_rewards(rewards)
     targets = tuple(box.cost for box in exchange_boxes)
     first_hits = _key_first_hits(tuple(p for _, p in distribution), gauge, targets, _KEY_TRIALS)
-    quotes = exchange_quotes(exchange_boxes, first_hits, _ticket_costs(_KEY_BUNDLES, max(targets)), allowance, topups, cash_budget)
+    quotes = exchange_quotes(exchange_boxes, first_hits, _ticket_costs(_KEY_BUNDLES, max(targets)), allowance, topups, cash_budget, cash_unit=cash_unit)
     exchange = {'exchange_boxes': quotes, 'exchange_note': '보유 열쇠 0개와 기본 게이지에서 한 종류의 상자를 모으는 추정치예요. '
                 '상자 1개 값에는 유료 재도전과 치얼업을 포함하지 않았어요.'}
     if allowance is None or (cashout := rewards.item(_KEY_CASHOUT)).expected is None:
@@ -357,7 +357,7 @@ def _best_items(rewards, pool) -> dict[str, float]:
     return by_grade
 
 
-def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None) -> dict | None:
+def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW') -> dict | None:
     try:
         variants = []
         exchange_boxes = []
@@ -376,7 +376,7 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
         return None
     hits = _coin_first_hits(tuple(sorted({box.cost for box in exchange_boxes})))
     quotes = exchange_quotes(exchange_boxes, hits, _ticket_costs(_SSS_BUNDLES, max(map(len, hits.values()), default=1) - 1),
-                             allowance, topups, cash_budget)
+                             allowance, topups, cash_budget, cash_unit=cash_unit)
     exchange_info = {'exchange_boxes': quotes,
                      'exchange_note': '보유 코인 0개부터 스페셜 칸마다 아이템 대신 코인을 받아 상자 1회 교환을 노리는 기준이에요.'}
     if allowance is None:
@@ -478,10 +478,10 @@ def special_rewards(events: list) -> set[str]:
     return names
 
 
-def special_shop_plans(events: list, allowance: int | None, rewards, *, topups=(), cash_budget=None) -> list[dict]:
+def special_shop_plans(events: list, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW') -> list[dict]:
     results = []
     for kind, label, url, state, plan in events:
-        computed = (plan(state, allowance, rewards, topups=topups, cash_budget=cash_budget) or {}) if state else {}
+        computed = (plan(state, allowance, rewards, topups=topups, cash_budget=cash_budget, cash_unit=cash_unit) or {}) if state else {}
         boxes = computed.pop('exchange_boxes', [])
         note = computed.pop('exchange_note', None)
         results.append({'kind': kind, 'label': label, 'url': url, 'plan': computed or None,
