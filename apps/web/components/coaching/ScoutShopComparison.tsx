@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { priceText } from "../../lib/formatScoutPrice";
 import styles from "./SquadScoutPanel.module.css";
 
@@ -62,6 +62,7 @@ type ShopCart = {
   products?: CartProduct[]; items?: Record<string, number>;
 };
 export type MembershipTier = "none" | "silver" | "gold";
+type MembershipUpdate = { tier: MembershipTier; error?: string };
 export type ShopComparison = {
   status: "ready" | "maintenance" | "unavailable" | "no_topup" | "no_products";
   budget_won?: number; checked_at: string; fc_budget?: number;
@@ -205,14 +206,19 @@ function InGameProducts({ data }: { data: InGame }) {
   </details>;
 }
 
-function ShopFundingSelect({ tier, onChange, disabled }: {
-  tier: MembershipTier; onChange: (tier: MembershipTier) => void; disabled?: boolean;
+function ShopFundingSelect({ tier, onChange, disabled, update }: {
+  tier: MembershipTier; onChange: (tier: MembershipTier) => void; disabled?: boolean; update?: MembershipUpdate;
 }) {
-  return <label>충전 조건
-    <select value={tier} disabled={disabled} onChange={event => onChange(event.target.value as MembershipTier)}>
+  return <div className={styles.shopFundingOption}>
+    <label>충전 조건
+    <select value={update && !update.error ? update.tier : tier} disabled={disabled}
+      onChange={event => onChange(event.target.value as MembershipTier)}>
       <option value="none">일반 충전</option><option value="silver">실버 멤버십</option><option value="gold">골드 이상 멤버십</option>
     </select>
-  </label>;
+    </label>
+    {update && (update.error ? <p className={styles.optionError} role="alert">{update.error}</p>
+      : <span className={styles.optionStatus} role="status"><span className={styles.sendSpinner} aria-hidden="true" /> 계산 중</span>)}
+  </div>;
 }
 
 function cartPrice(product: CartProduct) {
@@ -334,15 +340,14 @@ function ShopBest({ plan, unit = "KRW", goal, reached, progress }: {
   </article>;
 }
 
-function ShopCartComparison({ data, onCartSubmit, onMembershipChange, disabled }: {
+function ShopCartComparison({ data, onCartSubmit, fundingControl, disabled }: {
   data: ShopComparison & { cart: ShopCart }; onCartSubmit?: (question: string) => void;
-  onMembershipChange?: (tier: MembershipTier) => void; disabled?: boolean;
+  fundingControl?: ReactNode; disabled?: boolean;
 }) {
   const { cart } = data;
   const plan = cart.plan;
   return <section className={styles.shopComparison} aria-label="쓸돌 장바구니 계산">
-    <div className={styles.shopHeading}><h3>쓸돌 장바구니</h3>{data.membership && onMembershipChange &&
-      <div className={styles.shopFunding}><ShopFundingSelect tier={data.membership.tier} onChange={onMembershipChange} disabled={disabled} /></div>}
+    <div className={styles.shopHeading}><h3>쓸돌 장바구니</h3>{fundingControl}
     </div>
     {!plan ? <ShopCartPicker key={JSON.stringify(cart.items)} cart={cart} onCartSubmit={onCartSubmit} disabled={disabled} /> : <>
       <div className={styles.shopCartAmounts}>
@@ -370,8 +375,8 @@ function ShopCartComparison({ data, onCartSubmit, onMembershipChange, disabled }
   </section>;
 }
 
-function ShopTargetComparison({ target, data, onMembershipChange, disabled }: {
-  target: ShopTarget; data: ShopComparison; onMembershipChange?: (tier: MembershipTier) => void; disabled?: boolean;
+function ShopTargetComparison({ target, data, fundingControl }: {
+  target: ShopTarget; data: ShopComparison; fundingControl?: ReactNode;
 }) {
   const lead = target.options[0];
   const checkout = target.reinvestment?.[0];
@@ -391,8 +396,7 @@ function ShopTargetComparison({ target, data, onMembershipChange, disabled }: {
     </div>
     {best ? <ShopBest plan={best} goal={label} reached={checkoutLeads ? checkout.reaches_target : lead?.reaches_target}
       progress={target.festa_progress} /> : <p>목표 예산을 계산할 수 있는 판매 상품과 보상 정보를 확인하지 못했어요.</p>}
-    {data.membership && onMembershipChange && <div className={styles.shopFunding}>
-      <ShopFundingSelect tier={data.membership.tier} onChange={onMembershipChange} disabled={disabled} /></div>}
+    {fundingControl}
     {data.membership?.tier !== "none" && data.membership?.available === false &&
       <p>멤버십 상품을 확인할 수 없어 일반 충전으로 계산했어요.</p>}
     {target.festa_progress != null && !best?.checkout?.reused_fc && <p>쓸돌 누적 {number.format(target.festa_progress)}회 기준</p>}
@@ -422,13 +426,15 @@ function ShopTargetComparison({ target, data, onMembershipChange, disabled }: {
   </section>;
 }
 
-export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, disabled }: {
+export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, disabled, membershipUpdate }: {
   data: ShopComparison; onMembershipChange?: (tier: MembershipTier) => void; onCartSubmit?: (question: string) => void; disabled?: boolean;
+  membershipUpdate?: MembershipUpdate;
 }) {
+  const fundingControl = data.membership && onMembershipChange && <ShopFundingSelect tier={data.membership.tier}
+    onChange={onMembershipChange} disabled={disabled} update={membershipUpdate} />;
   if (data.cart) return <ShopCartComparison data={{ ...data, cart: data.cart }} onCartSubmit={onCartSubmit}
-    onMembershipChange={onMembershipChange} disabled={disabled} />;
-  if (data.target) return <ShopTargetComparison target={data.target} data={data}
-    onMembershipChange={onMembershipChange} disabled={disabled} />;
+    fundingControl={fundingControl} disabled={disabled} />;
+  if (data.target) return <ShopTargetComparison target={data.target} data={data} fundingControl={fundingControl} />;
   const unit = data.spend_unit ?? "FC";
   const budget = number.format(data.budget_amount ?? data.budget_won ?? 0);
   const charged = data.budget_unit === "KRW" || data.budget_unit === "CASH" || data.budget_unit === undefined;
@@ -462,7 +468,7 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, di
       {charged && <div className={styles.shopFunding}>
         <p>최대 <strong>{number.format(data.spend_budget ?? data.fc_budget ?? 0)} FC</strong>
           {data.membership?.tier === "none" || !data.membership?.available ? " · 일반 충전" : " · 멤버십 기준"}</p>
-        {data.membership && onMembershipChange && <ShopFundingSelect tier={data.membership.tier} onChange={onMembershipChange} disabled={disabled} />}
+        {fundingControl}
       </div>}
       {data.membership && data.membership.tier !== "none" && <p className={styles.shopDiscounts}>
         {data.membership.available ? (data.membership.used?.length ?

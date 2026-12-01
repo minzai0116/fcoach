@@ -169,8 +169,11 @@
 .shopHeading h3, .shopPlan h4, .shopComparison p { margin: 0; }
 .shopHeading h3 { font-size: 1.08rem; }
 .shopFunding { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
-.shopFunding label { display: flex; align-items: center; gap: 6px; font-size: .78rem; color: #405a77; }
-.shopFunding select { min-height: 36px; padding: 4px 8px; border: 1px solid #bccfe4; border-radius: 8px; font: inherit; color: #173654; background: #fff; }
+.shopFundingOption { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; min-width: 0; }
+.shopFundingOption label { display: flex; align-items: center; gap: 6px; font-size: .78rem; color: #405a77; }
+.shopFundingOption select { min-height: 36px; padding: 4px 8px; border: 1px solid #bccfe4; border-radius: 8px; font: inherit; color: #173654; background: #fff; }
+.optionStatus { display: inline-flex; align-items: center; gap: 6px; font-size: .78rem; color: #405a77; }
+.shopFundingOption .optionError { width: 100%; color: #8a2632; }
 .shopDiscounts a { margin-inline-start: 6px; color: #21559a; text-underline-offset: 2px; }
 .shopHeading span, .shopComparison p, .shopPlan summary, .shopExtra { font-size: .81rem; color: #405a77; }
 .shopPlans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); align-items: start; gap: 8px; }

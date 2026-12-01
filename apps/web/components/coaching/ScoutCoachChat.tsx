@@ -12,7 +12,7 @@ import { ScoutCardComparison, type CardComparisonResult } from "./ScoutCardCompa
 import { CoachingReviewContent, type CoachingReview } from "./CoachingReview";
 import { comparisonGap, comparisonValue, MetricComparisonCards } from "./MetricComparisonCards";
 import { FormationTactics, ScoutTactics, type CoachPlan, type FormationPlan, type TacticRecommendation } from "./ScoutTactics";
-import { ScoutShopComparison, type ShopComparison } from "./ScoutShopComparison";
+import { ScoutShopComparison, type MembershipTier, type ShopComparison } from "./ScoutShopComparison";
 import { ScoutQuestionExamples } from "./ScoutQuestionExamples";
 import styles from "./SquadScoutPanel.module.css";
 
@@ -28,6 +28,8 @@ type Reply = { answer: string; sources: Source[]; recommendation?: Recommendatio
   card_comparison?: CardComparisonResult; review?: CoachingReview | null; trait_usage?: TraitUsage | null; insight?: CoachInsight | null;
   shop_comparison?: ShopComparison; game_guide?: boolean };
 type Turn = { question: string; reply: Reply };
+type AnswerUpdate = { index: number; tier?: MembershipTier; error?: string };
+type CoachRequest = CoachingPrompt & { update?: Omit<AnswerUpdate, "error"> };
 type CoachInsight = { kind: "trend" | "ranker"; title: string; scope: string; mine_label: string; reference_label: string;
   pairs: Array<{ mine: ComparableMetric; reference: ComparableMetric }>; action?: string };
 
@@ -84,6 +86,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
   const [busy, setBusy] = useState(false);
   const [pendingQuestion, setPendingQuestion] = useState("");
   const [error, setError] = useState("");
+  const [answerUpdate, setAnswerUpdate] = useState<AnswerUpdate>();
   const [conversation, setConversation] = useState<string>();
   const [attackProgress, setAttackProgress] = useState<AttackSearch>();
   const [replacement, setReplacement] = useState<{ initial?: string; context?: string }>();
@@ -94,29 +97,47 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
   const appliedPrompt = useRef<CoachingPrompt>(null);
   const latestTurn = useRef<HTMLDivElement>(null);
   const pendingTurn = useRef<HTMLDivElement>(null);
-  const lastUpdate = useRef<{ turn: Turn | undefined; pending: string }>({ turn: undefined, pending: "" });
+  const lastUpdate = useRef<{ count: number; pending: string; attack?: AttackResult }>({ count: 0, pending: "" });
   const newest = turns.at(-1);
+  const latestAttack = newest?.reply.attack;
+  const turnCount = turns.length;
 
-  async function ask(retry?: { message: string; context?: string; conversation?: string }) {
-    const message = (retry?.message ?? draft.message).trim();
+  async function ask(request?: CoachRequest) {
+    const message = (request?.message ?? draft.message).trim();
     if (!message || busy) return;
-    if (window.matchMedia("(pointer: coarse)").matches) input.current?.blur();
+    const update = request?.update;
+    const original = update ? turns[update.index] : undefined;
+    if (update && !original) return;
+    if (update) {
+      setAnswerUpdate(update);
+    } else {
+      if (window.matchMedia("(pointer: coarse)").matches) input.current?.blur();
+      setPendingQuestion(message);
+      setError("");
+    }
     setBusy(true);
-    setPendingQuestion(message);
-    setError("");
     try {
       const reply = await requestApi<Reply>("/scout-coach", {
         method: "POST",
-        body: JSON.stringify({ context: retry?.context ?? draft.context ?? activeContext, feed_id: feedId,
-          conversation: retry?.conversation ?? conversation, analysis, message }),
+        body: JSON.stringify({ context: request?.context ?? (update ? undefined : draft.context ?? activeContext), feed_id: feedId,
+          conversation: update ? original?.reply.conversation ?? undefined : conversation, analysis, message }),
       }, { timeoutMs: 115_000 });
-      setTurns(previous => [...previous, { question: message, reply }]);
-      setPendingQuestion("");
-      if (!retry) setDraft(current => current === draft ? { message: "" } : current);
-      if (reply.conversation !== undefined) setConversation(reply.conversation ?? undefined);
-      const context = reply.recommendation?.coach_context ?? reply.candidate_context;
-      if (context || reply.conversation !== undefined) {
-        setReplacement(current => current === replacement ? { initial: selection?.context, context } : current);
+      if (original) {
+        const invalid = original.reply.shop_comparison ? reply.shop_comparison?.status !== "ready" : !reply.recommendation;
+        if (invalid) throw new Error(reply.answer || "조건을 적용하지 못했어요. 잠시 후 다시 시도해 주세요.");
+        setTurns(previous => previous.map(turn => turn === original ? { ...turn, reply } : turn));
+        setAnswerUpdate(undefined);
+      } else {
+        setTurns(previous => [...previous, { question: message, reply }]);
+        setPendingQuestion("");
+        if (!request) setDraft(current => current === draft ? { message: "" } : current);
+      }
+      if (!original || original === newest) {
+        if (reply.conversation !== undefined) setConversation(reply.conversation ?? undefined);
+        const context = reply.recommendation?.coach_context ?? reply.candidate_context;
+        if (context || reply.conversation !== undefined) {
+          setReplacement(current => current === replacement ? { initial: selection?.context, context } : current);
+        }
       }
       if (reply.attack_search) {
         const attack = await waitForAttackSearch(reply.attack_search, setAttackProgress);
@@ -124,7 +145,9 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           ? { ...turn, reply: { ...reply, answer: "", attack, attack_search: undefined } } : turn));
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : `${COACH_CHAT_NAME}에 연결하지 못했습니다.`);
+      const message = failure instanceof Error ? failure.message : `${COACH_CHAT_NAME}에 연결하지 못했습니다.`;
+      if (update) setAnswerUpdate({ ...update, error: message });
+      else setError(message);
     } finally {
       setBusy(false);
       setPendingQuestion("");
@@ -145,11 +168,13 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
 
   useEffect(() => {
     const previous = lastUpdate.current;
-    lastUpdate.current = { turn: newest, pending: pendingQuestion };
+    lastUpdate.current = { count: turnCount, pending: pendingQuestion, attack: latestAttack };
     if (!active) return;
     if (pendingQuestion && pendingQuestion !== previous.pending) return revealSection(pendingTurn.current, "start");
-    if (!draft.message && newest && newest !== previous.turn) return revealSection(latestTurn.current, "start");
-  }, [active, draft.message, newest, pendingQuestion]);
+    if (!draft.message && (turnCount > previous.count || latestAttack && latestAttack !== previous.attack)) {
+      return revealSection(latestTurn.current, "start");
+    }
+  }, [active, draft.message, latestAttack, pendingQuestion, turnCount]);
 
   function prepareQuestion(message: string, context?: string) {
     setDraft({ message, context });
@@ -171,44 +196,51 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
       <ScoutQuestionExamples {...examples} initiallyOpen />
     </div>}
     {started && <div className={styles.turns} role="log" aria-label={`${COACH_CHAT_NAME} 답변`}>
-      {turns.map((turn, index) => <div key={index} className={styles.turn} ref={index === turns.length - 1 ? latestTurn : undefined}>
-        <p className={styles.question}>{turn.question}</p>
-        <div className={styles.answerLine}>
-          <span className={styles.coachAvatar} aria-hidden="true">✦</span>
-          <div className={styles.reply} aria-label={`${COACH_CHAT_NAME} 답변 내용`}>
-            {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && turn.reply.answer && <p>{turn.reply.answer}</p>}
-            {turn.reply.attack && <AttackLineupResults result={turn.reply.attack} compact />}
-            {turn.reply.attack_search && attackProgress?.id === turn.reply.attack_search.id && <AttackSearchProgress search={attackProgress} />}
-            {turn.reply.tactics && <ScoutTactics data={turn.reply.tactics} />}
-            {turn.reply.formation_tactics && <FormationTactics plan={turn.reply.formation_tactics} />}
-            {turn.reply.coach_tactics && <FormationTactics plan={turn.reply.coach_tactics} />}
-            {turn.reply.card_comparison && <ScoutCardComparison result={turn.reply.card_comparison} />}
-            {turn.reply.trait_usage && <TraitUsageTable usage={turn.reply.trait_usage} />}
-            {turn.reply.review && <CoachingReviewContent review={turn.reply.review} />}
-            {turn.reply.insight && <Insight data={turn.reply.insight} />}
-            {turn.reply.shop_comparison && <ScoutShopComparison data={turn.reply.shop_comparison} disabled={busy}
-              onCartSubmit={turn === newest ? message => void ask({ message, conversation: turn.reply.conversation ?? undefined }) : undefined}
-              onMembershipChange={turn === newest && turn.reply.conversation ? tier => void ask({
-                conversation: turn.reply.conversation ?? undefined,
-                message: tier === "gold" ? "골드 멤버십 할인 적용" : tier === "silver" ? "실버 멤버십 할인 적용" : "일반 충전으로 다시 비교",
-              }) : undefined} />}
-            {turn.reply.recommendation && <RecommendationScope result={turn.reply.recommendation} />}
-            {turn.reply.recommendation && canRelaxFeatureColor(turn.reply.recommendation) &&
-              turn.reply.recommendation.coach_context && <button type="button" className="btn secondary" disabled={busy}
-                onClick={() => {
-                  const context = turn.reply.recommendation?.coach_context;
-                  if (context) void ask({ context, message: "특성 팀컬러 변경 허용으로 다시 찾기" });
-                }}>특성 팀컬러 변경 허용으로 다시 찾기</button>}
-            {!!turn.reply.recommendation?.candidates.length && <CandidateCards candidates={turn.reply.recommendation.candidates}
-              onAsk={turn.reply.recommendation.coach_context ? message => prepareQuestion(message, turn.reply.recommendation?.coach_context) : undefined} />}
-            {!turn.reply.formation_tactics && turn.reply.shop_comparison?.status !== "ready" && turn.reply.sources.length > 0 && <details className={styles.replySources} open={turn.reply.game_guide || undefined}><summary>답변 출처</summary><ul>
-              {turn.reply.sources.map(source => <li key={source.trait ?? source.url}><a href={source.url} target="_blank" rel="noreferrer">
-                {source.trait ? `${source.trait} · ` : ""}{source.title}{source.date ? ` (${source.date})` : ""} ↗
-              </a></li>)}
-            </ul></details>}
+      {turns.map((turn, index) => {
+        const update = answerUpdate?.index === index ? answerUpdate : undefined;
+        const cart = turn.reply.shop_comparison?.cart;
+        return <div key={index} className={styles.turn} ref={index === turns.length - 1 ? latestTurn : undefined}>
+          <p className={styles.question}>{turn.question}</p>
+          <div className={styles.answerLine}>
+            <span className={styles.coachAvatar} aria-hidden="true">✦</span>
+            <div className={styles.reply} aria-label={`${COACH_CHAT_NAME} 답변 내용`}>
+              {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && turn.reply.answer && <p>{turn.reply.answer}</p>}
+              {turn.reply.attack && <AttackLineupResults result={turn.reply.attack} compact />}
+              {turn.reply.attack_search && attackProgress?.id === turn.reply.attack_search.id && <AttackSearchProgress search={attackProgress} />}
+              {turn.reply.tactics && <ScoutTactics data={turn.reply.tactics} />}
+              {turn.reply.formation_tactics && <FormationTactics plan={turn.reply.formation_tactics} />}
+              {turn.reply.coach_tactics && <FormationTactics plan={turn.reply.coach_tactics} />}
+              {turn.reply.card_comparison && <ScoutCardComparison result={turn.reply.card_comparison} />}
+              {turn.reply.trait_usage && <TraitUsageTable usage={turn.reply.trait_usage} />}
+              {turn.reply.review && <CoachingReviewContent review={turn.reply.review} />}
+              {turn.reply.insight && <Insight data={turn.reply.insight} />}
+              {turn.reply.shop_comparison && <ScoutShopComparison data={turn.reply.shop_comparison} disabled={busy}
+                membershipUpdate={update?.tier ? { tier: update.tier, error: update.error } : undefined}
+                onCartSubmit={turn.reply.conversation ? message => void ask({ message, update: { index } }) : undefined}
+                onMembershipChange={turn.reply.conversation ? tier => {
+                  const message = tier === "gold" ? "골드 멤버십 할인 적용" : tier === "silver" ? "실버 멤버십 할인 적용" : "일반 충전으로 다시 비교";
+                  void ask({ message: cart && !cart.plan ? `쓸돌 장바구니 수정. ${message}` : message, update: { index, tier } });
+                } : undefined} />}
+              {turn.reply.recommendation && <RecommendationScope result={turn.reply.recommendation} />}
+              {turn.reply.recommendation && canRelaxFeatureColor(turn.reply.recommendation) &&
+                turn.reply.recommendation.coach_context && <button type="button" className="btn secondary" disabled={busy}
+                  onClick={() => {
+                    const context = turn.reply.recommendation?.coach_context;
+                    if (context) void ask({ context, update: { index }, message: "특성 팀컬러 변경 허용으로 다시 찾기" });
+                  }}>특성 팀컬러 변경 허용으로 다시 찾기</button>}
+              {update && !update.tier && (update.error ? <p className="notice error" role="alert">{update.error}</p>
+                : <p className={styles.optionStatus} role="status"><span className={styles.sendSpinner} aria-hidden="true" /> 결과를 다시 계산하고 있어요.</p>)}
+              {!!turn.reply.recommendation?.candidates.length && <CandidateCards candidates={turn.reply.recommendation.candidates}
+                onAsk={turn.reply.recommendation.coach_context ? message => prepareQuestion(message, turn.reply.recommendation?.coach_context) : undefined} />}
+              {!turn.reply.formation_tactics && turn.reply.shop_comparison?.status !== "ready" && turn.reply.sources.length > 0 && <details className={styles.replySources} open={turn.reply.game_guide || undefined}><summary>답변 출처</summary><ul>
+                {turn.reply.sources.map(source => <li key={source.trait ?? source.url}><a href={source.url} target="_blank" rel="noreferrer">
+                  {source.trait ? `${source.trait} · ` : ""}{source.title}{source.date ? ` (${source.date})` : ""} ↗
+                </a></li>)}
+              </ul></details>}
+            </div>
           </div>
-        </div>
-      </div>)}
+        </div>;
+      })}
       {pendingQuestion && <div ref={pendingTurn} className={styles.turn}>
         <p className={styles.question}>{pendingQuestion}</p>
         <div className={styles.answerLine}>
@@ -229,9 +261,9 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }}
-        placeholder={`${COACH_CHAT_NAME}에 질문하기`} required readOnly={busy} />
+        placeholder={`${COACH_CHAT_NAME}에 질문하기`} required readOnly={Boolean(pendingQuestion)} />
         <button className={styles.sendQuestion} type="submit" aria-label="보내기" disabled={busy || !draft.message.trim()}>
-          <span className={busy ? styles.sendSpinner : styles.sendArrow} aria-hidden="true" />
+          <span className={pendingQuestion ? styles.sendSpinner : styles.sendArrow} aria-hidden="true" />
         </button>
       </div>
       {error && <p className="notice error" role="alert">{error}</p>}
