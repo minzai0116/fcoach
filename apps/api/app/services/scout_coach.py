@@ -30,6 +30,7 @@ from app.services.scout_tactics import (
     tactic_question, tactic_style_request,
 )
 from app.services.scout_tactic_presets import GUIDE as TACTICS_GUIDE
+from app.services.scout_team_names import mentions_common_team
 from app.services.scout_training import training_answer, training_request
 from app.services.scout_upgrade import grade_policy, upgrade_question, upgrade_settings
 from app.services.squad_feed import SquadFeedError, get_public_feed
@@ -248,7 +249,8 @@ def _clear_intent(message: str, number: int) -> str | None:
     new_attack = (parse_formation(message) or re.search(r'공격진|전방', text)) and re.search(r'추천|짜줘|구성해|예산|\d+(?:억|조)', text)
     explicit_comparison = re.search(r'\bvs\b|비교|중\s*(?:에(?:서)?\s*)?(?:뭐|누구|어느|어떤)', message, re.I)
     ranker_versus = re.search(r'\bvs\s*랭커|랭커\s*vs\b', message, re.I)
-    if new_attack and re.search(r'공격진|전방', text) and re.search(r'짜줘|구성해|예산|\d+(?:억|조)', text):
+    if re.search(r'공격진|전방', text) and (new_attack and re.search(r'짜줘|구성해|예산|\d+(?:억|조)', text)
+                                         or explicit_comparison and mentions_common_team(message)):
         return 'attack_compare'
     if not upgrade and not new_attack and trait_addition_question(message, mentioned_traits(message)):
         return 'trait_advice'
@@ -285,7 +287,8 @@ def _clear_intent(message: str, number: int) -> str | None:
         return 'lineup'
     if re.search(r'(?:다시|재)(?:추천|검색|조회|찾)|(?:선수|카드|후보)(?:만)?(?:으로)?(?:추천|찾아)', text):
         return 'change'
-    if re.search(r'패치|업데이트|정기점검|어떻게바뀌었|발동조건|무슨효과', text):
+    if re.search(r'패치|업데이트|정기점검|어떻게바뀌었|발동조건|무슨효과', text) or (
+            re.search(r'너프|버프|상향|하향', text) and mentioned_traits(message)):
         return 'patch'
     if number or re.search(r'추천(?:한)?이유|왜(?:이|추천|골랐|좋은)|장단점', text):
         return 'explain'

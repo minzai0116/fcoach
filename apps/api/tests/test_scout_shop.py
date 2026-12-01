@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 
 from app.services import scout_coach, scout_shop as shop, scout_shop_market as market, scout_shop_sources as sources
 from app.services import scout_shop_special as special
+from app.services.scout_shop_exchange import ExchangeBox, exchange_quotes
 
 
 def product(pid, name, price, *, currency='FC', fc=None, limit=None):
@@ -279,6 +280,41 @@ class ScoutShopTest(TestCase):
         self.assertEqual(counts, {12: 2})
         exchange = special._exchange_table(13, [(1, 2, None), (6, 50, 1)])
         self.assertEqual((exchange[5], exchange[6], exchange[13]), (10, 50, 64))
+
+    def test_first_box_budget_uses_actual_topups_and_marginal_chance(self):
+        box = ExchangeBox('교환 상자', 120, 100, False)
+        hits = {120: (0, 0.2, 0.5, 0.3)}
+        costs = (0, 50_000, 55_000, 60_000)
+        topups = ((10_000, 1000), (500_000, 50_000))
+        quote, = exchange_quotes([box], hits, costs, 50_000, topups, 500_000)
+        self.assertEqual((quote['mean_budget'], quote['reach_pct'], quote['expected_bp']), (555_000, 20.0, '100'))
+        self.assertEqual(quote['nearby'], {'extra_won': 50_000, 'total_won': 550_000, 'reach_pct': 70.0,
+                                           'expected_box_gain_bp': '50'})
+        estimate, = exchange_quotes([box], hits, costs, None, topups)
+        self.assertEqual(estimate['budget_unit'], 'KRW')
+        self.assertNotIn('reach_pct', estimate)
+        self.assertNotIn('nearby', estimate)
+
+    def test_first_exchange_respects_key_boost_and_coin_board(self):
+        key_hits = special._key_first_hits((1, 0, 0, 0), 2, (12, 13), 10)
+        self.assertEqual(key_hits[12][11], 1.0)
+        self.assertEqual(key_hits[13][12], 1.0)
+        coin_hits = special._coin_first_hits((1, 15, 94))
+        self.assertEqual(coin_hits[1], (0, 1))
+        self.assertAlmostEqual(coin_hits[15][1], 1 / 49)
+        self.assertEqual(sum(coin_hits[94][:49]), 0)
+        self.assertAlmostEqual(sum(coin_hits[94]), 1)
+
+    def test_double_draw_single_box_value_uses_the_better_reward(self):
+        name = dict(special._KEY_EXCHANGES)[120]
+        rewards = SimpleNamespace(tables={sources.item_key(name): [[
+            {'name': '낮은 보상', 'probability': '0.5', 'quantity': 1},
+            {'name': '높은 보상', 'probability': '0.5', 'quantity': 1},
+        ]]}, item=lambda name: shop.Reward(expected=Decimal(1 if name == '낮은 보상' else 3)))
+        boxes, *_ = special._key_exchange_rewards(rewards)
+        box = next(box for box in boxes if box.cost == 120)
+        self.assertEqual(box.expected_bp, 2.5)
+        self.assertFalse(box.incomplete)
 
     def test_sss_coin_selection_replaces_items_and_seventh_draw_earns_bonus(self):
         result = special._sss_returns(7, [0] * 5, [(1, 2, None)], 9)

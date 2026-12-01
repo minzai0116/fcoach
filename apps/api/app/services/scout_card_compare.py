@@ -11,22 +11,30 @@ from app.services.player_datacenter import (
 from app.services.player_names import player_name_catalog
 from app.services.scout_notices import normalized
 from app.services.scout_price import format_bp
+from app.services.scout_team_names import mentions_common_team, team_mentions
 
 
 _POOL = ThreadPoolExecutor(max_workers=4)
 _PRICE_POOL = ThreadPoolExecutor(max_workers=4)
 _VERSUS = re.compile(r'\s*(?:(?<![a-z])(?:versus|vs)(?![a-z])|(?<=[강카])vs)\.?\s*', re.I)
 _SEPARATOR = re.compile(r'(?<=[가-힣0-9])(?:이랑|랑|하고|와|과)\s+|(?<=[강카])(?:이랑|랑)\s*|\s+대\s+', re.I)
-_GRADE = re.compile(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)(?!드)|\+\s*(1[0-3]|[1-9])(?!\d)|([금은])카')
-_CHOOSE = re.compile(r'비교|뭐\s*(?:가|씀|쓰|쓸)|나은|어떤|추천|누구|고민|택\s*1')
+_GRADE = re.compile(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)(?!드)|\+\s*(1[0-3]|[1-9])(?!\d)|(?<!백)([금은])카')
+_CHOOSE = re.compile(r'비교|(?:뭐|머)\s*(?:가|씀|쓰|쓸)|나은|낫나|어떤|추천|누구|고민|골라|택\s*1')
 _SEASON_LABELS = {'UCL': ('챔스', '챔'), 'TS': ('토츠',), 'TOTS': ('토츠',), 'TOTY': ('토티',)}
-_SEASON_TOKEN = r'(?:\d{2}(?:토츠|토티|챔스|챔)|[a-z0-9_]{2,12})'
-_LISTED_SEASONS = re.compile(rf'(?<![a-z0-9])({_SEASON_TOKEN})\s*([,/])\s*({_SEASON_TOKEN})(?![a-z0-9])', re.I)
+_NUMERIC_GRADE = r'(?:1[0-3]|[1-9])\s*(?:강|카)(?!드)'
+_SEASON_END = rf'(?=$|[^a-z0-9]|{_NUMERIC_GRADE})'
+_SEASON_TOKEN = r'(?:\d{2}(?:토츠|토티|챔스|챔)|[a-z0-9_]{2,12}?)'
+_LISTED_SEASONS = re.compile(
+    rf'(?<![a-z0-9])({_SEASON_TOKEN})(?:\s*(?:{_NUMERIC_GRADE}|[금은]카))?'
+    rf'\s*([,/])\s*({_SEASON_TOKEN}){_SEASON_END}', re.I
+)
 _PLAYER_ALIASES = {
     '반바': '마르코 반바스텐', '반바스텐': '마르코 반바스텐', '호돈': '호나우두', '호돈신': '호나우두',
     '이삭': '알렉산데르 이사크', '이사크': '알렉산데르 이사크',
     '토레스': '페르난도 토레스', '살라': '모하메드 살라', '음바페': '킬리안 음바페',
     '반니': '뤼트 반니스텔로이', '사카': '부카요 사카', '수아레스': '루이스 수아레스',
+    '셰우': '안드리 셰우첸코', '리제': '리스 제임스', '바페': '킬리안 음바페',
+    '트릭두': '크리스티아누 호날두',
 }
 ROLE_SLOTS = {
     'striker': ('ST', 'LS', 'RS', 'CF', 'LF', 'RF'),
@@ -73,7 +81,7 @@ def comparison_question(message: str) -> bool:
 
 def role_for_question(message: str) -> str | None:
     patterns = {'keeper': r'골키퍼|키퍼', 'striker': r'원톱|투톱|공격수|스트라이커|\b(?:ST|LS|RS|CF|LF|RF)\b',
-                'wide': r'윙|측면|\b(?:LM|RM|LW|RW)\b', 'middle': r'수미|미드필더|공미|볼란치|\b(?:CDM|CM|CAM)\b',
+                'wide': r'윙|측면|\b(?:LM|RM|LW|RW)\b', 'middle': r'수미|미드필더|공미|중미|볼란치|\b(?:CDM|CM|CAM)\b',
                 'defence': r'센터백|풀백|수비수|\b(?:CB|LB|RB|LCB|RCB)\b'}
     return next((role for role, pattern in patterns.items() if re.search(pattern, message, re.I)), None)
 
@@ -98,7 +106,7 @@ def _season_codes() -> dict[str, tuple[int, ...]]:
 
 def _season_at(text: str, seasons: dict[str, tuple[int, ...]]) -> tuple[str | None, tuple[int, ...]]:
     options = sorted(seasons, key=len, reverse=True)
-    pattern = re.compile(r'(?<![A-Za-z0-9])(' + '|'.join(map(re.escape, options)) + r')(?![A-Za-z0-9])', re.I)
+    pattern = re.compile(r'(?<![a-z0-9])(' + '|'.join(map(re.escape, options)) + ')' + _SEASON_END, re.I)
     match = pattern.search(text)
     if not match:
         return None, ()
@@ -189,6 +197,8 @@ def _card_refs(message: str) -> tuple[list[tuple[int, int]], str | None]:
     if same_grade:
         shared = _card_grade(same_grade[1])
         grades = [grade or shared for grade in grades]
+    if any('백금' in part and grade is None for part, grade in zip(segments, grades)):
+        return [], '백금 카드는 11~13강 중 몇 강으로 비교할까요?'
     specified = next((grade for grade in grades if grade), None)
     refs = []
     assumed = []
@@ -245,8 +255,10 @@ def refine_comparison(original: str, message: str) -> str | None:
     if not re.fullmatch(r'(?:그럼|그러면)?(?:(?:이야|이에요|으로|로|입니다|이요|요))?', remainder):
         return None
     if season:
-        original = re.sub(r'(?<![A-Za-z0-9])FSL(?![A-Za-z0-9])', season[1] + 'FSL', original, flags=re.I)
-    if grade and not _GRADE.search(original):
+        original = re.sub(r'(?<![A-Za-z0-9])FSL' + _SEASON_END, season[1] + 'FSL', original, flags=re.I)
+    if grade and _card_grade(grade[0]) in (11, 12, 13) and '백금' in original:
+        original = re.sub(rf'백금(?:카)?(?!카|\s*{_NUMERIC_GRADE})', grade[0], original)
+    elif grade and not _GRADE.search(original):
         original = f'{original} {grade[0]}'
     return original
 
@@ -327,21 +339,13 @@ def _pair_affiliation(message: str, affiliations: list[dict]) -> tuple[dict | No
 
 
 def _match_affiliation(message: str, affiliations: list[dict]) -> dict | None:
-    text = normalized(message)
-    named = []
-    for color in affiliations:
+    named = {}
+    for color, mention in team_mentions(message, affiliations):
         name = normalized(color['name'])
-        if name.isascii():
-            match = re.search(r'(?<![A-Za-z0-9])' + re.escape(color['name'])
-                              + r'\s*(?:팀컬러|팀\s*케미|케미|캐미|스쿼드|투톱|소속)', message, re.I)
-        elif len(name) >= 3:
-            match = name in text
-        else:
-            match = re.search(r'(?<![가-힣])' + re.escape(color['name'])
-                              + r'\s*(?:팀컬러|팀\s*케미|케미|캐미|스쿼드|투\s*톱|선수|소속|국대)', message)
-        if match:
-            named.append(color)
-    return named[0] if len(named) == 1 else None
+        if name != normalized(mention[1]) or not name.isascii() and len(name) >= 3 or re.match(
+                r'\s*(?:팀\s*(?:컬러|[캐케]미)|[캐케]미|스쿼드|투\s*톱|선수|소속|국대)', message[mention.end():]):
+            named[color['id']] = color
+    return next(iter(named.values())) if len(named) == 1 else None
 
 
 def named_affiliation(message: str) -> dict | None:
@@ -349,7 +353,7 @@ def named_affiliation(message: str) -> dict | None:
 
 
 def _colors(message: str, feed: dict | None, card_colors: set[int]) -> tuple[str | None, list[dict], list[str]]:
-    if re.search(r'팀|케미|캐미|원톱|투\s*톱|쓰리톱|스쿼드|현역|소속', message):
+    if re.search(r'팀|케미|캐미|원톱|투\s*톱|쓰리톱|스쿼드|현역|소속', message) or mentions_common_team(message):
         affiliations = affiliation_colors()
         named = _match_affiliation(message, affiliations)
         pairing = []

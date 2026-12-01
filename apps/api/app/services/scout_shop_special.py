@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from functools import lru_cache
 from math import comb
 from random import Random
 
@@ -11,6 +12,7 @@ import requests
 
 from app.services.scout_shop_sources import KST, SHOP, ShopSourceError, item_key, probability_groups
 from app.services.cache import CacheClient
+from app.services.scout_shop_exchange import ExchangeBox, exchange_quotes
 
 
 _CACHE = CacheClient()
@@ -18,6 +20,7 @@ _KEY_URL = SHOP + 'Events/261126/PremiumKeyBox'
 _SSS_URL = SHOP + 'Events/261105/TheOnlySSS'
 _TOKEN = '_dpvmTldhsfkdls_xhfptm'
 _BOARD_SIZE = 49
+_SSS_SIZES, _SSS_COINS = (1, 2, 6, 10, 30), (15, 5, 3, 2, 1)
 _KEY_TRIALS = 16_000
 _KEY_BOOST = (2, 3, 2, 3, 2, 3, 2, 5)
 _KEY_BOX = 'DERBY 프리미엄 열쇠 상자'
@@ -111,6 +114,20 @@ def _bundle_lines(bundles, plan):
             for b, count in zip(bundles, plan[1]) if count]
 
 
+@lru_cache(maxsize=16)
+def _ticket_costs(bundles: tuple[Bundle, ...], maximum: int) -> tuple[int, ...]:
+    repeatable = [(-(-maximum // b.tickets) * b.fc) for b in bundles if b.limit is None]
+    options = _ticket_options(bundles, min(repeatable))
+    costs = [0] * (maximum + 1)
+    cheapest = float('inf')
+    for count in range(max(options), 0, -1):
+        if count in options:
+            cheapest = min(cheapest, options[count][0])
+        if count <= maximum:
+            costs[count] = int(cheapest)
+    return tuple(costs)
+
+
 def _exchange_table(limit: int, choices: list[tuple[int, float, int | None]]) -> list[float]:
     values = [0.0] * (limit + 1)
     for cost, value, cap in choices:
@@ -142,7 +159,32 @@ def _key_counts(boxes: int, distribution: list[tuple[int, float]], gauge: int) -
     return totals
 
 
-def _key_exchange_values(maximum: int, base: float, rewards) -> list[float]:
+@lru_cache(maxsize=8)
+def _key_first_hits(chances: tuple[float, ...], gauge: int, targets: tuple[int, ...], trials: int) -> dict[int, tuple[float, ...]]:
+    random = Random(261126).random
+    cut1, cut2, cut3 = chances[0], sum(chances[:2]), sum(chances[:3])
+    hits = [[0] * (cost + 1) for cost in targets]
+    for _ in range(trials):
+        keys, current, boost, boxes, tier = 0, gauge, 0, 0, 0
+        while tier < len(targets):
+            draw = random()
+            amount = 1 if draw < cut1 else 3 if draw < cut2 else 20 if draw < cut3 else 800
+            boxes += 1
+            if current == 11:
+                keys += amount * _KEY_BOOST[boost]
+                boost = (boost + 1) % len(_KEY_BOOST)
+                current = 4 if amount == 1 else 1 if amount == 3 else 0
+            else:
+                keys += amount
+                current += 1
+            while tier < len(targets) and keys >= targets[tier]:
+                hits[tier][boxes] += 1
+                tier += 1
+    return {cost: tuple(count / trials for count in row) for cost, row in zip(targets, hits)}
+
+
+def _key_exchange_rewards(rewards) -> tuple[list[ExchangeBox], list, list]:
+    boxes = []
     double_draws = []
     second_chances = []
     copier_rows, *_ = rewards.tables.get(item_key(_KEY_COPIER)) or ((),)
@@ -151,16 +193,17 @@ def _key_exchange_values(maximum: int, base: float, rewards) -> list[float]:
     if any(not 1 <= rate <= 4 for rate, _ in copier) or abs(sum(p for _, p in copier) - 1) > 1e-8:
         copier = []
     for cost, name in _KEY_EXCHANGES:
-        if cost > maximum:
-            continue
         tables = rewards.tables.get(item_key(name))
-        if not tables or len(tables) != 1:
-            continue
-        rows = tables[0]
+        rows = tables[0] if tables and len(tables) == 1 else []
         chances = [float(row['probability']) for row in rows]
         if abs(sum(chances) - 1) > 1e-8:
+            boxes.append(ExchangeBox(name, cost, None, True))
             continue
-        values = [float(rewards.item(row['name']).expected or 0) * row['quantity'] for row in rows]
+        items = [rewards.item(row['name']) for row in rows]
+        values = [float(item.expected or 0) * row['quantity'] for item, row in zip(items, rows)]
+        partial = any(item.expected is None or item.partial for item in items)
+        known = any(item.expected is not None for item in items)
+        expected = sum(p * value for p, value in zip(chances, values))
         if cost not in _KEY_SECOND_CHANCE:
             # The official table gives the marginal distribution for each offered reward.
             expected = sum(p * q * max(a, b) for p, a in zip(chances, values) for q, b in zip(chances, values))
@@ -171,7 +214,13 @@ def _key_exchange_values(maximum: int, base: float, rewards) -> list[float]:
             a, b, c = values
             p, q, r = chances
             second_chances.append((cost, fee, p * a + q * b, r, b, c, float(rewards.item(cheer).expected or 0)))
+        boxes.append(ExchangeBox(name, cost, expected if known else None, partial))
+    return boxes, double_draws, second_chances
 
+
+def _key_exchange_values(maximum: int, base: float, double_draws: list, second_chances: list) -> list[float]:
+    double_draws = [row for row in double_draws if row[0] <= maximum]
+    second_chances = [row for row in second_chances if row[0] <= maximum]
     # One ternary digit per shop tracks its two remaining Cheer Up choices.
     tiers = 3 ** len(second_chances)
     states = [[0.0] * (maximum + 1) for _ in range(tiers)]
@@ -201,12 +250,10 @@ def _key_exchange_values(maximum: int, base: float, rewards) -> list[float]:
     return states[-1]
 
 
-def _key_plan(state: dict, allowance: int, rewards) -> dict | None:
-    options = _ticket_options(_KEY_BUNDLES, allowance)
-    boxes = max(options)
+def _key_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None) -> dict | None:
     odds = rewards.index.get(item_key(_KEY_BOX))
     gauge = state.get('initial_gauge')
-    if not boxes or not odds or type(gauge) is not int or not 0 <= gauge <= 11:
+    if not odds or type(gauge) is not int or not 0 <= gauge <= 11:
         return None
     try:
         rows, = rewards.tables.get(item_key(_KEY_BOX)) or probability_groups(odds, _KEY_BOX)
@@ -215,22 +262,31 @@ def _key_plan(state: dict, allowance: int, rewards) -> dict | None:
         return None
     if [count for count, _ in distribution] != [1, 3, 20, 800] or abs(sum(p for _, p in distribution) - 1) > 1e-8:
         return None
-    cashout = rewards.item(_KEY_CASHOUT)
-    if cashout.expected is None:
-        return None
+    exchange_boxes, double_draws, second_chances = _key_exchange_rewards(rewards)
+    targets = tuple(box.cost for box in exchange_boxes)
+    first_hits = _key_first_hits(tuple(p for _, p in distribution), gauge, targets, _KEY_TRIALS)
+    quotes = exchange_quotes(exchange_boxes, first_hits, _ticket_costs(_KEY_BUNDLES, max(targets)), allowance, topups, cash_budget)
+    exchange = {'exchange_boxes': quotes, 'exchange_note': '보유 열쇠 0개와 기본 게이지에서 한 종류의 상자를 모으는 추정치예요. '
+                '상자 1개 값에는 유료 재도전과 치얼업을 포함하지 않았어요.'}
+    if allowance is None or (cashout := rewards.item(_KEY_CASHOUT)).expected is None:
+        return exchange
+    options = _ticket_options(_KEY_BUNDLES, allowance)
+    boxes = max(options)
+    if not boxes:
+        return exchange
     totals = _key_counts(boxes, distribution, gauge)
     base = float(cashout.expected)
-    best = _key_exchange_values(max(totals), base, rewards)
+    best = _key_exchange_values(max(totals), base, double_draws, second_chances)
     expected_keys = sum(keys * n for keys, n in totals.items()) / _KEY_TRIALS
     expected = sum(best[keys] * n for keys, n in totals.items()) / _KEY_TRIALS
-    return {'spent_fc': options[boxes][0], 'items': _bundle_lines(_KEY_BUNDLES, options[boxes]),
+    return {**exchange, 'spent_fc': options[boxes][0], 'items': _bundle_lines(_KEY_BUNDLES, options[boxes]),
             'expected_bp': str(round(expected)), 'estimated': True, 'incomplete': True,
             'details': [{'label': '열쇠 획득', 'text': f'평균 {expected_keys:,.1f}개 · 스페셜 부스트 포함'},
                         {'label': '열쇠 교환으로 늘어난 기댓값', 'bp': str(round(max(0, expected - expected_keys * base)))}],
             'note': '새 계정 게이지에서 시작해 잔여 열쇠 BP, 치얼업, 보상 업그레이드와 복사기를 계산했어요. 더블 드로우의 두 보상은 독립 추첨으로 가정했어요.'}
 
 
-def _coin_distribution(coins: list[int], sizes: list[int]) -> list[dict[int, float]]:
+def _coin_distribution(coins, sizes) -> list[dict[int, float]]:
     distributions = [Counter({0: 1})] + [Counter() for _ in range(_BOARD_SIZE)]
     size_so_far = 0
     for amount, count in zip(coins, sizes):
@@ -243,11 +299,37 @@ def _coin_distribution(coins: list[int], sizes: list[int]) -> list[dict[int, flo
             for n, row in enumerate(distributions)]
 
 
+def _pachinko_draws(tickets: int) -> int:
+    return tickets + max(0, tickets - 1) // (_BOARD_SIZE - 1)
+
+
+@lru_cache(maxsize=8)
+def _coin_first_hits(targets: tuple[int, ...]) -> dict[int, tuple[float, ...]]:
+    per_board = sum(coins * size for coins, size in zip(_SSS_COINS, _SSS_SIZES))
+    board = _coin_distribution(_SSS_COINS, _SSS_SIZES)
+    result = {}
+    for target in targets:
+        maximum = (-(-target // per_board)) * _BOARD_SIZE
+        hits = [0.0]
+        previous = 0.0
+        for tickets in range(1, maximum + 1):
+            full, remaining = divmod(_pachinko_draws(tickets), _BOARD_SIZE)
+            needed = target - full * per_board
+            reached = min(1.0, sum(p for coins, p in board[remaining].items() if coins >= needed)) if needed > 0 else 1.0
+            hits.append(max(0.0, reached - previous))
+            previous = max(previous, reached)
+            if previous >= 1 - 1e-12:
+                break
+        result[target] = tuple(hits)
+    return result
+
+
 def _sss_returns(maximum: int, values: list[float], choices: list[tuple[int, float, int | None]],
                  bonus: float) -> list[tuple[float, float, float, float]]:
-    sizes, coins = [1, 2, 6, 10, 30], [15, 5, 3, 2, 1]
-    max_draws = maximum + max(0, maximum - 1) // 48
-    exchanges = _exchange_table(max_draws // _BOARD_SIZE * 93 + 93, choices)
+    sizes, coins = _SSS_SIZES, _SSS_COINS
+    max_draws = _pachinko_draws(maximum)
+    per_board = sum(c * n for c, n in zip(coins, sizes))
+    exchanges = _exchange_table((max_draws // _BOARD_SIZE + 1) * per_board, choices)
     best = [(0.0, 0.0, 0.0, 0.0)] * (maximum + 1)
     for policy in range(1 << len(sizes)):
         coin_amounts = [amount if policy & (1 << index) else 0 for index, amount in enumerate(coins)]
@@ -255,7 +337,7 @@ def _sss_returns(maximum: int, values: list[float], choices: list[tuple[int, flo
         distribution = _coin_distribution(coin_amounts, sizes)
         bp_per_draw = sum(value * n for value, n, coin in zip(values, sizes, coin_amounts) if not coin) / _BOARD_SIZE
         for tickets in range(1, maximum + 1):
-            draws = tickets + (tickets - 1) // 48
+            draws = _pachinko_draws(tickets)
             boards, remainder = divmod(draws, _BOARD_SIZE)
             initial = boards * coins_per_board
             exchange = sum(weight * exchanges[initial + amount] for amount, weight in distribution[remainder].items())
@@ -275,24 +357,42 @@ def _best_items(rewards, pool) -> dict[str, float]:
     return by_grade
 
 
-def _sss_plan(state: dict, allowance: int, rewards) -> dict | None:
+def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None) -> dict | None:
+    try:
+        variants = []
+        exchange_boxes = []
+        for reward in state['ChangeItemInfo']:
+            name, coin, item_count = reward['name'], reward['coin'], reward['itemcnt']
+            if coin <= 0 or '쿠폰' in name:
+                continue
+            item = rewards.item(name)
+            cap = reward['limit'] or None
+            if item.expected is not None:
+                variants.append((coin, float(item.expected) * item_count, cap))
+            if '상자' in name:
+                exchange_boxes.append(ExchangeBox(name, coin, float(item.expected) if item.expected is not None else None,
+                                                  item.expected is None or item.partial, item_count, cap))
+    except (KeyError, TypeError, ValueError):
+        return None
+    hits = _coin_first_hits(tuple(sorted({box.cost for box in exchange_boxes})))
+    quotes = exchange_quotes(exchange_boxes, hits, _ticket_costs(_SSS_BUNDLES, max(map(len, hits.values()), default=1) - 1),
+                             allowance, topups, cash_budget)
+    exchange_info = {'exchange_boxes': quotes,
+                     'exchange_note': '보유 코인 0개부터 스페셜 칸마다 아이템 대신 코인을 받아 상자 1회 교환을 노리는 기준이에요.'}
+    if allowance is None:
+        return exchange_info
     normal_options = _ticket_options(_NORMAL_BUNDLES, allowance)
     special_options = _ticket_options(_SSS_BUNDLES, allowance)
     if not (max(normal_options) or max(special_options)):
-        return None
+        return exchange_info
     try:
         normal = _best_items(rewards, state['SSS_ItemsList_1'])
         special = _best_items(rewards, state['SSS_ItemsList_2'])
         floor = rewards.item(_SSS_B).expected
         normal_per_draw = (9 * normal['SSS'] + 40 * normal['A']) / _BOARD_SIZE
         items = [special[grade] for grade in ('SSS', 'SS', 'S', 'A')] + [float(floor)]
-        variants = []
-        for reward in state['ChangeItemInfo']:
-            name, coin, item_count = reward['name'], reward['coin'], reward['itemcnt']
-            if coin > 0 and '쿠폰' not in name and (value := rewards.item(name).expected) is not None:
-                variants.append((coin, float(value) * item_count, reward['limit'] or None))
     except (KeyError, TypeError, ValueError):
-        return None
+        return exchange_info
     bonus_reward, upgraded_reward, sss_reward = special['S'], special['SS'], special['SSS']
     returns = _sss_returns(max(special_options), items, variants, bonus_reward)
     ticket_strategies = {}
@@ -300,7 +400,7 @@ def _sss_plan(state: dict, allowance: int, rewards) -> dict | None:
         strategies = []
         for upgrades in range(bought // 4 + 1):
             games = bought - 4 * upgrades
-            draws = games + max(0, games - 1) // 48
+            draws = _pachinko_draws(games)
             available_bonuses = draws // 7
             if upgrades > available_bonuses:
                 break
@@ -310,7 +410,7 @@ def _sss_plan(state: dict, allowance: int, rewards) -> dict | None:
         ticket_strategies[bought] = strategies
     best = {}
     for normal_count, normal_plan in normal_options.items():
-        normal_draws = normal_count + max(0, normal_count - 1) // 48
+        normal_draws = _pachinko_draws(normal_count)
         for special_count, special_plan in special_options.items():
             if not (normal_count or special_count) or (cost := normal_plan[0] + special_plan[0]) > allowance:
                 continue
@@ -324,11 +424,12 @@ def _sss_plan(state: dict, allowance: int, rewards) -> dict | None:
                 if total > 0 and (mode not in best or score > best[mode][0]):
                     best[mode] = (score, normal_plan, special_plan, normal_draws, draws, exchange, coins, bonus, upgrades, sss_upgrades)
     if not best:
-        return None
+        return exchange_info
 
     strategies = [_sss_purchase_plan(mode, best[mode]) for mode in ('normal', 'special', 'mixed') if mode in best]
     leading = max(strategies, key=lambda plan: best[plan['strategy']][0])
-    return {**leading, 'strategies': strategies,
+    return {**exchange_info, **leading, 'strategies': strategies,
+            'exchange_note': exchange_info['exchange_note'] + ' 위 구매 구성과는 다른 전략이에요.',
             'note': '49칸을 채운 뒤 새 판을 여는 기준이에요. 아이템과 코인 중 하나를 고르고, 코인 교환 한도와 7회 보상, SS·SSS 업그레이드를 계산했어요. 붕어빵 틀은 제외했어요.'}
 
 
@@ -377,6 +478,12 @@ def special_rewards(events: list) -> set[str]:
     return names
 
 
-def special_shop_plans(events: list, allowance: int, rewards) -> list[dict]:
-    return [{'kind': kind, 'label': label, 'url': url, 'plan': plan(state, allowance, rewards) if state else None}
-            for kind, label, url, state, plan in events]
+def special_shop_plans(events: list, allowance: int | None, rewards, *, topups=(), cash_budget=None) -> list[dict]:
+    results = []
+    for kind, label, url, state, plan in events:
+        computed = (plan(state, allowance, rewards, topups=topups, cash_budget=cash_budget) or {}) if state else {}
+        boxes = computed.pop('exchange_boxes', [])
+        note = computed.pop('exchange_note', None)
+        results.append({'kind': kind, 'label': label, 'url': url, 'plan': computed or None,
+                        'exchange_boxes': boxes, 'exchange_note': note})
+    return results

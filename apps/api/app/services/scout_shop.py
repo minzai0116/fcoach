@@ -47,12 +47,18 @@ _SHOP_UNIT = '|'.join(_SHOP_ALIASES)
 _SHOP_AMOUNT = r'\d+(?:\.\d+)?(?:\s*(?:만(?:\s*\d+\s*천)?|천))?'
 _BALANCE = re.compile(rf'(?<![\d.])({_SHOP_AMOUNT})\s*({_SHOP_UNIT})(?![a-z])|(?<![a-z])({_SHOP_UNIT})\s*({_SHOP_AMOUNT})(?![\d.])', re.I)
 _SPENDING = re.compile(r'현질|현금\s*(?:충전|결제)|(?:패키지|웹\s*샵|유료\s*상품)\s*(?:효율|추천|비교)|유료\s*아이템|열쇠\s*상점|빠칭코')
+_IN_GAME_SHOP = re.compile(r'(?:인\s*게임|게임\s*내).{0,16}(?:상점|샵|전용|상품|캐시\s*템)')
+_KEY_TARGET = re.compile(r'열쇠\s*(?:상자|상점|교환)|드로우\s*상자|열쇠\s*\d+\s*개')
+_COIN_TARGET = re.compile(r'빠칭코|프리미엄\s*코인|붕어빵\s*상자')
+_BOX_QUESTION = re.compile(r'상자|교환|얼마|몇\s*(?:개|번)|기댓값|기대\s*BP', re.I)
+_SHOP_POLICY = SHOP + 'shop/PaidItemPolicy'
 _WON = re.compile(
     r'(?<![\d.])(?:'
     r'(\d+(?:\.\d+)?)\s*(?:만(?:\s*(\d)\s*천)?\s*(?:원|넌|언)|마넌|마논)|'
     r'(\d+(?:\.\d+)?)\s*(?:천\s*(?:원|넌|언)|처넌)|'
     r'(\d+)\s*원)'
 )
+_IMPLIED_WON = re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)\s*만(?=\s*(?:현질|(?:으로|정도|까지)?\s*(?:쓸|지를|지르|충전|결제|$)))')
 _BUY = re.compile(
     r'사(?:는|면|야|지|려고|도|고|야할|[ ?!]|$)|구매|샀어|살까|살\s*수|쓸까|패키지|충전|결제|효율|기댓값|기대\s*bp|'
     r'(?:뭐|머)가\s*(?:(?:제일|젤|가장|더)\s*)?좋|상품\s*추천|(?:뭐|머)\s*(?:삼|살|지름)|지르(?:면|려고|는데)', re.I
@@ -76,12 +82,17 @@ class Reward:
 
 def shop_question(message: str) -> bool:
     text = message.replace(',', '').strip(' ?!.,')
-    return bool(_SPENDING.search(text) or (_WON.search(text) or _BALANCE.search(text)) and _BUY.search(text)
+    return bool(_SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
+                or (_WON.search(text) or _BALANCE.search(text)) and _BUY.search(text)
                 or _BALANCE.fullmatch(text))
 
 
 def _budget_won(message: str) -> int | None:
-    hits = _WON.findall(message.replace(',', ''))
+    text = message.replace(',', '').strip(' ?!.,')
+    hits = _WON.findall(text)
+    if not hits and '현질' in text:
+        amounts = _IMPLIED_WON.findall(text)
+        hits = [(amount, '', '', '') for amount in amounts]
     if len(hits) != 1:
         return None
     man, extra, thousand, won = hits[0]
@@ -104,7 +115,7 @@ def _bp_amount(value: str) -> int | None:
 def _shop_budget(message: str) -> tuple[str, int] | None:
     text = message.replace(',', '')
     balances = list(_BALANCE.finditer(text))
-    if len(balances) > 1 or (balances and _WON.search(text)):
+    if len(balances) > 1 or (balances and (_WON.search(text) or '현질' in text and _IMPLIED_WON.search(text))):
         return None
     if balances:
         amount, unit, prefix, trailing = balances[0].groups()
@@ -402,14 +413,63 @@ def _published_sources() -> dict:
     return _decode_shop_snapshot(encoded)
 
 
+def _reward_catalog(published: dict, now: datetime, *, load_index: bool) -> tuple[Rewards, bool]:
+    missing = False
+    try:
+        index = published.get('index') or (probability_index() if load_index else {})
+    except ShopSourceError:
+        index, missing = {}, True
+    market_values = published.get('market_values') if published.get('market_day') == _market_day(now) else None
+    return Rewards(index, published.get('tables'), market_values), missing
+
+
+def _standard_topups(products: list[dict]) -> list[dict]:
+    return [p for p in products if p['currency'] == 'CASH' and p['fc'] and p['price'] and p['limit'] is None]
+
+
+def _cash_rates(products: list[dict]) -> tuple[tuple[int, int], ...]:
+    return tuple(sorted({(p['price'], p['fc']) for p in products}))
+
+
+def _exchange_answer(keys: bool, coins: bool, sources: list[dict]) -> dict:
+    now = datetime.now(KST)
+    published = _published_sources()
+    events = [event for event in available_special_shops(now, float('inf'), published=published.get('events'))
+              if (keys if event[0] == 'keys' else coins)]
+    if not any(event[3] for event in events):
+        return {'answer': '현재 공식 교환소에서 이 상자의 교환 조건을 확인하지 못했어요.', 'sources': sources}
+    try:
+        products, _, _ = active_products(now)
+        rates = _cash_rates(_standard_topups(products))
+    except ShopSourceError:
+        rates = ()
+    rewards, partial = _reward_catalog(published, now, load_index=True)
+    rewards.prepare(special_rewards(events))
+    plans = special_shop_plans(events, None, rewards, topups=rates)
+    if not any(event['exchange_boxes'] for event in plans):
+        return {'answer': '교환 조건과 상자 보상에 필요한 공식 정보를 확인하지 못했어요.', 'sources': sources}
+    return {'answer': '', 'sources': sources, 'shop_comparison': {
+        'status': 'ready', 'exchange_only': True, 'checked_at': now.isoformat(timespec='seconds'),
+        'partial': partial, 'guaranteed': None, 'expected': None, 'special': plans}}
+
+
 def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     sources = [{'title': '넥슨 공식 웹 상점', 'url': SHOP}]
     previous = previous or {}
     question, reports = split_purchase_reports(message)
+    in_game = bool(_IN_GAME_SHOP.search(question))
+    if in_game:
+        sources.append({'title': '넥슨 인게임 상품 판매 위치 안내', 'url': _SHOP_POLICY})
     parsed = _shop_budget(question)
     if not parsed and reports and not (_WON.search(question) or _BALANCE.search(question)):
         parsed = previous.get('budget')
     if not parsed:
+        if in_game and not (_WON.search(question) or _BALANCE.search(question)):
+            return {'answer': '일반 상품 비교는 공식 웹 상점에 가격과 구매 한도가 공개된 상품을 기준으로 해요. 인게임 전용 상품의 가격과 구매 한도는 게임 내 상점에서 확인할 수 있어요.', 'sources': sources}
+        if (_BOX_QUESTION.search(question) and not reports and not (_WON.search(question) or _BALANCE.search(question)
+                                                                    or _IMPLIED_WON.search(question))
+                and (targets := (bool(_KEY_TARGET.search(question)), bool(_COIN_TARGET.search(question)))) != (False, False)):
+            return _exchange_answer(*targets, sources)
         return {'answer': '예산의 금액과 단위를 한 가지 알려주세요. “5,500 FC로 뭐 살까?”, “10만 MP로 뭐 살까?”, “3만 원이면 뭐 사?”처럼 적을 수 있어요.', 'sources': sources}
     unit, budget = parsed
     prior_counts = previous.get('purchases', {})
@@ -443,11 +503,14 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
             retail[index] = {**product, 'limit': remaining}
     result['purchase_history'] = history
     topups = []
+    cash_rates = ()
     if unit in ('KRW', 'CASH'):
-        topups = [p for p in products if p['currency'] == 'CASH' and p['fc'] and p['price'] and p['limit'] is None and p['price'] <= budget]
-        if not topups:
+        topups = _standard_topups(products)
+        if not any(product['price'] <= budget for product in topups):
             return {**session, 'answer': '이 예산에서 가격을 확인한 일반 FC 충전 상품이 없어요.', 'sources': sources,
                     'shop_comparison': {**result, 'status': 'no_topup', 'partial': partial}}
+        if unit == 'KRW':
+            cash_rates = _cash_rates(topups)
     funding = _topups(topups, budget) if topups else [(0, budget, ())]
     limit = funding[-1][1]
     candidates = [p for p in retail if p['price'] <= limit and _eligible_retail_product(p)]
@@ -458,14 +521,10 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
             sources.append({'title': '넥슨 FC·MC 사용 안내', 'url': PERIOD_GUIDE})
         return {**session, 'answer': info, 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     published = _published_sources()
-    try:
-        index = published.get('index') or (probability_index() if candidates else {})
-    except ShopSourceError:
-        index, partial = {}, True
-    market_values = published.get('market_values') if published.get('market_day') == _market_day(now) else None
-    rewards = Rewards(index, published.get('tables'), market_values)
     states = published.get('events')
     events = available_special_shops(now, limit, published=states) if currency == 'FC' else []
+    rewards, missing_odds = _reward_catalog(published, now, load_index=bool(candidates or any(event[3] for event in events)))
+    partial = partial or missing_odds
     names = {name for p in candidates for name, _ in (p['components'] or [(p['name'], 1)])}
     rewards.prepare(names | special_rewards(events))
     rated = [(p, _sum_rewards([(qty, rewards.item(name)) for name, qty in p['components']])
@@ -478,12 +537,12 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         expected, expected_sources = None, set()
     unpriced = [{'name': product['name'], 'url': shop_product_url(product['id'])}
                 for product, reward in rated if reward.expected is None]
-    special = special_shop_plans(events, limit, rewards) if events else []
-    if not candidates and not any(event['plan'] for event in special):
+    special = special_shop_plans(events, limit, rewards, topups=cash_rates, cash_budget=budget if cash_rates else None) if events else []
+    if not candidates and not any(event['plan'] or event['exchange_boxes'] for event in special):
         return {**session, 'answer': f'이 예산에서 비교할 수 있는 {_MIN_RETAIL_FC:,} FC 이상 일반 상품이나 스페셜 상점 구성을 확인하지 못했어요.',
                 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     partial = partial or any(reward.partial for _, reward in rated)
-    if index and (expected or any(event['plan'] for event in special)):
+    if rewards.index and (expected or any(event['plan'] or event['exchange_boxes'] for event in special)):
         sources.append({'title': '넥슨 공식 보상 정보', 'url': ODDS})
     if any(event['plan'] for event in special) or any(url.startswith(DATACENTER) for url in floor_sources | expected_sources):
         sources.append({'title': '넥슨 데이터센터 기준가', 'url': DATACENTER + '/DataCenter/PlayerStat'})
@@ -492,6 +551,7 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                        'expected_bp': str(int(r.expected)), 'estimated': r.estimated, 'incomplete': r.partial}
                       for p, r in sorted(rated, key=lambda pair: pair[1].expected or 0, reverse=True) if r.expected and r.expected > 0]
     return {**session, 'answer': '', 'sources': sources, 'shop_comparison': {**result, 'status': 'ready', 'partial': partial,
+            'retail_scope': 'web', 'retail_scope_url': _SHOP_POLICY,
             'spend_budget': limit, **({'fc_budget': limit} if currency == 'FC' else {}),
             'candidate_count': len(candidates), 'unpriced_count': len(unpriced), 'unpriced': unpriced,
             'item_estimates': item_estimates, 'guaranteed': floor, 'expected': expected, 'special': special}}

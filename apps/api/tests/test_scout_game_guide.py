@@ -51,6 +51,16 @@ class ScoutGameGuideTest(TestCase):
         expired = coupon_answer('100% 수쿠 어디서 받아?', now=datetime(2026, 12, 31, 0, tzinfo=KST))
         self.assertNotIn('600P', expired['answer'])
 
+    def test_coupon_percent_shorthand_keeps_the_requested_rate(self):
+        now = datetime(2026, 11, 29, 3, tzinfo=KST)
+        with patch('app.services.scout_currency.cached_routes', return_value=[]):
+            shorthand = coupon_answer('집에서 30수쿠 어디서 더 받을 수 있어?', now=now)
+            explicit = coupon_answer('집에서 30% 수수료 쿠폰 어디서 받아?', now=now)
+        self.assertEqual(shorthand, explicit)
+        self.assertIn('30% ·', shorthand['answer'])
+        self.assertNotIn('50% ·', shorthand['answer'])
+        self.assertNotIn('100% ·', shorthand['answer'])
+
     def test_currencies_and_fee_coupons_use_dedicated_guides(self):
         with patch.object(scout_coach, '_ask_model') as model:
             units = scout_coach.answer(None, None, 'CP, TC, SC는 어디에 써? 재화 차이 알려줘')

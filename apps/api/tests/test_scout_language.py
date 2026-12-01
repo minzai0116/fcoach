@@ -1,10 +1,107 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from app.services import scout_card_compare, scout_coach, scout_shop, scout_training, scout_upgrade
+from app.services import scout_attack_chat, scout_card_compare, scout_coach, scout_shop, scout_tactics, scout_training, scout_upgrade
 
 
 class ScoutLanguageTest(TestCase):
+    def test_team_aliases_scope_attacks_and_carry_conditions_between_questions(self):
+        colors = [{'id': color_id, 'name': name} for color_id, name in (
+            (1005, '맨체스터 유나이티드'), (1000, '맨체스터 시티'), (1016, 'FC 바르셀로나'),
+            (1018, '레알 마드리드'), (40067, '레알 소시에다드'), (1017, '아틀레티코 마드리드'))]
+        catalog = {'colors': colors, 'defaults': [1005, 1000, 1016, 1018]}
+        with (patch.object(scout_attack_chat, 'comparison_colors', return_value=catalog),
+              patch.object(scout_coach, 'recommend_attack', return_value={'lineups': []}) as recommend,
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer(None, None, '맨유 vs 맨시티 4123 공격진 비교')
+            self.assertIn('구매 예산', first['answer'])
+            second = scout_coach.answer(None, None, '100억', first['conversation'])
+            self.assertEqual(recommend.call_args.kwargs['color_ids'], [1000, 1005])
+            scout_coach.answer(None, None, '그럼바르샤로는?', second['conversation'])
+            self.assertEqual(recommend.call_args.kwargs['color_ids'], [1016])
+            self.assertEqual(recommend.call_args.kwargs['formation'], '4-1-2-3')
+            self.assertEqual(recommend.call_args.kwargs['budget'], 10_000_000_000)
+            for question, expected in (
+                ('레알이랑맨유', [1005, 1018]), ('레알 소시에다드', [40067]),
+                ('레알보다 꼬마', [1017]), ('맨유 말고', [1000, 1016, 1018]),
+                ('비야레알은', None),
+            ):
+                with self.subTest(question=question):
+                    settings, error = scout_attack_chat.attack_settings(f'{question} 공격진 100억', None)
+                    self.assertIsNone(error)
+                    self.assertEqual(settings['color_ids'], expected)
+            model.assert_not_called()
+
+    def test_team_aliases_scope_card_comparison_and_guard_squad_upgrades(self):
+        united = {'id': 1005, 'name': '맨체스터 유나이티드'}
+        barcelona = {'id': 1016, 'name': 'FC 바르셀로나'}
+        real = {'id': 1018, 'name': '레알 마드리드'}
+        with (patch.object(scout_card_compare, 'affiliation_colors', return_value=[united, barcelona, real]),
+              patch.object(scout_card_compare, 'feature_colors', return_value=[])):
+            for name in ('맨유', '맨체스터 유나이티드'):
+                scope, colors, _ = scout_card_compare._colors(f'{name}에서 26FSL 호날두 10카 vs UC 칸토나 10카', None, set())
+                self.assertEqual(scope, united['name'])
+                self.assertEqual(colors[0]['id'], united['id'])
+            feed = {'team_colors': [{**barcelona, 'category': 'affiliation'}], 'players': []}
+            _, error = scout_upgrade.upgrade_settings(feed, '맨유 센터백 보강 100억', {}, None)
+            self.assertIn('맨체스터 유나이티드 선발을 보강하려면', error)
+            _, error = scout_upgrade.upgrade_settings(feed, '바르샤 센터백 보강 100억', {}, None)
+            self.assertIn('어느 한 자리를', error)
+
+    def test_same_player_and_abbreviated_card_names_with_compact_grades(self):
+        catalog = {777000001: '안드리 셰우첸코', 778000001: '안드리 셰우첸코',
+                   777000002: '크리스티아누 호날두', 778000002: '크리스티아누 호날두'}
+        metadata = {777: {'image': '/26FSL.png'}, 778: {'image': '/WG.png'}}
+        with (patch.object(scout_card_compare, '_season_meta_map', return_value=metadata),
+              patch.object(scout_card_compare.player_name_catalog, 'get', return_value=catalog)):
+            self.assertEqual(scout_card_compare._card_refs('셰우 fsl9카 vs wg11카')[0],
+                             [(777000001, 9), (778000001, 11)])
+            listed = '셰우 fsl9카 / wg11카 골라줘'
+            self.assertTrue(scout_card_compare.comparison_question(listed))
+            self.assertEqual(scout_card_compare._card_refs(listed)[0], [(777000001, 9), (778000001, 11)])
+            self.assertIn('26FSL9카', scout_card_compare.refine_comparison(listed, '26FSL'))
+            platinum = '셰우 fsl9카 vs wg 백금카'
+            self.assertIn('11~13강', scout_card_compare._card_refs(platinum)[1])
+            refined = scout_card_compare.refine_comparison(platinum, '12카')
+            self.assertEqual(scout_card_compare._card_refs(refined)[0], [(777000001, 9), (778000001, 12)])
+            self.assertEqual(scout_card_compare._card_refs('FSL 트릭두 8카 vs WG 9카')[0],
+                             [(777000002, 8), (778000002, 9)])
+            self.assertIsNone(scout_card_compare._season_at('WG110카', {'WG': (778,)})[0])
+
+    def test_community_trait_and_coach_questions_route_to_existing_sources(self):
+        with (patch.object(scout_coach, 'patch_answer', return_value={'answer': '공식 공지'}) as patch_answer,
+              patch.object(scout_coach, '_ask_model') as model):
+            self.assertEqual(scout_coach.answer(None, None, '두심너프 해요?')['answer'], '공식 공지')
+            self.assertEqual(patch_answer.call_args.args[1], {55})
+            self.assertIn('능숙한 압박', scout_coach.answer(None, None, '볼란치 능압 어떤가여?')['answer'])
+            self.assertIn('어떤 카드에 장착', scout_coach.answer(None, None, '센백 신특 뭐 달아?')['answer'])
+            model.assert_not_called()
+
+    def test_community_tactics_uses_playstyle_without_leaving_the_formation(self):
+        with (patch.object(scout_tactics, '_archive', return_value=[]),
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer(None, None, '442 쓰루패스 위주 세팅좀')
+            self.assertEqual(first['coach_tactics']['formation'], '4-4-2')
+            self.assertIn('기회 만들기', first['answer'])
+            second = scout_coach.answer(None, None, '그럼 뚝배기 몰빵은?', first['conversation'])
+            self.assertEqual(second['tactics']['formation'], '4-4-2')
+            model.assert_not_called()
+
+    def test_community_shop_and_coupon_questions_preserve_the_units(self):
+        with (patch.object(scout_coach, 'shop_answer', side_effect=lambda msg: {'answer': str(scout_shop._shop_budget(msg))}),
+              patch.object(scout_coach, 'coupon_answer', return_value={'answer': '쿠폰'}) as coupon):
+            self.assertEqual(scout_coach.answer(None, None, '피방 말고 50수쿠 수급처?')['answer'], '쿠폰')
+            self.assertIn('PC방 말고 50% 수쿠', coupon.call_args.args[0])
+            coupon.return_value = None
+            for question, expected in (
+                ('5만 현질하면 열쇠샵이랑 빠찡코 뭐가 나음?', ('KRW', 50_000)),
+                ('5만 FC 현질로 생겼는데 뭘 삼?', ('FC', 50_000)),
+                ('5만 현질이랑 기존 5500fc는?', None),
+                ('14900 패키지 현질 효율?', None),
+            ):
+                with self.subTest(question=question):
+                    self.assertEqual(scout_coach.answer(None, None, question)['answer'], str(expected))
+
     def test_compact_comparison_resolves_season_aliases_and_preserves_explicit_grades(self):
         catalog = {777000001: '마르코 반바스텐', 778000001: '마르코 반바스텐'}
         metadata = {777: {'image': '/24TS.png'}, 778: {'image': '/25UCL.png'}}

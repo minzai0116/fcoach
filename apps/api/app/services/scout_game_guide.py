@@ -123,7 +123,7 @@ def guide_answer(message: str) -> dict | None:
         if system_change and not training and not re.search(r'(?<!\d)(?:[1-9]|10|12)월', text):
             return _answer('2026년 11월 12일 공지 기준, 모집으로 최대 10성 훈련코치를 얻을 수 있고 훈련 특성 레벨업은 실패 없이 진행돼요. 코치 등급이 높아도 일반 훈련 특성의 일반 성장 상한은 5성이에요.', _TRAINING_UPDATE)
     explicit_training = bool(re.search(r'훈련(?:코치|특성)|코치특성|코치의효과|코치추천|코치효과|코치발동', text))
-    specific = re.search(r'전술이해|향상|특화|숙달|능몸|침패침|침즉반|전질숙|빠템공|침착골|퍼터|발동|효과', text)
+    specific = re.search(r'전술이해|향상|특화|숙달|능압|능몸|침패침|침즉반|전질숙|빠템공|침착골|퍼터|발동|효과', text)
     explicit_card_comparison = re.search(r'\bvs\b', message, re.I) and re.search(r'\d+(?:강|카)|금카', text)
     if explicit_card_comparison:
         return None

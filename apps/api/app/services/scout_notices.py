@@ -21,7 +21,7 @@ def trait_name(code: int) -> str:
     return labels()['traits'][str(code)]
 
 
-ALIASES = {'두심': 55, '두개의심장': 55, '스스': 63}
+ALIASES = {'두심': 55, '두개의심장': 55, '스스': 63, '크포': 51}
 TRAIT_NAMES = {**{normalized(trait_name(code)): code for code in GOLD_TRAIT_CODES}, **ALIASES}
 
 

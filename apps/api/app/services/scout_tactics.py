@@ -49,7 +49,7 @@ _FOCUSES = (
     (r'역습|카운터', '역습 전개', _COUNTER,
      ('passing:through:success', 'passing:lobbed_through:success', 'shooting:on_target'),
      '공을 되찾고 전방으로 연결될 때 쓰는 패스와 슈팅을 점검하세요. 아래 수치는 경기 전체 합계예요.'),
-    (r'침투|뒷공간', '침투 전개', _THROUGH,
+    (r'침투|뒷공간|(?:스|쓰)루패스', '침투 전개', _THROUGH,
      ('passing:through:success', 'passing:lobbed_through:success', 'discipline:offside'),
      '공격수 한 명이 수비수 옆으로 출발할 때 스루 패스를 넣어보세요. 패스 성공과 오프사이드 변화를 같이 보세요.'),
     (r'티키타카|점유|지공|압박탈출|빌드업|패스', '패스 연결', _LINK,
@@ -68,8 +68,8 @@ _FOCUSES = (
 _CROSSING = r'크로스|무한크|헤딩|헤더|뚝배기'
 _STYLE_REQUEST = re.compile(
     rf'(?:그럼|그러면|그렇다면|이어서|이번엔|이번에는|같은포메이션에서)?(?P<formation>[1-5]{{3,5}})?'
-    rf'(?P<style>{_CROSSING}|측면크로스|역습|카운터|전방압박|수비안정|침투|티키타카|점유|짧은패스|패스연결|중거리|볼운반|컷백)'
-    r'(?:위주|중심|우선)?(?:으로|로)?(?:는|은|도)?(?:전술|세팅)?(?:다시)?(?:추천(?:해줘)?|바꿔줘|해줘|어때|어떻게)?(?:요)?'
+    rf'(?P<style>{_CROSSING}|측면크로스|역습|카운터|전방압박|수비안정|침투|(?:스|쓰)루패스|티키타카|점유|짧은패스|패스연결|중거리|볼운반|컷백)'
+    r'(?:위주|중심|우선|몰빵)?(?:으로|로)?(?:는|은|도)?(?:전술|세팅)?(?:다시)?(?:추천(?:해줘)?|바꿔줘|해줘|어때|어떻게)?(?:요)?'
 )
 _TARGET = r'타(?:깃|겟|게)(?:맨|터)?'
 _TWO_TARGETS = re.compile(
@@ -140,7 +140,7 @@ def tactic_question(message: str) -> bool:
     text = normalized(message)
     return bool(re.search(
         r'전술(?:을|이|은|로)?(?:좀더|좀|하나|다시)?(?:추천|보완|바꿀|바꿔|찾아|비교)|(?:비슷한|같은|어떤)전술|랭커전술.*(?:보완|바꿀설정)', text
-    ) or re.search(r'(?:전술|세팅|설정).{0,8}(?:추천|알려|어떻게|뭐|짜줘)', text)
+    ) or re.search(r'(?:전술|세팅|설정).{0,8}(?:추천|알려|어떻게|뭐|짜줘|좀$)', text)
                 and (parse_formation(message) or _play_focus(message)))
 
 

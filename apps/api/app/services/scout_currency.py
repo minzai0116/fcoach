@@ -60,7 +60,7 @@ def coupon_answer(message: str, *, now: datetime | None = None) -> dict | None:
         return _reply('판매가 완료되면 이적시장 거래 목록에서 대금을 받을 때 쿠폰을 선택하세요. 적용 가능한 쿠폰과 할인 후 실수령 BP를 수령 화면에서 확인할 수 있어요.',
                       ('이적시장 수수료 할인 쿠폰 사용 안내', FEE_GUIDE))
     now = now or datetime.now(KST)
-    rate = re.search(r'(?<!\d)(100|[1-9]\d?)\s*(?:%|퍼(?:센트)?|프로)', message)
+    rate = re.search(r'(?<!\d)(100|[1-9]\d?)\s*(?:%|퍼(?:센트)?|프로|(?=수쿠))', message)
     sources = []
     grouped = {}
     wants_pc = 'pc방' in text or '피시방' in text
