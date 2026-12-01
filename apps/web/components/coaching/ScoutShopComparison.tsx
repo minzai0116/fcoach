@@ -316,11 +316,11 @@ function ShopBest({ plan, unit = "KRW", goal, reached, progress }: {
   const checkout = plan.checkout;
   const saving = checkout?.baseline_won != null ? checkout.baseline_won - checkout.paid_won : 0;
   return <article className={styles.shopBest}>
-    <h4>{goal ? reached ? "목표 기댓값 도달 · 비교한 조합 중 최소" : `목표 ${goal} 미달 · 계산 범위 내 최대` : "예산 내 가장 높은 기댓값"}</h4>
+    <h4>{goal ? reached ? "목표 기댓값 도달 · 비교한 조합 중 최소" : `목표 ${goal} 미달 · 계산 범위 내 최대` : "예산 내 최고 기댓값 · 비교한 조합 기준"}</h4>
     <dl className={styles.shopBestMetrics}>
       <div><dt>{money ? "결제액" : "필요한 보유 재화"}</dt>
         <dd>{money ? `${number.format(plan.paid_won)}${cashUnit}` : `${number.format(plan.spent)} ${unit}`}</dd></div>
-      <div><dt>기대 BP</dt><dd>{priceText(plan.expected_bp)}</dd></div>
+      <div><dt>기대 BP</dt><dd>{expectedText({ expected_bp: plan.expected_bp, estimated: true })}</dd></div>
     </dl>
     <p><b>{checkout ? checkoutLabel(checkout) : plan.label}</b>
       {checkout && checkout.reused_fc > 0 && ` · 쓸돌 FC ${number.format(checkout.reused_fc)} 사용`}</p>
