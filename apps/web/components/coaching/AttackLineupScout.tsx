@@ -23,9 +23,11 @@ type Player = {
 type Lineup = TeamColor & {
   total_bp: string; total_salary: number; total_overall: number; covered: number; dual: number;
   speed_count: number; hearts_count: number; players: Player[];
+  registered_slots?: number; lowest_overall?: number;
   trait_counts?: Record<string, number>;
   weak_slot_upgrade?: { player: Player; total_bp: string; dual: number };
   uses_gold_fallback?: boolean;
+  budget_upgrade?: { previous_bp: string; previous_total_overall: number; previous_lowest_overall: number };
 };
 export type AttackResult = {
   lineups: Lineup[];
@@ -35,6 +37,8 @@ export type AttackResult = {
   traits?: Trait[]; preferred_trait?: number | null;
   pick_scope?: { date: string; rank_from: number; rank_to: number; url: string; complete?: boolean } | null;
   team_scope?: "selected" | "daily" | "default" | "all";
+  excluded_teams?: string[];
+  budget_target_percent?: number;
 };
 
 export type AttackSearch = { id: string; status: "searching" | "complete" | "failed"; checked: number; total: number | null;
@@ -102,8 +106,8 @@ function budgetShare(bp: bigint, budget: bigint) {
 const FORMATIONS = ["4-2-2-2", "4-1-2-3", "4-3-3", "4-2-1-3", "4-2-3-1"];
 const TWO_STRIKER_SLOT_ORDER: Readonly<Record<string, number>> = { LM: 0, LS: 1, RS: 2, RM: 3 };
 const GRADE_OPTIONS = [
-  { label: "8~10강", min: "8", max: "10" },
   { label: "8~11강", min: "8", max: "11" },
+  { label: "8~10강", min: "8", max: "10" },
   { label: "11강만", min: "11", max: "11" },
 ] as const;
 
@@ -151,20 +155,26 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
   const traits = result.traits ?? DEFAULT_TRAITS;
   const formation = result.formation ?? FORMATIONS[0];
   const gradeRange = result.max_grade && result.max_grade !== result.grade ? `${result.grade}~${result.max_grade}강` : `${result.grade}강`;
+  const budgetTarget = result.budget_target_percent;
   return <div className={styles.attackResults}>
-    {!compact && <div className={styles.heading}>
+    {(!compact || !traits.length) && <div className={styles.heading}>
       <h5>팀컬러별 공격진 추천</h5>
-      <p>{formation} · {gradeRange} · 예산 {priceText(result.budget_bp)}</p>
+      <p>{formation} · 공격진 {count}명 · {gradeRange} · 예산 {priceText(result.budget_bp)}</p>
     </div>}
-    {!!lineups.length && <p className={styles.note}>요청한 특성 적용을 먼저 비교합니다. 같은 조건에서는 포지션이 맞는 선수, 등록 OVR과 예산 배분을 봅니다.</p>}
+    {!!lineups.length && <p className={styles.note}>{traits.length
+      ? "요청한 특성 적용을 먼저 비교합니다. 같은 조건에서는 포지션이 맞는 선수, 등록 OVR과 예산 배분을 봅니다."
+      : "등록 포지션이 맞는 자리 수와 조합에서 가장 낮은 OVR을 먼저 비교해, 한 자리가 약해지지 않도록 골랐어요."}</p>}
     {result.team_scope === "all" && !!lineups.length && !result.value_lineups?.length &&
-      <p className={styles.note}>예산의 30% 이상을 쓰면서 특성과 능력치 조건을 함께 충족하는 가성비 조합이 없어요.</p>}
+      <p className={styles.note}>예산의 30% 이상을 쓰면서 {traits.length ? "특성과 능력치" : "등록 포지션과 능력치"} 조건을 충족하는 가성비 조합이 없어요.</p>}
     {groups.map(group => <Fragment key={group.title}>
       {!!group.rows.length && group.title && <h5 className={styles.attackGroupTitle}>{group.title}</h5>}
       {group.rows.map((lineup, index) => {
       const usedBp = BigInt(lineup.total_bp), budgetBp = BigInt(result.budget_bp);
-      const coverage = traits.length === 2 ? `두 특성 동시 ${lineup.dual}/${count}명` : `${traits[0]?.label ?? "특성 적용"} ${lineup.covered}/${count}명`;
+      const coverage = traits.length === 2 ? `두 특성 동시 ${lineup.dual}/${count}명`
+        : traits.length === 1 ? `${traits[0].label} ${lineup.covered}/${count}명`
+          : `등록 포지션 ${lineup.registered_slots}/${count}명 · 최저 OVR ${lineup.lowest_overall}`;
       const upgrade = lineup.weak_slot_upgrade;
+      const budgetUpgrade = lineup.budget_upgrade;
       const original = upgrade && lineup.players.find(player => player.slot === upgrade.player.slot);
       const players = formation === "4-2-2-2" ? [...lineup.players].sort((left, right) =>
         (TWO_STRIKER_SLOT_ORDER[left.slot] ?? 4) - (TWO_STRIKER_SLOT_ORDER[right.slot] ?? 4)) : lineup.players;
@@ -179,8 +189,14 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
       </summary>
       <div className={styles.attackTeamBody}>
         <p className={styles.note}>예산 {budgetShare(usedBp, budgetBp)} 사용 · 잔여 {priceText(String(budgetBp - usedBp))}</p>
-        {lineup.uses_gold_fallback && <p className={styles.note}>8~10강에서 부족한 자리를 11강으로 보완했어요.</p>}
-        <p className={styles.note}>{traits.map(trait => `${trait.label} ${lineup.trait_counts?.[trait.code] ?? (trait.code === 63 ? lineup.speed_count : lineup.hearts_count)}명`).join(" · ")}</p>
+        {budgetUpgrade && <p className={styles.note}><strong>예산 보강</strong> · {priceText(budgetUpgrade.previous_bp)} 조합 대비
+          OVR 합계 {budgetUpgrade.previous_total_overall} → {lineup.total_overall}
+          {lineup.lowest_overall !== budgetUpgrade.previous_lowest_overall && ` · 최저 OVR ${budgetUpgrade.previous_lowest_overall} → ${lineup.lowest_overall}`}</p>}
+        {lineup.uses_gold_fallback && <p className={styles.note}>{budgetUpgrade
+          ? "예산 보강에 11강 카드를 포함했어요." : "8~10강에서 부족한 자리를 11강으로 보완했어요."}</p>}
+        {initiallyOpen && !budgetUpgrade && !!budgetTarget && usedBp * 100n < budgetBp * BigInt(budgetTarget) &&
+          <p className={styles.note}>조회한 카드 중 예산을 더 활용하면서 각 자리의 능력치를 유지하거나 높이는 보강안이 제한적이었어요.</p>}
+        {!!traits.length && <p className={styles.note}>{traits.map(trait => `${trait.label} ${lineup.trait_counts?.[trait.code] ?? (trait.code === 63 ? lineup.speed_count : lineup.hearts_count)}명`).join(" · ")}</p>}
         {upgrade && original && <aside className={styles.attackUpgrade}>
           <div>
             <strong>{upgrade.player.slot} 보강안</strong>
@@ -216,8 +232,10 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
       </div>
       </details>;
     })}</Fragment>)}
-    {!lineups.length && !compact && <p role="status">조회한 후보에서 예산에 맞는 {count}인 조합을 찾지 못했습니다.</p>}
-    <p className={styles.note}>{result.team_scope === "all" ? "공식 소속 팀컬러 전체" : result.team_scope === "daily" ? "데일리 차트 인기 팀컬러" : result.team_scope === "selected" ? "지정한 팀컬러" : "자동 선정 팀컬러"} {checked.length}곳 · 조합 {checked.length - unmatched - failed.length}곳 · 조건 불충족 {unmatched}곳{failed.length > 0 && ` · 조회 실패 ${failed.length}곳`}. 팀별 공개 검색 결과 기준입니다.</p>
+    {!lineups.length && <p role="status">조회한 후보에서 예산에 맞는 {count}인 조합을 찾지 못했습니다.</p>}
+    {!!lineups.length && <p className={styles.note}>데이터센터 시세 기준이에요. 실제 매물은 이적시장에서 확인할 수 있어요.</p>}
+    <p className={styles.note}>{result.team_scope === "all" ? result.excluded_teams?.length ? "요청한 제외 팀을 뺀 공식 소속 팀컬러" : "공식 소속 팀컬러 전체" : result.team_scope === "daily" ? "데일리 차트 인기 팀컬러" : result.team_scope === "selected" ? "지정한 팀컬러" : "자동 선정 팀컬러"} {checked.length}곳 · 조합 {checked.length - unmatched - failed.length}곳 · 조건 불충족 {unmatched}곳{failed.length > 0 && ` · 조회 실패 ${failed.length}곳`}. 팀별 공개 검색 결과 기준입니다.</p>
+    {!!result.excluded_teams?.length && <p className={styles.note}>조회 제외 · {result.excluded_teams.join(" · ")}</p>}
     {checked.some(color => color.limit_reached) && <p className={styles.note}>일부 팀컬러는 데이터센터의 검색당 200장 상한에 도달했어요.</p>}
     {!!failed.length && <details className={styles.note}><summary>조회 실패한 팀컬러</summary><p>{failed.map(color => color.name).join(" · ")}</p></details>}
     {result.pick_scope && <p className={styles.note}><a href={result.pick_scope.url} target="_blank" rel="noreferrer">랭커 픽률 집계</a> · 공식 1대1 {result.pick_scope.rank_from.toLocaleString("ko-KR")}~{result.pick_scope.rank_to.toLocaleString("ko-KR")}위 · {result.pick_scope.date}</p>}

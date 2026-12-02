@@ -349,6 +349,31 @@ class AttackScoutTest(unittest.TestCase):
         self.assertEqual(result['slot_count'], 3)
         self.assertEqual([row['slot'] for row in result['lineups'][0]['players']], ['LW', 'ST', 'RW'])
 
+    def test_large_unused_budget_can_upgrade_three_gold_slots_to_11_without_more_lookups(self):
+        team = [{'id': 1018, 'name': '레알 마드리드'}]
+        rows = [{**card(100001000 + index, 400_000_000, 28, **{role: 135}),
+                 'grade_prices': {'10': '400000000', '11': '2600000000'}}
+                for index, role in enumerate(('LW', 'ST', 'RW'), 1)]
+        rows.append(card(213001001, 2_500_000_000, 33, ST=160))
+        rows.append(card(100001004, 5_200_000_000, 32, RW=135))
+
+        with (patch.object(scout, 'affiliation_colors', return_value=team),
+              patch.object(scout, 'attack_cards', return_value={'cards': rows}) as lookup):
+            settings, error = scout_attack_chat.attack_settings('4123 레알 100억 금카 공격진 추천', None)
+            self.assertIsNone(error)
+            settings['trait_codes'] = []
+            lineup = scout.recommend_attack(**settings)['lineups'][0]
+            self.assertEqual(lookup.call_count, 1)
+            capped, _ = scout_attack_chat.attack_settings('그럼 8~10강만', settings)
+            baseline = scout.recommend_attack(**capped)['lineups'][0]
+
+        self.assertEqual((lineup['total_bp'], lineup['total_overall']), ('7800000000', 423))
+        self.assertEqual((baseline['total_bp'], baseline['total_overall']), ('1200000000', 417))
+        self.assertEqual(lineup['budget_upgrade']['previous_bp'], baseline['total_bp'])
+        self.assertEqual([player['grade'] for player in lineup['players']], [11, 11, 11])
+        self.assertTrue(lineup['uses_gold_fallback'])
+        self.assertNotIn('budget_upgrade', baseline)
+
     def test_grade_range_keeps_card_unique_and_spends_more_on_equal_quality(self):
         team = [{'id': 1016, 'name': 'FC 바르셀로나'}]
         rows = [

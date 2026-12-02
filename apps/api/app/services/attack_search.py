@@ -55,7 +55,7 @@ def _matching_job(signature: str) -> dict | None:
 
 def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     digest = sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
-    signature = f'attack-search:v5:settings:{digest}'
+    signature = f'attack-search:v7:settings:{digest}'
 
     def track(job, *, is_new=False):
         if tracking_id is not None and job['status'] == 'searching':

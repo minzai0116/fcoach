@@ -28,6 +28,8 @@ ATTACK_TRAITS = frozenset(map(int, labels()['traits'])) - _KEEPER_TRAITS
 GRADE_OVR = {8: 15, 9: 17, 10: 19, 11: 21}
 _MIN_ATTACK_OVR = 120
 _MIN_VALUE_OVR = 125
+_TARGET_BUDGET_PERCENT = 70
+_MIN_UPGRADE_BUDGET_PERCENT = 10
 _VALUE_BUDGET_PERCENT = 50
 _MIN_VALUE_BUDGET_PERCENT = 30
 SLOTS = {
@@ -110,10 +112,11 @@ def _option(card: dict, slot: str, grade: int, preferred: int | None, intrinsic:
     if not eligible:
         return None
     position = max(eligible, key=lambda role: (role == slot, _registered_role(slot, role), positions[role]))
-    target = preferred if preferred is not None else (
-        HEARTS if traits == DEFAULT_TRAITS and slot not in ('LM', 'RM', 'LW', 'RW', 'LAM', 'RAM') else traits[0])
-    additional = next((trait for trait in (target, *traits) if trait in GOLD_TRAIT_CODES and trait not in intrinsic),
-                      None) if grade >= 8 else None
+    additional = None
+    if traits and grade >= 8:
+        target = preferred if preferred is not None else (
+            HEARTS if traits == DEFAULT_TRAITS and slot not in ('LM', 'RM', 'LW', 'RW', 'LAM', 'RAM') else traits[0])
+        additional = next((trait for trait in (target, *traits) if trait in GOLD_TRAIT_CODES and trait not in intrinsic), None)
     active = intrinsic | {additional} if additional is not None else intrinsic
     overall = positions[position] + boost
     score = (int(bool(active)), int(preferred in active), int(len(active) == 2), overall)
@@ -235,6 +238,40 @@ def _affordable_prices(card: dict, low: int, high: int, budget: int, price_floor
             if (price := prices.get(str(level))) and price_floor <= int(price) <= budget]
 
 
+def _active_traits(option: Option) -> frozenset[int]:
+    return option.intrinsic if option.additional is None else option.intrinsic | {option.additional}
+
+
+def _budget_upgrade(result: tuple[tuple, dict[str, Option]], pools: dict[str, list[Option]], budget: int):
+    score, picked = result
+    target = (budget * _TARGET_BUDGET_PERCENT + 99) // 100
+    if score[-2] >= target:
+        return None
+    minimum = min(target, score[-2] + (budget * _MIN_UPGRADE_BUDGET_PERCENT + 99) // 100)
+    upgrades = {}
+    for slot, current in picked.items():
+        traits = _active_traits(current)
+        registered = _registered_role(slot, current.position)
+        options = []
+        for option in pools[slot]:
+            if option.overall < current.overall or registered and not _registered_role(slot, option.position):
+                continue
+            active = _active_traits(option)
+            if traits <= active and (option.bp <= current.bp or option.overall > current.overall or traits < active):
+                options.append(option)
+        upgrades[slot] = options
+    upper = sum(max(option.bp for option in options) for options in upgrades.values())
+    if upper < minimum:
+        return None
+    # Compare the original slot's quality first. The price floor only guides the upgraded search.
+    for floor in dict.fromkeys((target, minimum)):
+        if upper >= floor and (candidate := _best_lineup(upgrades, budget, floor)):
+            new_score, _ = candidate
+            if new_score[4] >= score[4] and (new_score[:4] > score[:4] or new_score[5] > score[5]):
+                return candidate
+    return None
+
+
 def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, preferred, allow_11_fallback, wide):
     base = submit_profiled(_card_pool, attack_cards, color_id, grade, positions, None).result()
     limit_reached = bool(base.get('limit_reached'))
@@ -245,7 +282,7 @@ def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, pre
     priced_roles = {role for card, prices in affordable.values() for role, overall in card['positions'].items()
                     if overall + GRADE_OVR[prices[-1][0]] - GRADE_OVR[grade] >= _MIN_ATTACK_OVR}
     if base.get('limit_reached') is False and any(not priced_roles.intersection(roles) for roles in slots.values()):
-        return sum(len(prices) for _, prices in affordable.values()), None, None, None, limit_reached, False
+        return sum(len(prices) for _, prices in affordable.values()), None, None, None, None, limit_reached, False
     # A single attachable trait has the same score whether inherent or equipped.
     defer_traits = wide and base.get('limit_reached') is False and len(traits) == 1 and traits[0] in GOLD_TRAIT_CODES
     queries = {} if defer_traits else {
@@ -273,12 +310,18 @@ def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, pre
     active_pools = ({slot: [option for option in options if option.grade <= max_grade] for slot, options in pools.items()}
                     if allow_11_fallback else pools)
     result = _best_lineup(active_pools, budget)
-    if allow_11_fallback and any(option.grade == 11 for options in pools.values() for option in options):
-        ideal = (len(slots), len(slots) if preferred is not None else 0, len(slots) if len(traits) == 2 else 0)
-        if not result or result[0][:3] < ideal:
+    if allow_11_fallback:
+        ideal = (len(slots) if traits else 0, len(slots) if preferred is not None else 0, len(slots) if len(traits) == 2 else 0)
+        if (not result or result[0][:3] < ideal) and any(option.grade == 11 for options in pools.values() for option in options):
             fallback = _best_lineup(pools, budget)
             if fallback and (not result or fallback[0][:3] > result[0][:3]):
                 result, active_pools = fallback, pools
+    budget_upgrade = None
+    if result and (stronger := _budget_upgrade(result, pools, budget)):
+        previous = result[0]
+        budget_upgrade = {'previous_bp': str(previous[-2]), 'previous_total_overall': previous[5],
+                          'previous_lowest_overall': previous[-3]}
+        result, active_pools = stronger, pools
     upgrade = _weak_slot_upgrade(result[1], active_pools, budget, result[0][-2], result[0][2]) if result and len(traits) == 2 else None
     value = None
     if wide and result and result[0][-2] * 100 < budget * _VALUE_BUDGET_PERCENT:
@@ -293,18 +336,20 @@ def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, pre
             if variant and variant[0][:4] == result[0][:4]:
                 value = variant
                 break
-    return len(eligible), result, upgrade, value, limit_reached, defer_traits
+    return len(eligible), result, upgrade, budget_upgrade, value, limit_reached, defer_traits
 
 
-def _lineup_entry(result, slots, traits, color, allow_11_fallback, upgrade=None):
+def _lineup_entry(result, slots, traits, color, allow_11_fallback, upgrade=None, budget_upgrade=None):
     score, picked = result
     rows = [_lineup_card(slot, picked[slot]) for slot in slots]
     counts = {str(trait): sum(trait in row['intrinsic_traits'] or row['additional_trait'] == trait for row in rows) for trait in traits}
     return score, {**color, 'total_bp': str(score[-2]), 'total_salary': -score[-1], 'trait_counts': counts,
                    'uses_gold_fallback': allow_11_fallback and any(row['grade'] == 11 for row in rows),
                    'covered': score[0], 'dual': score[2], 'total_overall': sum(row['overall'] for row in rows),
+                   'registered_slots': score[3], 'lowest_overall': score[-3],
                    'speed_count': counts.get(str(SPEED), 0), 'hearts_count': counts.get(str(HEARTS), 0),
-                   'players': rows, **({'weak_slot_upgrade': upgrade} if upgrade else {})}
+                   'players': rows, **({'weak_slot_upgrade': upgrade} if upgrade else {}),
+                   **({'budget_upgrade': budget_upgrade} if budget_upgrade else {})}
 
 
 def _fill_trait_origins(lineups, deferred, trait, grade, positions, prepared):
@@ -342,6 +387,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
                      formation: str = DEFAULT_FORMATION, *, max_grade: int | None = None,
                      trait_codes: list[int] | None = None, preferred_trait: int | None = None,
                      all_colors: bool = False, allow_11_fallback: bool = False, allow_market_snapshot: bool = True,
+                     excluded_color_ids: list[int] | None = None,
                      progress: Callable[[int, int], None] | None = None) -> dict:
     started = perf_counter()
     if formation not in FORMATIONS:
@@ -352,8 +398,8 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     if focus not in FOCUS:
         raise ValueError('특성 우선순위를 확인해주세요.')
     traits = tuple(trait_codes) if trait_codes is not None else DEFAULT_TRAITS
-    if not 1 <= len(traits) <= 2 or len(set(traits)) != len(traits) or any(code not in ATTACK_TRAITS for code in traits):
-        raise ValueError('공격진 특성은 서로 다른 필드 선수 특성 1~2개를 선택해주세요.')
+    if len(traits) > 2 or len(set(traits)) != len(traits) or any(code not in ATTACK_TRAITS for code in traits):
+        raise ValueError('공격진 특성은 서로 다른 필드 선수 특성을 두 개까지 선택해주세요.')
     preferred = preferred_trait if preferred_trait is not None else FOCUS[focus]
     if preferred is not None and preferred not in traits:
         raise ValueError('선택한 특성 중에서 우선순위를 지정해주세요.')
@@ -363,8 +409,9 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     index = {color['id']: color for color in colors['colors']}
     popular = list(dict.fromkeys(color_id for color_id in popular_team_colors() if color_id in index)) if color_ids is None else []
     wide = all_colors and color_ids is None
-    ids = list(dict.fromkeys(color_ids if color_ids is not None else
-                             [*popular, *index] if wide else [*popular, *colors['defaults']]))
+    excluded = set(excluded_color_ids or ())
+    ids = [color_id for color_id in dict.fromkeys(color_ids if color_ids is not None else
+           [*popular, *index] if wide else [*popular, *colors['defaults']]) if color_id not in excluded]
     if not wide:
         ids = ids[:6]
     if not ids or any(color_id not in index for color_id in ids):
@@ -377,7 +424,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     if progress:
         progress(0, len(ids))
     profile = market_profile(formation, grade, traits) if wide and allow_market_snapshot else None
-    market = read_snapshot(profile, ids) if profile else None
+    market = read_snapshot(profile, list(index)) if profile else None
     prepared = market[0] if market else None
     with attack_card_batch([(color_id, grade, positions, trait) for color_id in ids for trait in (None, *traits)],
                            prepared=prepared):
@@ -389,7 +436,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
         for future in as_completed(pending):
             color = index[pending[future]]
             try:
-                card_count, result, upgrade, value, limit_reached, defer_traits = future.result()
+                card_count, result, upgrade, budget_upgrade, value, limit_reached, defer_traits = future.result()
             except DatacenterError:
                 checked_by_id[color['id']] = {**color, 'status': 'unavailable'}
             else:
@@ -398,7 +445,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
                 if defer_traits:
                     deferred.add(color['id'])
                 if result:
-                    rankings.append(_lineup_entry(result, slots, traits, color, allow_11_fallback, upgrade))
+                    rankings.append(_lineup_entry(result, slots, traits, color, allow_11_fallback, upgrade, budget_upgrade))
                 if value:
                     value_variants.append(_lineup_entry(value, slots, traits, color, allow_11_fallback))
             if progress and (len(checked_by_id) % 8 == 0 or len(checked_by_id) == len(ids)):
@@ -407,8 +454,13 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     if all(color['status'] == 'unavailable' for color in checked):
         raise DatacenterError('공식 데이터센터에서 비교할 선수 데이터를 불러오지 못했습니다.')
     order = {color_id: idx for idx, color_id in enumerate(ids)}
-    rankings.sort(key=lambda entry: (entry[0][:3], not entry[1]['uses_gold_fallback'], entry[0][3:],
-                                      -order[entry[1]['id']]), reverse=True)
+    if traits:
+        rankings.sort(key=lambda entry: (entry[0][:3], not entry[1]['uses_gold_fallback'] or bool(entry[1].get('budget_upgrade')),
+                                          entry[0][3:],
+                                          -order[entry[1]['id']]), reverse=True)
+    else:
+        rankings.sort(key=lambda entry: (entry[1]['registered_slots'], entry[1]['lowest_overall'], entry[0][4],
+                                          -int(entry[1]['total_bp']), -entry[1]['total_salary']), reverse=True)
     lineups = [result for _, result in (rankings[:8] if wide else rankings)]
     value_lineups = []
     if wide and rankings:
@@ -456,6 +508,8 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
             'traits': [{'code': trait, 'label': labels()['traits'][str(trait)]} for trait in traits],
             'preferred_trait': preferred, 'pick_scope': pick_scope, 'budget_bp': str(budget), 'formation': formation,
             'slot_count': len(slots),
+            'budget_target_percent': _TARGET_BUDGET_PERCENT,
+            'excluded_teams': [color['name'] for color in index.values() if color['id'] in excluded],
             'team_scope': 'all' if wide else 'selected' if color_ids is not None else 'daily' if ids == popular[:6] else 'default'}
 
 
@@ -466,7 +520,8 @@ def chat_attack_summary(result: dict) -> str:
     lines = [f"{result.get('formation', DEFAULT_FORMATION)} 공격진 {count}명 조합을 찾았어요."]
     for lineup in result['lineups'][:3]:
         players = ', '.join(f"{player['slot']} {player['name']} {player['grade']}강" for player in lineup['players'])
-        coverage = (f"두 특성 동시 {lineup['dual']}/{count}명" if len(result['traits']) == 2
-                    else f"{result['traits'][0]['label']} {lineup['covered']}/{count}명")
+        coverage = (f"두 특성 동시 {lineup['dual']}/{count}명" if len(result['traits']) == 2 else
+                    f"{result['traits'][0]['label']} {lineup['covered']}/{count}명" if result['traits'] else
+                    f"등록 포지션 {lineup['registered_slots']}/{count}명 · 최저 OVR {lineup['lowest_overall']}")
         lines.append(f"• {lineup['name']} · {coverage} · {format_bp(int(lineup['total_bp']))} · 급여 {lineup['total_salary']}\n{players}")
     return '\n\n'.join(lines)

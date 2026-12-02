@@ -90,7 +90,7 @@ def market_profile(formation: str, grade: int, trait_codes=None) -> MarketProfil
     from app.services.attack_scout import ATTACK_TRAITS, DEFAULT_TRAITS, FORMATIONS
 
     traits = tuple(sorted(DEFAULT_TRAITS if trait_codes is None else trait_codes))
-    if (formation in FORMATIONS and 8 <= grade <= 11 and 1 <= len(traits) <= 2
+    if (formation in FORMATIONS and 8 <= grade <= 11 and len(traits) <= 2
             and len(set(traits)) == len(traits) and set(traits) <= ATTACK_TRAITS):
         return MarketProfile(formation, grade, traits)
     return None
@@ -98,7 +98,7 @@ def market_profile(formation: str, grade: int, trait_codes=None) -> MarketProfil
 
 def parse_profile(key: str) -> MarketProfile:
     formation, grade, traits = key.split(':')
-    profile = market_profile(formation, int(grade), [int(trait) for trait in traits.split(',')])
+    profile = market_profile(formation, int(grade), [int(trait) for trait in traits.split(',')] if traits else [])
     if profile is None or profile.key != key:
         raise ValueError('Invalid attack market profile')
     return profile

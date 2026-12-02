@@ -9,6 +9,7 @@ import type { ComparableMetric } from "../../types/comparison";
 import { AttackLineupResults, AttackSearchProgress, waitForAttackSearch, type AttackResult, type AttackSearch } from "./AttackLineupScout";
 import { canRelaxFeatureColor, CandidateCards, RecommendationScope, type Recommendation } from "./SquadScoutPanel";
 import { ScoutCardComparison, type CardComparisonResult } from "./ScoutCardComparison";
+import { ScoutAttackerRecommendation, type AttackerRecommendation } from "./ScoutAttackerRecommendation";
 import { CoachingReviewContent, type CoachingReview } from "./CoachingReview";
 import { comparisonGap, comparisonValue, MetricComparisonCards } from "./MetricComparisonCards";
 import { FormationTactics, ScoutTactics, type CoachPlan, type FormationPlan, type TacticRecommendation } from "./ScoutTactics";
@@ -26,7 +27,7 @@ type Reply = { answer: string; sources: Source[]; recommendation?: Recommendatio
   attack_search?: AttackSearch; tactics?: TacticRecommendation | null; formation_tactics?: FormationPlan;
   coach_tactics?: CoachPlan;
   card_comparison?: CardComparisonResult; review?: CoachingReview | null; trait_usage?: TraitUsage | null; insight?: CoachInsight | null;
-  shop_comparison?: ShopComparison; game_guide?: boolean };
+  shop_comparison?: ShopComparison; attacker_recommendation?: AttackerRecommendation; game_guide?: boolean };
 type Turn = { question: string; reply: Reply };
 type AnswerUpdate = { index: number; tier?: MembershipTier; error?: string };
 type CoachRequest = CoachingPrompt & { update?: Omit<AnswerUpdate, "error"> };
@@ -206,6 +207,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
             <div className={styles.reply} aria-label={`${COACH_CHAT_NAME} 답변 내용`}>
               {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && turn.reply.answer && <p>{turn.reply.answer}</p>}
               {turn.reply.attack && <AttackLineupResults result={turn.reply.attack} compact />}
+              {turn.reply.attacker_recommendation && <ScoutAttackerRecommendation result={turn.reply.attacker_recommendation} />}
               {turn.reply.attack_search && attackProgress?.id === turn.reply.attack_search.id && <AttackSearchProgress search={attackProgress} />}
               {turn.reply.tactics && <ScoutTactics data={turn.reply.tactics} />}
               {turn.reply.formation_tactics && <FormationTactics plan={turn.reply.formation_tactics} />}

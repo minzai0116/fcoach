@@ -1,0 +1,127 @@
+from unittest import TestCase
+from unittest.mock import patch
+
+from app.services import attack_scout, scout_attacker, scout_attack_chat, scout_coach
+
+
+_BARCA = {'id': 1016, 'name': 'FC 바르셀로나'}
+_MADRID = {'id': 1018, 'name': '레알 마드리드'}
+_CATALOG = {'colors': [_BARCA, _MADRID], 'defaults': [1016, 1018]}
+
+
+def _card(sp_id, price, **positions):
+    return {'sp_id': sp_id, 'bp': str(price), 'season_code': 'PTG', 'salary': 28, 'name': str(sp_id),
+            'positions': positions}
+
+
+class ScoutAttackerTest(TestCase):
+    def test_finishing_request_uses_the_budget_and_prefers_finishing_over_overall(self):
+        finisher = _card(100001238, 2_800_000_000, ST=143)
+        high_overall = _card(100001239, 2_900_000_000, ST=148)
+        over_budget = _card(100001240, 3_100_000_000, ST=153)
+
+        def ability(sp_id, grade):
+            values = dict.fromkeys(('골 결정력', '위치 선정', '침착성', '슛 파워', '볼 컨트롤'), 145)
+            if sp_id == finisher['sp_id']:
+                values.update({'골 결정력': 155, '위치 선정': 152})
+            return {'name': str(sp_id), 'attributes': values, 'gold_traits': [], 'salary': 28}
+
+        with (patch.object(scout_attacker, 'comparison_colors', return_value=_CATALOG),
+              patch.object(scout_attacker, 'popular_team_colors', return_value=[1018]),
+              patch.object(scout_attacker, 'attack_cards', return_value={'cards': [high_overall, over_budget, finisher]}),
+              patch.object(scout_attacker, 'card_ability', side_effect=ability) as details,
+              patch.object(scout_coach, '_ask_model') as model):
+            reply = scout_coach.answer(None, None, '30억 이하 마무리 좋은 공격수 추천좀')
+
+        result = reply['attacker_recommendation']
+        self.assertEqual((result['budget_bp'], result['position'], result['focus']), ('3000000000', 'ST', '박스 안 마무리'))
+        self.assertIn('위치 선정', result['basis'])
+        self.assertEqual([card['sp_id'] for card in result['cards']], [finisher['sp_id'], high_overall['sp_id']])
+        self.assertEqual(result['cards'][0]['metrics'][0], {'label': '골 결정력', 'value': 155})
+        self.assertEqual(details.call_count, 2)
+        model.assert_not_called()
+
+    def test_short_chat_keeps_the_attacker_topic_and_recommends_from_actual_evidence(self):
+        style = {'status': 'available', 'id': 'tiki', 'official': 12, 'friendly': 0,
+                 'evidence': [{'label': '짧은 패스 비중', 'value': .753}]}
+        profile = scout_coach.remember_analysis({'play_style': style})
+        finisher = _card(100001238, 190_000_000, ST=143)
+        linker = _card(100001239, 215_000_000, ST=137)
+        over_budget = _card(100001240, 300_000_000, ST=153)
+        restricted = _card(213001241, 100_000_000, ST=153)
+
+        def ability(sp_id, grade):
+            attributes = {'짧은 패스': 148, '볼 컨트롤': 148, '시야': 148, '골 결정력': 138, '침착성': 138}
+            if sp_id == finisher['sp_id']:
+                attributes.update({'짧은 패스': 120, '골 결정력': 150})
+            return {'name': str(sp_id), 'attributes': attributes, 'gold_traits': [], 'salary': 28}
+
+        with (patch.object(scout_attacker, 'comparison_colors', return_value=_CATALOG),
+              patch.object(scout_attacker, 'attack_cards', return_value={'cards': [finisher, linker, over_budget, restricted]}) as fetch,
+              patch.object(scout_attacker, 'card_ability', side_effect=ability) as details,
+              patch.object(scout_coach, '_ask_model') as model):
+            initial = scout_coach.answer(None, None, '공격수추천', analysis_key=profile)
+            self.assertIn('공격수 한 명에 쓸 최대 예산', initial['answer'])
+            capability = scout_coach.answer(None, None, '이런거해주나', initial['conversation'], analysis_key=profile)
+            self.assertEqual(capability['conversation'], initial['conversation'])
+            personal = scout_coach.answer(None, None, '내 플레이스타일 지표에 어울리는??',
+                                          capability['conversation'], analysis_key=profile)
+            self.assertIn('짧은 패스 비중 75.3%', personal['answer'])
+            result = scout_coach.answer(None, None, '바르샤 ST 8강 2.5억 이하', personal['conversation'], analysis_key=profile)
+            picks = result['attacker_recommendation']
+
+        self.assertEqual(picks['colors'], [_BARCA['name']])
+        self.assertEqual((picks['position'], picks['budget_bp'], picks['grade'], picks['max_grade']), ('ST', '250000000', 8, 8))
+        self.assertIn('정상 종료 12경기', picks['basis'])
+        self.assertEqual([card['sp_id'] for card in picks['cards']], [linker['sp_id'], finisher['sp_id']])
+        self.assertEqual(picks['cards'][0]['metrics'][0], {'label': '짧은 패스', 'value': 148})
+        self.assertEqual({c.args[:2] for c in fetch.call_args_list}, {(1016, 8)})
+        self.assertEqual(details.call_count, 2)
+        model.assert_not_called()
+
+    def test_missing_records_preserve_the_budget_for_general_recommendations(self):
+        with patch.object(scout_attacker, 'comparison_colors') as catalog:
+            initial = scout_coach.answer(None, None, '내 플레이스타일에 어울리는 공격수 추천 20억')
+            catalog.assert_not_called()
+        self.assertIn('경기 검색', initial['answer'])
+        self.assertNotIn('attacker_recommendation', initial)
+        with (patch.object(scout_attacker, 'comparison_colors', return_value=_CATALOG),
+              patch.object(scout_attacker, 'popular_team_colors', return_value=[1018]),
+              patch.object(scout_attacker, '_recommend', return_value=([{'sp_id': 1}], False))):
+            direct = scout_coach.answer(None, None, '일반 추천으로', initial['conversation'])
+        self.assertEqual(direct['attacker_recommendation']['budget_bp'], '2000000000')
+        self.assertEqual(direct['attacker_recommendation']['basis'], '')
+
+    def test_team_recommendation_does_not_add_unrequested_traits_and_keeps_exclusions(self):
+        with (patch.object(scout_attack_chat, 'comparison_colors', return_value=_CATALOG),
+              patch.object(scout_coach, 'start_search', return_value={'id': 'wide'}) as search,
+              patch.object(scout_coach, '_ask_model') as model):
+            initial = scout_coach.answer(None, None, '레알은 빼고 4123 팀컬러 추천')
+            self.assertIn('공격진 3명', initial['answer'])
+            result = scout_coach.answer(None, None, '100억 이하', initial['conversation'])
+        self.assertEqual(result['attack_search'], {'id': 'wide'})
+        self.assertEqual(search.call_args.kwargs['excluded_color_ids'], [1018])
+        self.assertEqual(search.call_args.kwargs['trait_codes'], [])
+        self.assertIsNone(search.call_args.kwargs['color_ids'])
+        self.assertEqual(search.call_args.kwargs['formation'], '4-1-2-3')
+        model.assert_not_called()
+
+    def test_wide_team_selection_prefers_balanced_registered_positions_and_excludes_named_team(self):
+        teams = [_BARCA, _MADRID, {'id': 888, 'name': '다른 팀'}]
+        cards = {
+            1016: [_card(100001001, 20, LW=137), _card(100001002, 20, ST=137), _card(100001003, 20, RW=137)],
+            888: [_card(100001004, 20, LW=156), _card(100001005, 20, ST=156), _card(100001006, 20, RW=124)],
+        }
+        with (patch.object(attack_scout, 'affiliation_colors', return_value=teams),
+              patch.object(attack_scout, 'popular_team_colors', return_value=[1018, 888]),
+              patch.object(attack_scout, 'attack_cards', side_effect=lambda team, *args: {'cards': cards[team]}) as fetch,
+              patch.object(attack_scout, 'attack_ranker_pick_rates', return_value=(None, {})),
+              patch.object(attack_scout, 'attack_ranker_counts', return_value={})):
+            result = attack_scout.recommend_attack(100, 8, 'both', None, '4-1-2-3',
+                                                   trait_codes=[], all_colors=True, excluded_color_ids=[1018],
+                                                   allow_market_snapshot=False)
+        lead = result['lineups'][0]
+        self.assertEqual((lead['id'], lead['registered_slots'], lead['lowest_overall']), (1016, 3, 137))
+        self.assertEqual(result['excluded_teams'], [_MADRID['name']])
+        self.assertEqual({c.args[0] for c in fetch.call_args_list}, {1016, 888})
+        self.assertEqual({c.args[3] for c in fetch.call_args_list}, {None})

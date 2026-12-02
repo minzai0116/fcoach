@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
 from app.services.attack_scout import ATTACK_TRAITS, DEFAULT_FORMATION, FORMATIONS, HEARTS, SPEED, comparison_colors
 from app.services.feed_features import labels
@@ -23,6 +24,13 @@ _AUTO_COLORS = re.compile(r'자동팀컬러|(?:팀컬러|팀캐미)(?:는|를|�
 _TEAM_CONDITION = re.compile(r'\s*(?:(?:팀\s*(?:컬러|캐미|케미)|[캐케]미)\s*)?(?:(?:를|을|은|는)\s*)?'
                              r'(?:(?P<exclude>빼고|제외|말고)|(?P<benchmark>보다|대비|[과와]\s*비교))')
 
+
+def team_color_question(message: str) -> bool:
+    text = normalized(message)
+    return bool(re.search(r'(?:팀컬러|팀캐미|팀케미).{0,14}(?:추천|골라|어디|뭐가좋|어디가좋|괜찮)', text)
+                and not re.search(r'특성팀컬러|강화팀컬러|훈련코치|유지|변경허용|적용조건', text))
+
+
 def prefers_gold_grades(message: str) -> bool:
     return '금카' in normalized(message) and not (_GRADE.search(message) or _RANGE.search(message))
 
@@ -31,32 +39,19 @@ def parse_budget(text: str) -> int | None:
     amounts = list(re.finditer(r'(?<![\d.,])(\d{1,12}(?:\.\d{1,4})?)\s*(조|억)', text.replace(',', '')))
     if not amounts or [m[2] for m in amounts] not in (['억'], ['조'], ['조', '억']):
         return None
-    eok = 0
-    for match in amounts:
-        number, _, fraction = match[1].partition('.')
-        if fraction and match[2] == '억':
-            return None
-        eok += (int(number) * 10_000 + int(fraction.ljust(4, '0') or '0')) if match[2] == '조' else int(number)
-    return eok * 100_000_000 if 0 < eok < 10**12 else None
+    bp = sum(Decimal(match[1]) * (10**12 if match[2] == '조' else 10**8) for match in amounts)
+    return int(bp) if 0 < bp < 10**20 else None
 
 
-def _team_selection(message: str, catalog: dict, prior: list[int] | None) -> tuple[list[int] | None, str | None]:
-    text = normalized(message)
+def team_filters(message: str, colors: list[dict]) -> tuple[set[int], set[int]]:
     matches, excluded = set(), set()
-    for color, mention in team_mentions(message, catalog['colors']):
+    for color, mention in team_mentions(message, colors):
         condition = _TEAM_CONDITION.match(message, mention.end())
         if condition and condition['exclude']:
             excluded.add(color['id'])
         elif not condition:
             matches.add(color['id'])
-    selected = sorted(matches) if matches else prior
-    if (_ALL_COLORS.search(text) or _AUTO_COLORS.search(text) or '기본팀컬러' in text) and not matches and not excluded:
-        return None, None
-    if excluded:
-        selected = [color_id for color_id in (selected or catalog['defaults']) if color_id not in excluded]
-    if selected is not None and not 1 <= len(selected) <= 6:
-        return prior, '비교할 소속 팀컬러를 한 곳에서 여섯 곳 사이로 골라주세요.'
-    return selected, None
+    return matches, excluded
 
 
 def attack_followup(message: str) -> bool:
@@ -68,12 +63,14 @@ def attack_followup(message: str) -> bool:
     if _ALL_COLORS.search(text) or _AUTO_COLORS.search(text) or re.fullmatch(
             r'(?:그럼|이번엔)?(?:인기|기본)(?:팀컬러|팀캐미|팀)(?:로|으로)?(?:다시)?', text):
         return True
+    if re.search(r'빼고|제외|말고', text) and team_filters(message, comparison_colors()['colors'])[1]:
+        return True
 
     # An amount or grade can be part of an unrelated question about an individual card.
     residual = normalized(_GRADE.sub('', _RANGE.sub('', message)))
     if formation := parse_formation(message):
         residual = residual.replace(formation.replace('-', ''), '', 1)
-    residual = re.sub(r'(?:\d+조(?:\d+억)?|\d+억)(?:bp)?|금카|백금', '', residual)
+    residual = re.sub(r'(?:\d+(?:\.\d+)?조(?:\d+(?:\.\d+)?억)?|\d+(?:\.\d+)?억)(?:bp)?|금카|백금', '', residual)
     residual = re.sub(r'^(?:그럼|그러면|이번엔)|(?:구매)?예산(?:은|을|도|만)?|공격진|같은(?:조건|기준|예산)|그대로', '', residual)
     residual = re.sub(r'(?:으로|로)?(?:다시)?(?:짜줘|찾아줘|추천해줘|바꿔줘|늘려줘|낮춰줘|해줘)$', '', residual)
     residual = re.sub(r'(?:팀컬러|(?:팀)?[캐케]미|스쿼드)?(?:이하|까지)?(?:으로|로)?(?:은|는|도|만|이면|면)?(?:다시)?$', '', residual)
@@ -86,29 +83,39 @@ def attack_followup(message: str) -> bool:
                 and team_name_matches(residual, comparison_colors()['colors']))
 
 
-def attack_settings(message: str, previous: dict | None) -> tuple[dict, str | None]:
-    defaults = {'grade': 8, 'max_grade': 11} if not previous else {}
-    settings = {**defaults, 'focus': 'both', 'formation': DEFAULT_FORMATION, **(previous or {})}
-    if formation := parse_formation(message):
-        if formation not in FORMATIONS:
-            return settings, '지원 포메이션에서 골라주세요. ' + ' · '.join(FORMATIONS)
-        settings['formation'] = formation
-    count = len(FORMATIONS[settings['formation']])
+def read_grades(message: str, settings: dict) -> str | None:
     grades = {int(match) for match in _GRADE.findall(message)}
     if grade_range := _RANGE.search(message):
         low, high = (int(value) for value in grade_range.groups())
         if not 8 <= low <= high <= 11:
-            return settings, '8강부터 11강 사이에서 강화 범위를 골라주세요.'
+            return '8강부터 11강 사이에서 강화 범위를 골라주세요.'
         settings.update(grade=low, max_grade=high)
         settings.pop('allow_11_fallback', None)
     elif grades:
         if len(grades) != 1 or not 8 <= (grade := next(iter(grades))) <= 11:
-            return settings, '8강부터 11강 사이에서 한 단계나 범위를 골라주세요.'
+            return '8강부터 11강 사이에서 한 단계나 범위를 골라주세요.'
         settings['grade'] = grade
         settings.pop('max_grade', None)
         settings.pop('allow_11_fallback', None)
     elif prefers_gold_grades(message):
         settings.update(grade=8, max_grade=10, allow_11_fallback=True)
+    return None
+
+
+def attack_settings(message: str, previous: dict | None, *, preferred_formation: str | None = None) -> tuple[dict, str | None]:
+    choose_color = team_color_question(message)
+    defaults = {'grade': 8, 'max_grade': 11} if not previous else {}
+    if choose_color:
+        defaults['trait_codes'] = []
+    formation = preferred_formation if choose_color and preferred_formation in FORMATIONS else DEFAULT_FORMATION
+    settings = {**defaults, 'focus': 'both', 'formation': formation, **(previous or {})}
+    if formation := parse_formation(message):
+        if formation not in FORMATIONS:
+            return settings, '지원 포메이션에서 골라주세요. ' + ' · '.join(FORMATIONS)
+        settings['formation'] = formation
+    count = len(FORMATIONS[settings['formation']])
+    if error := read_grades(message, settings):
+        return settings, error
 
     text = normalized(message)
     mentions = [(match, _TRAIT_NAMES[match[0]]) for match in _TRAIT_MENTION.finditer(text)]
@@ -134,16 +141,25 @@ def attack_settings(message: str, previous: dict | None) -> tuple[dict, str | No
         if settings.get('trait_codes') in ([SPEED], [HEARTS]):
             settings.pop('trait_codes')
 
-    team_ids, error = _team_selection(message, comparison_colors(), settings.get('color_ids'))
-    if error:
-        return settings, error
-    settings['color_ids'] = team_ids
-    if team_ids:
+    catalog = comparison_colors()
+    matches, excluded = team_filters(message, catalog['colors'])
+    removed = (set(settings.get('excluded_color_ids', ())) - matches) | excluded
+    explicit_wide = bool(_ALL_COLORS.search(text) or _AUTO_COLORS.search(text))
+    popular = bool(re.search(r'(?:인기|기본)(?:팀컬러|팀캐미|팀)|빠르게', text))
+    selected = (matches or (set(settings.get('color_ids') or ()) if not (explicit_wide or popular or choose_color) else set())) - removed
+    if excluded and not (selected or explicit_wide or choose_color or settings.get('all_colors')):
+        selected = set(catalog['defaults']) - removed
+    if len(selected) > 6:
+        return settings, '비교할 소속 팀컬러를 한 곳에서 여섯 곳 사이로 골라주세요.'
+    settings['color_ids'] = sorted(selected) or None
+    if removed:
+        settings['excluded_color_ids'] = sorted(removed)
+    else:
+        settings.pop('excluded_color_ids', None)
+    if selected or popular:
         settings.pop('all_colors', None)
-    elif _ALL_COLORS.search(text) or _AUTO_COLORS.search(text):
+    elif explicit_wide or choose_color or excluded:
         settings['all_colors'] = True
-    elif re.search(r'(?:인기|기본)(?:팀컬러|팀캐미|팀)|빠르게', text):
-        settings.pop('all_colors', None)
 
     if _AMOUNT_WORD.search(message):
         budget = parse_budget(message)
@@ -151,5 +167,8 @@ def attack_settings(message: str, previous: dict | None) -> tuple[dict, str | No
             return settings, f'공격진 {count}명의 최대 예산을 “1,000억 이하” 또는 “1조 500억”처럼 적어주세요.'
         settings['budget'] = budget
     if not settings.get('budget'):
+        if choose_color:
+            return settings, (f"{settings['formation']} 공격진 {count}명에 쓸 총 BP를 알려주세요. "
+                              '“100억 이하”처럼 답하면 지정한 조건에 맞춰 팀컬러를 비교해요.')
         return settings, f'공격진 {count}명의 구매 예산을 알려주세요. “10강, 두심 우선, 1,000억 이하”처럼 적으면 팀컬러는 자동으로 찾아요.'
     return settings, None

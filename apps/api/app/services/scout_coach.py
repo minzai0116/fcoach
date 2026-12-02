@@ -10,7 +10,8 @@ from uuid import uuid4
 from app.services.attack_scout import chat_attack_summary, recommend_attack
 from app.services.attack_search import start_search
 from app.services.cache import CacheClient
-from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades
+from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades, team_color_question
+from app.services.scout_attacker import attacker_answer, attacker_followup, attacker_request, personal_request
 from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
 from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
 from app.services.scout_currency import coupon_answer, currency_answer
@@ -78,7 +79,7 @@ def remember_analysis(payload: dict) -> str | None:
     coaching = payload.get('coaching') or {}
     feed = coaching.get('squad_feed') or {}
     ranker = payload.get('ranker_coaching') or {}
-    if not coaching and not ranker:
+    if not coaching and not ranker and not payload.get('play_style'):
         return None
     snapshot = (feed.get('snapshot') or {}) if feed.get('author_status') == feed.get('mode_status') == 'matched' else {}
     feed_id = snapshot.get('feed_id')
@@ -252,6 +253,8 @@ def _clear_intent(message: str, number: int) -> str | None:
     if re.search(r'공격진|전방', text) and (new_attack and re.search(r'짜줘|구성해|예산|\d+(?:억|조)', text)
                                          or explicit_comparison and mentions_common_team(message)):
         return 'attack_compare'
+    if not upgrade and team_color_question(message) and (mentions_common_team(message) or not comparison_question(message)):
+        return 'attack_compare'
     if not upgrade and not new_attack and trait_addition_question(message, mentioned_traits(message)):
         return 'trait_advice'
     if uses_versus(message) and not ranker_versus:
@@ -275,6 +278,8 @@ def _clear_intent(message: str, number: int) -> str | None:
         return 'review'
     if comparison_question(message) and (not upgrade or explicit_comparison):
         return 'card_compare'
+    if not upgrade and (attacker_request(message) or personal_request(message) and '공격수' in text):
+        return 'attacker'
     other_colors = re.search(r'(?:다른|새로운|타팀|새)(?:팀컬러|팀캐미|스쿼드)', text)
     attack_scope = re.search(r'공격진|전방|위[쪽에]?[34]명', text) or parse_formation(message)
     if attack_scope and (other_colors or re.search(r'비교|추천|짜줘|구성해|\d+(?:억|조)', text)):
@@ -371,7 +376,11 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if session is None:
         session = {} if new_topic else _load(conversation_key)
     previous_training = session.get('training_coach')
+    previous_attacker = session.get('attacker_settings')
     standalone = _clear_intent(message, 0) if not training else None
+    if previous_attacker and standalone is None and re.fullmatch(r'(?:이런|이거|그런|그거)(?:거|것)?(?:도)?(?:해주나|해줘|되나|돼|가능해)(?:요)?', normalized(message)):
+        return {**base, 'answer': '플레이스타일 지표로도 공격수를 추천할 수 있어요. 분석한 기록에 맞춰 찾고 싶으면 “내 플레이스타일에 어울리는 공격수”라고 물어보세요.',
+                'conversation': conversation_key}
     if previous_training and (standalone in (None, 'change')) and (
             not training or training.get('clarify_topic') or training['personal'] and not training['position']):
         training = training_request(message, previous_training) or training
@@ -399,10 +408,26 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         settings, candidates, number = None, [], 0
     followup = None if linked_candidate else settings_followup(message, standalone, session, feed_id)
     clear_intent = linked_candidate or followup or standalone
+    follow_attacker = previous_attacker is not None and (
+        standalone is None and attacker_followup(message) or standalone == 'attacker' and personal_request(message))
+    if follow_attacker and not linked_candidate:
+        clear_intent = 'attacker'
     analysis_key = analysis_key or (settings or {}).get('analysis_key')
     profile = _load(analysis_key)
     if feed_id and profile.get('feed_id') not in (None, feed_id):
         profile = {}
+    if clear_intent == 'attacker':
+        def feed_colors():
+            if not feed_id:
+                return []
+            try:
+                return [color['id'] for color in get_public_feed(feed_id).get('team_colors', [])
+                        if color['category'] == 'affiliation']
+            except SquadFeedError:
+                return []
+
+        conditions, result = attacker_answer(message, profile, previous_attacker if follow_attacker else None, feed_colors)
+        return {**base, **result, 'conversation': _store({'attacker_settings': conditions})}
     plans = review_choices(profile.get('ranker', {}))
     traits = mentioned_traits(message)
     if clear_intent == 'crossing_tactics':
@@ -492,13 +517,19 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             text = _empty_recommendation(result, grades)
         return {**reply, 'answer': text, 'recommendation': result}
     if intent == 'attack_compare':
-        conditions, clarification = attack_settings(message, last_attack)
+        if team_color_question(message):
+            previous = last_attack or (session.get('attack_settings') if not parse_budget(message) and not parse_formation(message) else None)
+            conditions, clarification = attack_settings(message, previous, preferred_formation=profile.get('formation'))
+        else:
+            conditions, clarification = attack_settings(message, last_attack)
         reply['conversation'] = _store({'attack_settings': conditions})
         if clarification:
             return {**reply, 'answer': clarification}
         if conditions.get('all_colors') and conditions.get('color_ids') is None:
             search = start_search(**{key: value for key, value in conditions.items() if key != 'all_colors'})
-            return {**reply, 'answer': '공식 소속 팀컬러 전체에서 찾아볼게요.', 'attack_search': search}
+            text = ('요청한 팀을 제외하고 공식 소속 팀컬러에서 찾아볼게요.' if conditions.get('excluded_color_ids')
+                    else '공식 소속 팀컬러 전체에서 찾아볼게요.')
+            return {**reply, 'answer': text, 'attack_search': search}
         attack = recommend_attack(**conditions)
         description = chat_attack_summary(attack)
         if re.search(r'급여.{0,8}(?:\d|이하|한도)', message):
