@@ -15,6 +15,32 @@ def _card(sp_id, price, **positions):
 
 
 class ScoutAttackerTest(TestCase):
+    def test_connected_feed_can_recommend_other_teams_and_respects_explicit_scope(self):
+        owned = _card(100001241, 1_100_000_000, ST=140)
+        outside = _card(100001242, 2_400_000_000, ST=144)
+        cards = {1018: [owned], 1016: [outside]}
+        feed = {'team_colors': [{**_MADRID, 'category': 'affiliation'}]}
+
+        def ability(sp_id, grade):
+            values = dict.fromkeys(('골 결정력', '위치 선정', '침착성', '슛 파워', '볼 컨트롤'),
+                                   150 if sp_id == outside['sp_id'] else 140)
+            return {'name': str(sp_id), 'attributes': values, 'gold_traits': [], 'salary': 28}
+
+        with (patch.object(scout_attacker, 'comparison_colors', return_value=_CATALOG),
+              patch.object(scout_attacker, 'popular_team_colors', return_value=[1016]),
+              patch.object(scout_attacker, 'attack_cards', side_effect=lambda team, *args: {'cards': cards[team]}),
+              patch.object(scout_attacker, 'card_ability', side_effect=ability),
+              patch.object(scout_coach, 'get_public_feed', return_value=feed)):
+            initial = scout_coach.answer('feed', None, '30억 이하 공격수 추천해줘')
+            own = scout_coach.answer('feed', None, '그럼 내 팀컬러만', initial['conversation'])
+            opened = scout_coach.answer('feed', None, '팀컬러 상관없어', own['conversation'])
+
+        mixed = initial['attacker_recommendation']
+        self.assertEqual((mixed['scope'], mixed['colors']), ('내 팀과 다른 팀컬러', [_MADRID['name'], _BARCA['name']]))
+        self.assertEqual(mixed['cards'][0]['sp_id'], outside['sp_id'])
+        self.assertEqual(own['attacker_recommendation']['colors'], [_MADRID['name']])
+        self.assertEqual(opened['attacker_recommendation']['cards'][0]['sp_id'], outside['sp_id'])
+
     def test_finishing_request_uses_the_budget_and_prefers_finishing_over_overall(self):
         finisher = _card(100001238, 2_800_000_000, ST=143)
         high_overall = _card(100001239, 2_900_000_000, ST=148)

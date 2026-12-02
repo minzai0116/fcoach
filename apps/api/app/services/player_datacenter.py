@@ -281,11 +281,14 @@ def _unpack_attack_page(value) -> dict | None:
 
 class _AttackCardBatch:
     def __init__(self, keys: list[str], prepared=None):
-        if prepared is None:
-            reads = [submit_profiled(_attack_cache_pool, _cache.get_many_json, keys[offset:offset + _ATTACK_CACHE_BATCH_SIZE])
-                     for offset in range(0, len(keys), _ATTACK_CACHE_BATCH_SIZE)]
-            prepared = {key: value for read in reads for key, value in read.result().items()}
-        self.cached = prepared
+        cached = dict(prepared or {})
+        if _cache.redis_enabled:
+            missing = [key for key in keys if key not in cached]
+            reads = [submit_profiled(_attack_cache_pool, _cache.get_many_json, missing[offset:offset + _ATTACK_CACHE_BATCH_SIZE])
+                     for offset in range(0, len(missing), _ATTACK_CACHE_BATCH_SIZE)]
+            for read in reads:
+                cached.update(read.result())
+        self.cached = cached
         self.pending = {}
         self.writes = []
         self.lock = Lock()

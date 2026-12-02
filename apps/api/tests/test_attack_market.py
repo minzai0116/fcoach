@@ -16,6 +16,12 @@ class AttackMarketTest(unittest.TestCase):
         with patch.object(market, '_cache', Mock(run_script=Mock(return_value=[['4-1-2-3:8:55,63', '1']]))):
             self.assertIsNone(market.claim_refresh())
 
+    def test_separate_trait_searches_can_trigger_a_shared_base_refresh(self):
+        cache = Mock()
+        cache.run_script.side_effect = [[['4-2-2-2:8:52,65', '1', '4-2-2-2:8:55,63', '1', '4-2-2-2:9:55,63', '1']], 1]
+        with patch.object(market, '_cache', cache):
+            self.assertEqual(market.claim_refresh()['profile'], '4-2-2-2:8:')
+
     def test_snapshot_reuses_exact_pages_only_for_the_complete_fresh_catalog(self):
         profile = market.market_profile('4-2-2-2', 8, [65, 52])
         self.assertEqual(profile.key, '4-2-2-2:8:52,65')
@@ -52,6 +58,23 @@ class AttackMarketTest(unittest.TestCase):
             job = attack_search.start_search(budget=100)
             self.assertEqual(job['status'], 'complete')
             self.assertEqual(write.call_args.kwargs['ttl_sec'], 10)
+
+    def test_base_snapshot_loads_only_missing_trait_pages_from_redis(self):
+        profile = market.market_profile('4-2-2-2', 8, [52])
+        base, trait = profile.queries([10])
+        base_page = {'cards': [], 'limit_reached': True}
+        trait_page = {'cards': [], 'limit_reached': False}
+        cache = Mock(redis_enabled=True)
+        trait_key = player_datacenter._attack_card_key(*trait)
+        cache.get_many_json.return_value = {trait_key: trait_page}
+        prepared = {player_datacenter._attack_card_key(*base): base_page}
+        with (patch.object(player_datacenter, '_cache', cache),
+              patch.object(player_datacenter, '_fetch_attack_cards') as fetch,
+              player_datacenter.attack_card_batch([base, trait], prepared=prepared)):
+            self.assertEqual(player_datacenter.attack_cards(*base), base_page)
+            self.assertEqual(player_datacenter.attack_cards(*trait), trait_page)
+        cache.get_many_json.assert_called_once_with([trait_key])
+        fetch.assert_not_called()
 
     def test_explicit_search_submissions_count_even_when_the_result_is_cached(self):
         cache = attack_search.CacheClient()

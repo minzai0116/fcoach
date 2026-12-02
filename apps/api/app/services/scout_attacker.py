@@ -25,11 +25,15 @@ _FINISH_REQUEST = re.compile(r'(?:마무리|골결(?:정력)?|결정력)(?:이|�
                              r'|골(?:을)?잘넣')
 _OTHER_TOPIC = re.compile(r'훈련코치|전술|패치|시세|가격|팀컬러추천|공격진|교체|보강|업글')
 _GENERAL = re.compile(r'일반(?:추천|기준|으로)|기록없이|스타일빼고|지표빼고')
-_OPEN_TEAM = re.compile(r'(?:팀컬러|팀케미)(?:는|를|도)?(?:상관없|아무거나|전체)')
+_TEAM_SCOPE = r'팀(?:컬러|[캐케]미)'
+_HOME_TEAM = re.compile(rf'(?:내|우리){_TEAM_SCOPE}(?:안)?(?:에서만|내에서|안에서|만|로만|유지|에서)')
+_OPEN_TEAM = re.compile(rf'{_TEAM_SCOPE}(?:는|를|도)?(?:상관없|아무거나|전체)|(?:전체|모든){_TEAM_SCOPE}')
 _BASE_ROLES = tuple(dict.fromkeys(chain.from_iterable(SLOTS.values())))
 _POOL = ThreadPoolExecutor(max_workers=8)
 _SHORTLIST = 16
 _MIN_OVR = 120
+_MAX_COLORS = 6
+_HOME_PRIORITY = 2
 
 _FINISH = (('골 결정력', 4), ('위치 선정', 3), ('침착성', 2), ('슛 파워', 1), ('볼 컨트롤', 1))
 _LINK = (('짧은 패스', 3), ('볼 컨트롤', 3), ('시야', 2), ('골 결정력', 2), ('침착성', 1))
@@ -56,7 +60,7 @@ def attacker_request(message: str) -> bool:
 
 def attacker_followup(message: str) -> bool:
     text = normalized(message)
-    if personal_request(message) or _GENERAL.search(text) or _OPEN_TEAM.search(text):
+    if personal_request(message) or _GENERAL.search(text) or _OPEN_TEAM.search(text) or _HOME_TEAM.search(text):
         return True
     if _OTHER_TOPIC.search(text):
         return False
@@ -130,6 +134,10 @@ def attacker_answer(message: str, profile: dict, previous: dict | None, feed_col
     if error := read_grades(message, settings):
         return settings, {'answer': error}
     settings.pop('allow_11_fallback', None)
+    if _OPEN_TEAM.search(text):
+        settings.update(team_scope='open', color_ids=[], team_query='')
+    elif _HOME_TEAM.search(text):
+        settings.update(team_scope='home', color_ids=[], team_query='')
     position = settings.get('position', 'ST')
     focus = _focus(profile, position, settings.get('personal', False), settings.get('priority'))
     if not focus or not settings.get('budget'):
@@ -149,19 +157,25 @@ def attacker_answer(message: str, profile: dict, previous: dict | None, feed_col
         named, removed = team_filters(settings.pop('team_query', ''), catalog['colors'])
     else:
         settings.pop('team_query', None)
-    open_team = bool(_OPEN_TEAM.search(text))
     excluded = (set(settings.get('excluded_colors', ())) - named) | removed
-    selected = (named or set(settings.get('color_ids', ()))) - excluded if not open_team else set()
-    if len(selected) > 6:
+    selected = (named or set(settings.get('color_ids', ()))) - excluded
+    if len(selected) > _MAX_COLORS:
         return settings, {'answer': '비교할 소속 팀컬러를 여섯 곳 이내로 골라주세요.'}
-    settings.update(color_ids=sorted(selected), excluded_colors=sorted(excluded), open_team=open_team or settings.get('open_team', False))
+    settings.update(color_ids=sorted(selected), excluded_colors=sorted(excluded))
     if selected:
         colors, scope = sorted(selected), '요청한 팀컬러'
     else:
-        home = [] if settings['open_team'] or excluded else [key for key in feed_colors() if key in teams]
-        colors = list(dict.fromkeys(key for key in (home or [*popular_team_colors(), *catalog['defaults']])
-                                    if key in teams and key not in excluded))[:6]
-        scope = '내 스쿼드 소속 팀컬러' if home else '인기 팀컬러'
+        team_scope = settings.get('team_scope', 'open' if settings.get('open_team') else 'mixed')
+        home = [] if team_scope == 'open' else list(dict.fromkeys(key for key in feed_colors() if key in teams and key not in excluded))
+        if team_scope == 'home':
+            if not home:
+                return settings, {'answer': '내 스쿼드를 연결하거나, 추천받을 팀 이름을 알려주세요. “레알 공격수”처럼 적을 수 있어요.'}
+            colors, scope = home[:_MAX_COLORS], '내 스쿼드 소속 팀컬러'
+        else:
+            outside = (key for key in (*popular_team_colors(), *catalog['defaults'], *teams) if key in teams and key not in excluded and key not in home)
+            colors = list(dict.fromkeys((*home[:_HOME_PRIORITY], *outside)))[:_MAX_COLORS]
+            scope = ('내 팀과 다른 팀컬러' if home and any(key not in home for key in colors)
+                     else '내 스쿼드 소속 팀컬러' if home else '인기 팀컬러')
     if not colors:
         return settings, {'answer': '조건에 맞는 소속 팀컬러를 확인하지 못했어요. 팀 이름을 하나 적어주세요.'}
     label, stats, traits, basis = focus

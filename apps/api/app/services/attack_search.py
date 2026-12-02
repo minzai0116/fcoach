@@ -57,14 +57,13 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     digest = sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     signature = f'attack-search:v7:settings:{digest}'
 
-    def track(job, *, is_new=False):
+    def track(job):
         if tracking_id is not None and job['status'] == 'searching':
             _cache.set_json(_tracking_key(tracking_id), job['id'], ttl_sec=_JOB_TTL)
-        if is_new or job['status'] == 'complete':
-            profile = market_profile(settings.get('formation', DEFAULT_FORMATION), settings.get('grade', 8),
-                                     settings.get('trait_codes'))
-            if profile is not None:
-                record_interest(profile)
+        profile = market_profile(settings.get('formation', DEFAULT_FORMATION), settings.get('grade', 8),
+                                 settings.get('trait_codes'))
+        if profile is not None:
+            record_interest(profile)
         return job
 
     if job := _matching_job(signature):
@@ -112,7 +111,7 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
 
     update()
     _cache.set_json(signature, search_id, ttl_sec=_JOB_TTL)
-    track(view, is_new=True)
+    track(view)
     if os.getenv('VERCEL') == '1':
         # Keep long-running work inside a live invocation; other instances can read progress from Redis.
         return run()

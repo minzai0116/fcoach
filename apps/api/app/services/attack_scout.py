@@ -357,9 +357,7 @@ def _fill_trait_origins(lineups, deferred, trait, grade, positions, prepared):
     for lineup in lineups:
         if lineup['id'] in deferred:
             by_color.setdefault(lineup['id'], []).extend(lineup['players'])
-    if prepared is None:
-        return _read_trait_origins(by_color, trait, grade, positions)
-    with attack_card_batch([], prepared=prepared):
+    with attack_card_batch([(color_id, grade, positions, trait) for color_id in by_color], prepared=prepared):
         return _read_trait_origins(by_color, trait, grade, positions)
 
 
@@ -425,6 +423,8 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
         progress(0, len(ids))
     profile = market_profile(formation, grade, traits) if wide and allow_market_snapshot else None
     market = read_snapshot(profile, list(index)) if profile else None
+    if market is None and profile and profile.traits:
+        market = read_snapshot(profile.base(), list(index))
     prepared = market[0] if market else None
     with attack_card_batch([(color_id, grade, positions, trait) for color_id in ids for trait in (None, *traits)],
                            prepared=prepared):

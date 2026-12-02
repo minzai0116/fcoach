@@ -20,7 +20,7 @@ _MAX_DECOMPRESSED = 32_000_000
 _PRICE_TTL = 300
 _MIN_LIFE = 15
 # Leave time for the minute-by-minute Mac poll and a full source refresh inside the price TTL.
-_INTERVAL = 195
+_INTERVAL = 165
 _DAILY_LIMIT = 16
 _DAILY_READ_BYTES = 80_000_000
 _BUCKET_SECONDS = 300
@@ -78,6 +78,9 @@ class MarketProfile:
     def key(self) -> str:
         return f'{self.formation}:{self.grade}:{",".join(map(str, self.traits))}'
 
+    def base(self) -> 'MarketProfile':
+        return MarketProfile(self.formation, self.grade, ())
+
     def queries(self, color_ids: list[int]):
         from app.services.attack_scout import FORMATIONS
 
@@ -134,6 +137,17 @@ def claim_refresh() -> dict | None:
         scores.update({key: int(count) for key, count in zip(rows[::2], rows[1::2])})
     if not scores:
         return None
+    shared = Counter()
+    strongest = Counter()
+    for key, count in scores.items():
+        base, _, _ = key.rpartition(':')
+        base += ':'
+        shared[base] += count
+        strongest[base] = max(strongest[base], count)
+    # Different trait requests can share the same unfiltered market pages.
+    for base, count in shared.items():
+        if count >= _MIN_INTEREST and (strongest[base] < _MIN_INTEREST or count - strongest[base] >= _MIN_INTEREST):
+            scores[base] = count
     key, count = scores.most_common(1)[0]
     if count < _MIN_INTEREST:
         return None
