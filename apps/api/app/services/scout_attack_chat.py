@@ -32,7 +32,7 @@ def team_color_question(message: str) -> bool:
 
 
 def prefers_gold_grades(message: str) -> bool:
-    return '금카' in normalized(message) and not (_GRADE.search(message) or _RANGE.search(message))
+    return bool(re.search(r'(?<!백)금카', normalized(message)) and not (_GRADE.search(message) or _RANGE.search(message)))
 
 
 def parse_budget(text: str) -> int | None:

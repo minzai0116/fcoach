@@ -15,6 +15,19 @@ def _card(sp_id, price, **positions):
 
 
 class ScoutAttackerTest(TestCase):
+    def test_community_platinum_striker_request_uses_11_and_explicit_affiliation(self):
+        inter = {'id': 1006, 'name': '롬바르디아 FC'}
+        catalog = {'colors': [inter, _MADRID], 'defaults': [1018]}
+        with (patch.object(scout_attacker, 'comparison_colors', return_value=catalog),
+              patch.object(scout_attacker, '_recommend', return_value=([{'sp_id': 1}], False)) as recommend,
+              patch.object(scout_coach, '_ask_model') as model):
+            result = scout_coach.answer(None, None, '41억으로 살 수 있는 인테르 최고의 백금카 공격수는?')
+        picks = result['attacker_recommendation']
+        self.assertEqual((picks['grade'], picks['max_grade'], picks['budget_bp']), (11, 11, '4100000000'))
+        self.assertEqual(picks['colors'], [inter['name']])
+        self.assertEqual(recommend.call_args.args[0], [inter['id']])
+        model.assert_not_called()
+
     def test_connected_feed_can_recommend_other_teams_and_respects_explicit_scope(self):
         owned = _card(100001241, 1_100_000_000, ST=140)
         outside = _card(100001242, 2_400_000_000, ST=144)

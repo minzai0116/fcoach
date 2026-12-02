@@ -62,6 +62,8 @@ _MAINTENANCE_SUMMARIES = {
 }
 _MAINTENANCE_DATE = re.compile(r'(\d{1,2})/(\d{1,2})\s*\([^)]*\)\s*정기\s*점검')
 _GAMEPLAY = re.compile(r'게임\s*플레이|밸런스', re.I)
+_PASS_RECEIVER = re.compile(r'패스리시버|패스미스|패스삑|패스방향이상')
+_PATCH_ACTION = re.compile(r'패치|업데이트|언제|개선|수정|고쳐|고치|오류')
 
 
 def _official_page(url: str, params: dict | None = None) -> BeautifulSoup | None:
@@ -148,6 +150,30 @@ def _recent_updates() -> list[dict]:
     if results:
         _cache.set_json(key, results, ttl_sec=900)
     return results
+
+
+def gameplay_announcement(message: str, *, today: date | None = None) -> dict | None:
+    text = normalized(message)
+    period = _PERIOD.search(message)
+    year = int(period[1]) if period and period[1] else None
+    if period and (int(period[2]) != 12 or year not in (None, 26, 2026)):
+        return None
+    receiver_question = (_PASS_RECEIVER.search(text) and _PATCH_ACTION.search(text)
+                         and not re.search(r'내(?:경기|패스)|경기기록', text))
+    december_patch = _GAMEPLAY.search(message) and ('12월' in text or re.search(r'12\s*/\s*10', message))
+    if not (receiver_question or december_patch):
+        return None
+    if year is None and not date(2026, 11, 30) <= (today or datetime.now(ZoneInfo('Asia/Seoul')).date()) < date(2027, 1, 1):
+        return None
+    return {
+        'answer': (
+            '11월 30일 공식 공지는 PC의 패스 리시버 개선을 2026년 12월 10일 업데이트에 반영할 예정이라고 안내했어요.\n\n'
+            '• 일반 땅볼 패스(S)와 드리븐 땅볼 패스(Z+S)에서 입력 방향을 더 크게 반영해요. '
+            '일반 패스는 낮은 게이지에서 먼 선수가 선택되는 경우를 줄이고, 같은 게이지에서는 Z+S가 조금 더 먼 선수를 선택하도록 조정해요.\n'
+            '• 패스 리시버 결정 옵션 7~9에서는 패스 동작이 시작된 뒤 받는 선수를 정하도록 수정할 예정이에요.'
+        ),
+        'sources': [{'title': '넥슨 12월 게임 플레이 밸런스 조정 · 패스 리시버', 'url': f'{_BASE}/news/notice/view?n4ArticleSN=6286'}],
+    }
 
 
 def patch_answer(message: str, codes: set[int]) -> dict:

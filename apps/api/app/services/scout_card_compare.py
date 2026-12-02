@@ -17,9 +17,9 @@ from app.services.scout_team_names import mentions_common_team, team_mentions
 _POOL = ThreadPoolExecutor(max_workers=4)
 _PRICE_POOL = ThreadPoolExecutor(max_workers=4)
 _VERSUS = re.compile(r'\s*(?:(?<![a-z])(?:versus|vs)(?![a-z])|(?<=[강카])vs)\.?\s*', re.I)
-_SEPARATOR = re.compile(r'(?<=[가-힣0-9])(?:이랑|랑|하고|와|과)\s+|(?<=[강카])(?:이랑|랑)\s*|\s+대\s+', re.I)
+_SEPARATOR = re.compile(r'(?<=[가-힣a-z0-9])(?:이랑|랑|하고|와|과)\s+|(?<=[강카])(?:이랑|랑)\s*|\s+대\s+', re.I)
 _GRADE = re.compile(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)(?!드)|\+\s*(1[0-3]|[1-9])(?!\d)|(?<!백)([금은])카')
-_CHOOSE = re.compile(r'비교|(?:뭐|머)\s*(?:가|씀|쓰|쓸)|나은|낫나|어떤|추천|누구|고민|골라|택\s*1')
+_CHOOSE = re.compile(r'비교|차이|(?:뭐|머)\s*(?:가|씀|쓰|쓸)|나은|낫나|어떤|추천|누구|고민|골라|택\s*1')
 _SEASON_LABELS = {'UCL': ('챔스', '챔'), 'TS': ('토츠',), 'TOTS': ('토츠',), 'TOTY': ('토티',)}
 _NUMERIC_GRADE = r'(?:1[0-3]|[1-9])\s*(?:강|카)(?!드)'
 _SEASON_END = rf'(?=$|[^a-z0-9]|{_NUMERIC_GRADE})'
@@ -96,7 +96,8 @@ def _season_codes() -> dict[str, tuple[int, ...]]:
     extras = {'모먼트': codes.get('ICONTM', ()), '귀속모먼트': codes.get('ICONTM_B', ()),
               '교불모먼트': codes.get('ICONTM_B', ()), 'ICON TM': codes.get('ICONTM', ()),
               'FSL': (*codes.get('25FSL', ()), *codes.get('26FSL', ())),
-              'UP': codes.get('26UP', ()), '구UP': codes.get('UP', ()), '구 UP': codes.get('UP', ())}
+              'UP': codes.get('26UP', ()), '구UP': codes.get('UP', ()), '구 UP': codes.get('UP', ()),
+              'KB': codes.get('26KB', ())}
     for code, ids in codes.items():
         if match := re.fullmatch(r'(\d{2})(UCL|TS|TOTS|TOTY)', code):
             for alias in _SEASON_LABELS[match[2]]:

@@ -8,7 +8,7 @@ from app.services.scout_notices import normalized
 
 _TEAM_ALIASES = {
     '맨체스터 유나이티드': ('맨유', '맨 utd', '맨유나이티드', '맹구', 'man utd'),
-    '맨체스터 시티': ('맨시티', '맨체스터시티', '맹시티', 'man city'),
+    '맨체스터 시티': ('맨시티', '맨체스터시티', '맹시티', 'man city', '시티'),
     'FC 바르셀로나': ('바르셀로나', '바르샤', '바르사', 'barça', 'barca'),
     '레알 마드리드': ('레알', 'real madrid'),
     '아틀레티코 마드리드': ('아틀레티코', '꼬마', 'ATM', 'AT 마드리드'),

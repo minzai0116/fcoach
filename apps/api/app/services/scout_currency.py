@@ -15,6 +15,7 @@ MILEAGE_GUIDE = f'{NEXON}/news/notice/view?n4ArticleSN=6073'
 COACH_GUIDE = f'{NEXON}/news/guide/view?n4articlesn=156'
 COIN_GUIDE = f'{EVENTS}/agent/reward/261029CSTU'
 TOKEN_GUIDE = f'{EVENTS}/261029/s/EVOClassRewards'
+EVO_SCHEDULE = f'{NEXON}/news/notice/view?n4ArticleSN=6385'
 CURRENCY_ALIASES = {
     'fc': 'FC', '에프씨': 'FC', '에프시': 'FC', 'mc': 'MC', '엠씨': 'MC', '엠시': 'MC',
     'mp': 'MP', '마일리지': 'MP', 'bp': 'BP', '비피': 'BP', 'cp': 'CP', '씨피': 'CP',
@@ -103,8 +104,18 @@ _CURRENCY_GUIDE = {
 }
 
 
-def currency_answer(message: str) -> dict | None:
+def currency_answer(message: str, *, now: datetime | None = None) -> dict | None:
     text = normalized(message)
+    if (re.search(r'evo|에보|dna토큰', text)
+            and re.search(r'교환|반환|토큰|워크퍼밋', text)
+            and re.search(r'언제|기간|기한|마감|끝나|종료|며칠|까지|일정', text)
+            and ('2026년' in text or _date('2026-11-24') <= (now or datetime.now(KST)) < _date('2027-01-01'))):
+        return _reply(
+            '공식 공지에서 EVO 선수 교환·반환 마감은 2026년 12월 10일 정기점검 전으로 앞당겨졌어요. '
+            'DNA 토큰 획득과 EVO 워크 퍼밋 판매도 같은 시점까지예요. '
+            '이미 얻은 토큰으로 DNA 토큰 상점을 이용하는 기한은 12월 17일 정기점검 전이에요.',
+            ('넥슨 EVO 선수 교환·반환 일정 변경 공지', EVO_SCHEDULE),
+        )
     if not re.search(r'재화|뭐|무슨|어디|어떻게|어떻|쓰는|쓰임|용도|받|얻|획득|사용|차이|초기화|모아|모으|모을|교환|바꿀|바꾸|충전|적립|효율|살까', text):
         return None
     if re.search(r'선수추천|공격진|스쿼드|보강|전술|패치|강화단계|시즌|클래스', text) or re.search(r'\bvs\b', message, re.I):

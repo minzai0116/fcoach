@@ -4,11 +4,34 @@ from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 
-from app.services import scout_notices
+from app.services import scout_coach, scout_currency, scout_notices
 from app.services.cache import CacheClient
 
 
 class ScoutNoticeTests(TestCase):
+    def test_december_receiver_announcement_is_source_backed_and_preserves_recent_patch_routing(self):
+        today = date(2026, 12, 2)
+        with (patch.object(scout_coach, 'gameplay_announcement',
+                           side_effect=lambda message: scout_notices.gameplay_announcement(message, today=today)),
+              patch.object(scout_coach, '_ask_model') as model,
+              patch.object(scout_coach, 'patch_answer', return_value={'answer': '최근 정기점검'}) as recent):
+            reply = scout_coach.answer(None, None, '패스 삑사리 언제 패치됨?')
+            self.assertIn('12월 10일 업데이트에 반영할 예정', reply['answer'])
+            self.assertIn('옵션 7~9', reply['answer'])
+            self.assertTrue(reply['sources'][0]['url'].endswith('6286'))
+            recent.assert_not_called()
+            self.assertEqual(scout_coach.answer(None, None, '최근 패치 알려줘')['answer'], '최근 정기점검')
+            model.assert_not_called()
+        self.assertIsNone(scout_notices.gameplay_announcement('9월 패스 리시버 패치', today=today))
+        self.assertIsNone(scout_notices.gameplay_announcement('12월 게임플레이 패치', today=date(2027, 12, 2)))
+
+    def test_evo_exchange_and_token_shop_have_separate_deadlines(self):
+        reply = scout_currency.currency_answer('EVO 선수 반환 언제까지야?', now=scout_currency._date('2026-12-02'))
+        self.assertIn('12월 10일 정기점검 전', reply['answer'])
+        self.assertIn('12월 17일 정기점검 전', reply['answer'])
+        self.assertTrue(reply['sources'][0]['url'].endswith('6385'))
+        self.assertIsNone(scout_currency.currency_answer('EVO 선수 반환 언제까지야?', now=scout_currency._date('2027-12-02')))
+
     def test_maintenance_date_checks_completion_and_handles_year_boundary(self):
         today = date(2027, 1, 7)
         self.assertEqual(scout_notices._maintenance_date('12/31(목) 정기점검', today), date(2026, 12, 31))

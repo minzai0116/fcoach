@@ -19,7 +19,7 @@ _POSITIONS = {
 }
 _POSITION = re.compile(r'(?<![a-z0-9])(' + '|'.join(p for p in _POSITIONS if p != 'WING') + r')(?![a-z0-9])', re.I)
 _PERSONAL = re.compile(r'플레이스타일|내(?:경기|플레이|기록|지표)|(?:지표|경기기록)(?:에|를|기준)')
-_SUGGESTION = re.compile(r'추천|골라|누구|뭐(?:쓸|씀|쓸까)|어울리|(?:에)?맞(?:는|춰|을)')
+_SUGGESTION = re.compile(r'추천|골라|누구|최고(?!가)|뭐(?:쓸|씀|쓸까)|어울리|(?:에)?맞(?:는|춰|을)')
 _ATTACKER = re.compile(r'(?:중앙|측면)?\s*공격수|스트라이커|원톱|격수|톱|윙어|윙\s*포워드|(?:왼쪽|오른쪽)?\s*윙|공미')
 _FINISH_REQUEST = re.compile(r'(?:마무리|골결(?:정력)?|결정력)(?:이|가|을|를)?(?:좋|높|우선|위주|강|뛰어|중심|(?:으)?로$)'
                              r'|골(?:을)?잘넣')
@@ -131,6 +131,8 @@ def attacker_answer(message: str, profile: dict, previous: dict | None, feed_col
         settings['priority'] = 'finish'
     if budget := parse_budget(message):
         settings['budget'] = budget
+    if '백금' in text:
+        settings.update(grade=11, max_grade=11)
     if error := read_grades(message, settings):
         return settings, {'answer': error}
     settings.pop('allow_11_fallback', None)

@@ -96,11 +96,39 @@ class ScoutLanguageTest(TestCase):
             for question, expected in (
                 ('5만 현질하면 열쇠샵이랑 빠찡코 뭐가 나음?', ('KRW', 50_000)),
                 ('5만 FC 현질로 생겼는데 뭘 삼?', ('FC', 50_000)),
+                ('21000fc 정도 있는데 어디 쓰는 게 좋아요?', ('FC', 21_000)),
+                ('70000fc 어디 쓰는게 베스트인가요?', ('FC', 70_000)),
                 ('5만 현질이랑 기존 5500fc는?', None),
                 ('14900 패키지 현질 효율?', None),
             ):
                 with self.subTest(question=question):
                     self.assertEqual(scout_coach.answer(None, None, question)['answer'], str(expected))
+
+    def test_community_uncapitalized_season_comparison_and_kb_alias(self):
+        catalog = {877224232: '니콜로 바렐라', 870224232: '니콜로 바렐라',
+                   879196449: '주민규', 876196449: '주민규'}
+        metadata = {877: {'image': '/UC.png'}, 870: {'image': '/SPT.png'},
+                    879: {'image': '/26KB.png'}, 876: {'image': '/25KB.png'}}
+        with (patch.object(scout_card_compare, '_season_meta_map', return_value=metadata),
+              patch.object(scout_card_compare.player_name_catalog, 'get', return_value=catalog),
+              patch.object(scout_coach, '_ask_model') as model):
+            initial = scout_coach.answer(None, None, '바렐라 uc랑 spt차이큰가요?')
+            self.assertIn('UC·SPT 각각 몇 강', initial['answer'])
+            self.assertEqual(scout_card_compare._card_refs('바렐라 uc 10카랑 spt 11카 차이')[0],
+                             [(877224232, 10), (870224232, 11)])
+            self.assertEqual(scout_card_compare.single_card_ref('kb주민규10카'), (879196449, 10))
+            self.assertEqual(scout_card_compare.single_card_ref('25kb주민규10카'), (876196449, 10))
+            model.assert_not_called()
+
+    def test_market_order_shorthand_explains_the_side_without_inventing_a_cause(self):
+        with patch.object(scout_coach, '_ask_model') as model:
+            sale = scout_coach.answer(None, None, '26UP 페드루 네투 8카 왜 갑자기 하한쌓임?')
+            buy = scout_coach.answer(None, None, '10카 상한가에 쌓이는 거 뭐야?')
+            self.assertIn('하한가에 판매 주문', sale['answer'])
+            self.assertIn('상한가에 구매 주문', buy['answer'])
+            self.assertIn('거래와 주문 내역', sale['answer'])
+            self.assertTrue(sale['sources'][0]['url'].endswith('5307'))
+            model.assert_not_called()
 
     def test_compact_comparison_resolves_season_aliases_and_preserves_explicit_grades(self):
         catalog = {777000001: '마르코 반바스텐', 778000001: '마르코 반바스텐'}

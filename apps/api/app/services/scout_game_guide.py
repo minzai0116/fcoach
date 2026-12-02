@@ -19,6 +19,7 @@ _TEAM_COLOR = ('넥슨 데이터센터 팀컬러별 발동 조건', f'{_NEXON}/d
 _ENHANCE = ('넥슨 강화 부스트 도우미 안내', f'{_NEXON}/news/guide/view?n4articlesn=21')
 _ENHANCE_ODDS = ('넥슨 강화 성공·복구 확률 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=5106')
 _TRANSFER_FEE = ('넥슨 이적시장 수수료 할인 쿠폰 안내', f'{_NEXON}/news/guide/view?n4articlesn=95')
+_MARKET_ORDERS = ('넥슨 이적시장 기준가·거래 주문 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=5307')
 
 # 별칭과 설명은 공식 조건표 및 가이드의 항목 단위로 관리한다.
 _TRAINING = (
@@ -175,6 +176,13 @@ def guide_answer(message: str) -> dict | None:
         return _answer('강화 성공률은 등급별 기본 확률에 부스트 게이지 비율을 곱해 계산해요. 올리려는 강화 단계나 시작·목표 단계를 알려주세요.', _ENHANCE_ODDS)
     if re.search(r'강화부스트|강화실패|강화확정성공권|강화등급보호', text):
         return _answer('선수 강화는 재료 카드를 넣어 부스트를 채운 뒤 시도해요. 일반 강화는 단계별 성공률이 적용되고, 강화 확정 성공권은 사용 가능한 구간에서 부스트를 모두 채운 상태로 쓰면 성공해요. 실패 후 복구 확률도 공식 공지에서 확인할 수 있어요.', _HANDBOOK, _ENHANCE_ODDS)
+    market_limit = re.search(r'(하한|상한)(?:가)?(?:에|이)?(?:쌓|매물)', text)
+    if market_limit and not re.search(r'\bvs\b', message, re.I):
+        limit = market_limit[1]
+        order = '판매' if limit == '하한' else '구매'
+        return _answer(f'“{limit}이 쌓였다”는 말은 보통 {limit}가에 {order} 주문이 많이 대기 중이라는 뜻이에요. '
+                       '인게임 이적시장에서 같은 시즌·강화의 구매·판매 주문과 최근 거래가를 함께 확인하세요. '
+                       '특정 카드에서 주문이 갑자기 늘어난 이유를 판단하려면 그 카드의 거래와 주문 내역이 필요해요.', _MARKET_ORDERS)
     if re.search(r'이적시장|수수료쿠폰|즉시판매|즉시구매', text) and not re.search(r'시세|지금가격|얼마', text):
         if '수수료' in text or '쿠폰' in text:
             return _answer('수수료 할인 쿠폰은 이적시장 판매 대금을 받을 때 적용할 수 있어요. 사용할 수 있는 쿠폰과 할인 적용 후 실수령 BP는 대금 수령 화면에서 확인하세요.', _TRANSFER_FEE)
