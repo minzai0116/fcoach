@@ -11,7 +11,7 @@ from app.services.attack_market import market_profile, read_snapshot
 from app.services.attack_timing import measure, profile_attack, submit_profiled
 from app.services.feed_features import GOLD_TRAIT_CODES, labels
 from app.services.player_datacenter import (
-    DatacenterError, affiliation_colors, attack_card_batch, attack_cards, attack_ranker_counts, attack_ranker_pick_rates,
+    DatacenterError, affiliation_colors, attack_card_batch, attack_cards, attack_ranker_counts, attack_ranker_pick_rates, card_ability,
     is_recruitable_card, popular_team_colors,
 )
 from app.services.scout_price import format_bp
@@ -39,12 +39,14 @@ SLOTS = {
     'RM': ('RM', 'RW'),
 }
 _FRONT_THREE = {'LW': ('LW', 'LM'), 'ST': ('ST', 'CF'), 'RW': ('RW', 'RM')}
+WING_SLOTS = frozenset(('LM', 'RM', 'LW', 'RW', 'LAM', 'RAM'))
 FORMATIONS = {
     DEFAULT_FORMATION: SLOTS,
     '4-1-2-3': _FRONT_THREE,
     '4-3-3': _FRONT_THREE,
     '4-2-1-3': {**_FRONT_THREE, 'CAM': ('CAM',)},
     '4-2-3-1': {'ST': ('ST', 'CF'), 'LAM': ('LAM', 'LW', 'LM'), 'CAM': ('CAM',), 'RAM': ('RAM', 'RW', 'RM')},
+    '4-2-2-1-1': {'LM': SLOTS['LM'], 'CAM': ('CAM', 'CF'), 'ST': _FRONT_THREE['ST'], 'RM': SLOTS['RM']},
 }
 # Team jobs can wait for data without occupying a worker in the shared request pool.
 _team_pool = ThreadPoolExecutor(max_workers=24)
@@ -272,7 +274,8 @@ def _budget_upgrade(result: tuple[tuple, dict[str, Option]], pools: dict[str, li
     return None
 
 
-def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, preferred, allow_11_fallback, wide):
+def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, preferred, allow_11_fallback, wide,
+               wing_min_weak_foot=0, wing_dual_traits=False):
     base = submit_profiled(_card_pool, attack_cards, color_id, grade, positions, None).result()
     limit_reached = bool(base.get('limit_reached'))
     search_max = 11 if allow_11_fallback else max_grade
@@ -304,14 +307,23 @@ def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, pre
             intrinsic.setdefault(card_id, set()).add(trait)
     eligible = [({**card, 'bp': price}, level, frozenset(intrinsic.get(card_id, ())))
                 for card_id, (card, prices) in affordable.items() for level, price in prices]
-    pools = {role: [option for card, level, owned in eligible
-                    if (option := _option(card, role, level, preferred, owned, slots, traits=traits, base_grade=grade)) is not None]
-             for role in slots}
+    pools = {}
+    for role in slots:
+        wing = role in WING_SLOTS
+        role_traits = traits if wing or not wing_dual_traits else ()
+        min_foot = wing_min_weak_foot if wing else 0
+        pools[role] = [
+            option for card, level, owned in eligible
+            if (not min_foot or _weak_foot(card) >= min_foot)
+            and (option := _option(card, role, level, preferred, owned, slots, traits=role_traits, base_grade=grade)) is not None
+            and (not (wing and wing_dual_traits) or option.score[2])
+        ]
     active_pools = ({slot: [option for option in options if option.grade <= max_grade] for slot, options in pools.items()}
                     if allow_11_fallback else pools)
     result = _best_lineup(active_pools, budget)
     if allow_11_fallback:
-        ideal = (len(slots) if traits else 0, len(slots) if preferred is not None else 0, len(slots) if len(traits) == 2 else 0)
+        trait_slots = len(WING_SLOTS.intersection(slots)) if wing_dual_traits else len(slots)
+        ideal = (trait_slots if traits else 0, trait_slots if preferred is not None else 0, trait_slots if len(traits) == 2 else 0)
         if (not result or result[0][:3] < ideal) and any(option.grade == 11 for options in pools.values() for option in options):
             fallback = _best_lineup(pools, budget)
             if fallback and (not result or fallback[0][:3] > result[0][:3]):
@@ -322,7 +334,8 @@ def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, pre
         budget_upgrade = {'previous_bp': str(previous[-2]), 'previous_total_overall': previous[5],
                           'previous_lowest_overall': previous[-3]}
         result, active_pools = stronger, pools
-    upgrade = _weak_slot_upgrade(result[1], active_pools, budget, result[0][-2], result[0][2]) if result and len(traits) == 2 else None
+    upgrade = (_weak_slot_upgrade(result[1], active_pools, budget, result[0][-2], result[0][2])
+               if result and len(traits) == 2 and not wing_dual_traits else None)
     value = None
     if wide and result and result[0][-2] * 100 < budget * _VALUE_BUDGET_PERCENT:
         target = max(_MIN_VALUE_OVR, result[0][-3] - 5)
@@ -337,6 +350,42 @@ def _scan_team(color_id, grade, max_grade, budget, positions, slots, traits, pre
                 value = variant
                 break
     return len(eligible), result, upgrade, budget_upgrade, value, limit_reached, defer_traits
+
+
+def _weak_foot(card: dict) -> int:
+    feet = card.get('feet') or {}
+    return min(feet.get('left_foot') or 0, feet.get('right_foot') or 0)
+
+
+def _crossing_stats(lineups: list[dict]) -> None:
+    keys = {(p['sp_id'], p['grade']) for lineup in lineups for p in lineup['players']
+             if p['slot'] in WING_SLOTS or p['slot'] == 'ST'}
+    pending = {key: submit_profiled(_card_pool, card_ability, *key) for key in keys}
+    attributes = {}
+    for key, future in pending.items():
+        try:
+            attributes[key] = future.result()['attributes']
+        except DatacenterError:
+            continue
+    for lineup in lineups:
+        for player in lineup['players']:
+            fields = ('크로스', '커브') if player['slot'] in WING_SLOTS else ('헤더', '점프') if player['slot'] == 'ST' else ()
+            stats = attributes.get((player['sp_id'], player['grade']), {})
+            if evidence := {field: stats[field] for field in fields if field in stats}:
+                player['role_stats'] = evidence
+
+
+def _rank_crossing_lineups(lineups: list[dict]) -> None:
+    if not lineups:
+        return
+    comparable_ovr = lineups[0]['lowest_overall'] - 2
+
+    def quality(lineup):
+        crossing_chain = [player.get('role_stats', {}).get('헤더' if player['slot'] == 'ST' else '크로스', 0)
+                          for player in lineup['players'] if player['slot'] in WING_SLOTS or player['slot'] == 'ST']
+        return lineup['registered_slots'], min(comparable_ovr, lineup['lowest_overall']), min(crossing_chain, default=0)
+
+    lineups.sort(key=quality, reverse=True)
 
 
 def _lineup_entry(result, slots, traits, color, allow_11_fallback, upgrade=None, budget_upgrade=None):
@@ -386,6 +435,8 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
                      trait_codes: list[int] | None = None, preferred_trait: int | None = None,
                      all_colors: bool = False, allow_11_fallback: bool = False, allow_market_snapshot: bool = True,
                      excluded_color_ids: list[int] | None = None,
+                     wing_min_weak_foot: int = 0, wing_dual_traits: bool = False, crossing: bool = False,
+                     squad_budget: int | None = None, estimated_attack_budget: bool = False,
                      progress: Callable[[int, int], None] | None = None) -> dict:
     started = perf_counter()
     if formation not in FORMATIONS:
@@ -398,6 +449,10 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     traits = tuple(trait_codes) if trait_codes is not None else DEFAULT_TRAITS
     if len(traits) > 2 or len(set(traits)) != len(traits) or any(code not in ATTACK_TRAITS for code in traits):
         raise ValueError('공격진 특성은 서로 다른 필드 선수 특성을 두 개까지 선택해주세요.')
+    if wing_dual_traits and len(traits) != 2:
+        raise ValueError('양쪽 윙에 적용할 특성을 두 개 골라주세요.')
+    if not 0 <= wing_min_weak_foot <= 5 or (squad_budget is not None and squad_budget < budget):
+        raise ValueError('약발 조건과 공격진 예산을 확인해주세요.')
     preferred = preferred_trait if preferred_trait is not None else FOCUS[focus]
     if preferred is not None and preferred not in traits:
         raise ValueError('선택한 특성 중에서 우선순위를 지정해주세요.')
@@ -430,7 +485,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
                            prepared=prepared):
         pending = {
             submit_profiled(_team_pool, _scan_team, color_id, grade, max_grade, budget, positions, slots, traits, preferred,
-                            allow_11_fallback, wide): color_id
+                            allow_11_fallback, wide, wing_min_weak_foot, wing_dual_traits): color_id
             for color_id in ids
         }
         for future in as_completed(pending):
@@ -454,7 +509,10 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     if all(color['status'] == 'unavailable' for color in checked):
         raise DatacenterError('공식 데이터센터에서 비교할 선수 데이터를 불러오지 못했습니다.')
     order = {color_id: idx for idx, color_id in enumerate(ids)}
-    if traits:
+    if wing_dual_traits:
+        rankings.sort(key=lambda entry: (entry[1]['registered_slots'], entry[1]['lowest_overall'], entry[0][4],
+                                          -int(entry[1]['total_bp']), -entry[1]['total_salary']), reverse=True)
+    elif traits:
         rankings.sort(key=lambda entry: (entry[0][:3], not entry[1]['uses_gold_fallback'] or bool(entry[1].get('budget_upgrade')),
                                           entry[0][3:],
                                           -order[entry[1]['id']]), reverse=True)
@@ -490,6 +548,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     origins = (submit_profiled(_team_pool, _fill_trait_origins, (*lineups, *value_lineups), deferred,
                               traits[0], grade, positions, prepared)
                if deferred else None)
+    crossing_stats = (submit_profiled(_team_pool, _crossing_stats, [*lineups, *value_lineups]) if crossing else None)
     players = [player for lineup in (*lineups, *value_lineups) for player in lineup['players']]
     rate_keys = {(player['sp_id'], player['grade'], player['registered_position']) for player in players}
     pick_scope, picks = attack_ranker_pick_rates(rate_keys) if rate_keys else (None, {})
@@ -500,6 +559,9 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
         player['ranker_appearances'] = counts.get(player['sp_id']) if player['ranker_pick'] is None else None
     if origins:
         origins.result()
+    if crossing_stats:
+        crossing_stats.result()
+        _rank_crossing_lineups(lineups)
     timings = {'catalog': round((catalog_ready - started) * 1000),
                'combinations': round((combinations_ready - catalog_ready) * 1000),
                'ranker_and_traits': round((perf_counter() - combinations_ready) * 1000)}
@@ -508,6 +570,11 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
             'traits': [{'code': trait, 'label': labels()['traits'][str(trait)]} for trait in traits],
             'preferred_trait': preferred, 'pick_scope': pick_scope, 'budget_bp': str(budget), 'formation': formation,
             'slot_count': len(slots),
+            **({'wing_min_weak_foot': wing_min_weak_foot} if wing_min_weak_foot else {}),
+            **({'wing_dual_traits': True} if wing_dual_traits else {}),
+            **({'crossing': True} if crossing else {}),
+            **({'squad_budget_bp': str(squad_budget), 'estimated_attack_budget': estimated_attack_budget}
+               if squad_budget is not None else {}),
             'budget_target_percent': _TARGET_BUDGET_PERCENT,
             'excluded_teams': [color['name'] for color in index.values() if color['id'] in excluded],
             'team_scope': 'all' if wide else 'selected' if color_ids is not None else 'daily' if ids == popular[:6] else 'default'}
@@ -520,7 +587,8 @@ def chat_attack_summary(result: dict) -> str:
     lines = [f"{result.get('formation', DEFAULT_FORMATION)} 공격진 {count}명 조합을 찾았어요."]
     for lineup in result['lineups'][:3]:
         players = ', '.join(f"{player['slot']} {player['name']} {player['grade']}강" for player in lineup['players'])
-        coverage = (f"두 특성 동시 {lineup['dual']}/{count}명" if len(result['traits']) == 2 else
+        coverage = ('양쪽 윙 두 특성 동시' if result.get('wing_dual_traits') else
+                    f"두 특성 동시 {lineup['dual']}/{count}명" if len(result['traits']) == 2 else
                     f"{result['traits'][0]['label']} {lineup['covered']}/{count}명" if result['traits'] else
                     f"등록 포지션 {lineup['registered_slots']}/{count}명 · 최저 OVR {lineup['lowest_overall']}")
         lines.append(f"• {lineup['name']} · {coverage} · {format_bp(int(lineup['total_bp']))} · 급여 {lineup['total_salary']}\n{players}")

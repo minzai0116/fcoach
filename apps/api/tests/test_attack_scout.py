@@ -20,6 +20,61 @@ class AttackScoutTest(unittest.TestCase):
         self.pick_rates = self.enterContext(patch.object(scout, 'attack_ranker_pick_rates', return_value=(None, {})))
         self.pick_counts = self.enterContext(patch.object(scout, 'attack_ranker_counts', return_value={}))
 
+    def test_crossing_team_chat_keeps_the_whole_budget_separate_and_supports_followups(self):
+        prompt = ('총 구단가치는 600억 좀 넘을거같고 포메이션은 42211에 주로 크로스 좋아합니다. '
+                  '양쪽 윙 모두 약발4 이상에 두심스스 가능한 밸런스 좋은 팀 어디어디 있을까요?')
+        colors = {'colors': [{'id': 1, 'name': '비교 팀'}], 'defaults': [1]}
+        with (patch.object(scout_attack_chat, 'comparison_colors', return_value=colors),
+              patch.object(scout_coach, 'start_search', return_value={'id': 'wide'}) as search,
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer(None, None, prompt)
+            self.assertEqual(first['attack_search'], {'id': 'wide'})
+            settings = search.call_args.kwargs
+            self.assertEqual((settings['formation'], settings['squad_budget'], settings['budget']),
+                             ('4-2-2-1-1', 60_000_000_000, 24_000_000_000))
+            self.assertTrue(settings['estimated_attack_budget'] and settings['crossing'] and settings['wing_dual_traits'])
+            self.assertIsNone(settings['color_ids'])
+            self.assertEqual((settings['wing_min_weak_foot'], settings['trait_codes']), (4, [scout.HEARTS, scout.SPEED]))
+            narrower = scout_coach.answer(None, None, '그럼 약발5 이상', first['conversation'])
+            self.assertEqual(search.call_args.kwargs['wing_min_weak_foot'], 5)
+            scout_coach.answer(None, None, '그럼 공격진 예산 180억으로', narrower['conversation'])
+            self.assertEqual(search.call_args.kwargs['budget'], 18_000_000_000)
+            self.assertEqual(search.call_args.kwargs['wing_min_weak_foot'], 5)
+            self.assertNotIn('estimated_attack_budget', search.call_args.kwargs)
+            model.assert_not_called()
+
+    def test_both_wings_need_the_requested_weak_foot_and_two_active_traits(self):
+        formation = '4-2-2-1-1'
+        teams = [{'id': 1, 'name': '조건 충족'}, {'id': 2, 'name': '약발 조건 미달'}]
+
+        def wing(pid, role, weak, overall):
+            return {**card(pid, 150, 26, **{role: overall}), 'feet': {'left_foot': weak, 'right_foot': 5}}
+
+        left = wing(100000001, 'LM', 4, 136)
+        right = wing(100000002, 'RM', 4, 137)
+        low_foot = wing(100000003, 'RM', 3, 149)
+        no_intrinsic = wing(100000004, 'RM', 5, 150)
+        center = [card(100000005, 100, 24, CAM=139), card(100000006, 200, 28, ST=138)]
+
+        def fetch(team, grade, positions, trait):
+            rows = {None: [left, low_foot, no_intrinsic, *center],
+                    scout.SPEED: [left], scout.HEARTS: [low_foot]}
+            if team == 1 and trait in (None, scout.HEARTS):
+                rows[trait].append(right)
+            return {'cards': rows[trait], 'limit_reached': False}
+
+        with (patch.object(scout, 'affiliation_colors', return_value=teams),
+              patch.object(scout, 'attack_cards', side_effect=fetch),
+              patch.object(scout, 'card_ability', return_value={'attributes': {'크로스': 142, '커브': 141, '헤더': 147}})):
+            result = scout.recommend_attack(800, 8, 'both', [1, 2], formation,
+                                            wing_min_weak_foot=4, wing_dual_traits=True, crossing=True)
+        lineup, = result['lineups']
+        self.assertEqual([(p['slot'], p['sp_id']) for p in lineup['players']],
+                         [('LM', left['sp_id']), ('CAM', center[0]['sp_id']), ('ST', center[1]['sp_id']), ('RM', right['sp_id'])])
+        self.assertEqual(lineup['dual'], 2)
+        self.assertEqual(lineup['players'][0]['role_stats'], {'크로스': 142, '커브': 141})
+        self.assertEqual(lineup['players'][2]['role_stats'], {'헤더': 147})
+
     def test_blocking_host_reports_live_progress_to_both_matching_requests(self):
         with patch.dict(os.environ, {'VERCEL': '1', 'REDIS_URL': '', 'HABIT_LAB_REQUIRE_SHARED_COACH_STATE': '0'}):
             cache = attack_search.CacheClient()

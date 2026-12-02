@@ -7,6 +7,7 @@ from app.services.attack_scout import ATTACK_TRAITS, DEFAULT_FORMATION, FORMATIO
 from app.services.feed_features import labels
 from app.services.scout_lineup import parse_formation
 from app.services.scout_notices import TRAIT_NAMES, normalized
+from app.services.scout_price import format_bp
 from app.services.scout_team_names import team_mentions, team_name_matches
 
 
@@ -23,11 +24,20 @@ _ALL_COLORS = re.compile(r'비주류|(?:전부|전체|모든)(?:소속)?(?:팀�
 _AUTO_COLORS = re.compile(r'자동팀컬러|(?:팀컬러|팀캐미)(?:는|를|도)?(?:상관없|알아서|자동)')
 _TEAM_CONDITION = re.compile(r'\s*(?:(?:팀\s*(?:컬러|캐미|케미)|[캐케]미)\s*)?(?:(?:를|을|은|는)\s*)?'
                              r'(?:(?P<exclude>빼고|제외|말고)|(?P<benchmark>보다|대비|[과와]\s*비교))')
+_WING_PAIR = re.compile(r'(?:양쪽|양측|좌우|양)윙|윙(?:둘|두명)|(?:lm|lw)(?:과|와|랑)?(?:rm|rw)')
+_MIN_WING_FOOT = re.compile(r'약발(?:이|은)?(?:최소)?([1-5])(?!\d|이하|미만)')
+_TOTAL_BUDGET = re.compile(
+    r'(?:총\s*구단\s*가치|구단\s*가치|(?:전체|총)\s*(?:팀\s*가치|(?:스쿼드\s*)?예산))\s*(?:는|가|를|은|:)?\s*'
+    r'(\d[\d,.]*\s*(?:조(?:\s*\d[\d,.]*\s*억)?|억))'
+)
+_PER_ATTACK_SLOT_PERCENT = 10
 
 
 def team_color_question(message: str) -> bool:
     text = normalized(message)
-    return bool(re.search(r'(?:팀컬러|팀캐미|팀케미).{0,14}(?:추천|골라|어디|뭐가좋|어디가좋|괜찮)', text)
+    team = re.search(r'(?:팀컬러|팀캐미|팀케미).{0,14}(?:추천|골라|어디|뭐가좋|어디가좋|괜찮)', text)
+    wing_team = _WING_PAIR.search(text) and re.search(r'팀(?:으로|이랑|은|이|을)?(?:어디|뭐|추천|찾)|어떤팀', text)
+    return bool((team or wing_team)
                 and not re.search(r'특성팀컬러|강화팀컬러|훈련코치|유지|변경허용|적용조건', text))
 
 
@@ -59,6 +69,8 @@ def attack_followup(message: str) -> bool:
     if re.search(r'시세|얼마|효과|발동|패치|훈련코치|확률|장단점|추천이유|어때|적용돼', text):
         return False
     if _TRAIT_MENTION.search(text) and re.search(r'넣|바꿔|(?:으)?로만|같이|말고|우선', text):
+        return True
+    if _MIN_WING_FOOT.search(text) and re.fullmatch(r'(?:그럼|그러면|이번엔)?(?:양쪽윙|윙)?약발(?:이|은|최소)?[1-5](?:이상|부터)?(?:으로|로|만|다시|추천해줘|은|는)?', text):
         return True
     if _ALL_COLORS.search(text) or _AUTO_COLORS.search(text) or re.fullmatch(
             r'(?:그럼|이번엔)?(?:인기|기본)(?:팀컬러|팀캐미|팀)(?:로|으로)?(?:다시)?', text):
@@ -102,6 +114,25 @@ def read_grades(message: str, settings: dict) -> str | None:
     return None
 
 
+def _attack_budget(message: str, text: str, settings: dict, count: int) -> str | None:
+    if total := _TOTAL_BUDGET.search(message):
+        if squad_budget := parse_budget(total[1]):
+            settings['squad_budget'] = squad_budget
+            settings['budget'] = squad_budget * count * _PER_ATTACK_SLOT_PERCENT // 100
+            settings['estimated_attack_budget'] = True
+        message = message[:total.start()] + ' ' + message[total.end():]
+        text = normalized(message)
+    if _AMOUNT_WORD.search(message):
+        budget = parse_budget(message)
+        if budget is None or re.search(r'\d+(?:조|억)(?:이상|부터|미만|에서|대)', text):
+            return f'공격진 {count}명의 최대 예산을 “1,000억 이하” 또는 “1조 500억”처럼 적어주세요.'
+        if settings.get('squad_budget') and budget > settings['squad_budget']:
+            return f"전체 구단가치 {format_bp(settings['squad_budget'])} 안에서 공격진 예산을 알려주세요."
+        settings['budget'] = budget
+        settings.pop('estimated_attack_budget', None)
+    return None
+
+
 def attack_settings(message: str, previous: dict | None, *, preferred_formation: str | None = None) -> tuple[dict, str | None]:
     choose_color = team_color_question(message)
     defaults = {'grade': 8, 'max_grade': 11} if not previous else {}
@@ -141,6 +172,16 @@ def attack_settings(message: str, previous: dict | None, *, preferred_formation:
         if settings.get('trait_codes') in ([SPEED], [HEARTS]):
             settings.pop('trait_codes')
 
+    wing_pair = bool(_WING_PAIR.search(text))
+    if (wing_pair or settings.get('wing_min_weak_foot') or settings.get('wing_dual_traits')) and (foot := _MIN_WING_FOOT.search(text)):
+        settings['wing_min_weak_foot'] = int(foot[1])
+    if wing_pair and len(requested) == 2:
+        settings['wing_dual_traits'] = True
+    elif len(settings.get('trait_codes') or ()) != 2:
+        settings.pop('wing_dual_traits', None)
+    if wing_pair and re.search(r'크로스|뚝배기|헤딩', text):
+        settings['crossing'] = True
+
     catalog = comparison_colors()
     matches, excluded = team_filters(message, catalog['colors'])
     removed = (set(settings.get('excluded_color_ids', ())) - matches) | excluded
@@ -161,11 +202,8 @@ def attack_settings(message: str, previous: dict | None, *, preferred_formation:
     elif explicit_wide or choose_color or excluded:
         settings['all_colors'] = True
 
-    if _AMOUNT_WORD.search(message):
-        budget = parse_budget(message)
-        if budget is None or re.search(r'\d+(?:조|억)(?:이상|부터|미만|에서|대)', text):
-            return settings, f'공격진 {count}명의 최대 예산을 “1,000억 이하” 또는 “1조 500억”처럼 적어주세요.'
-        settings['budget'] = budget
+    if error := _attack_budget(message, text, settings, count):
+        return settings, error
     if not settings.get('budget'):
         if choose_color:
             return settings, (f"{settings['formation']} 공격진 {count}명에 쓸 총 BP를 알려주세요. "

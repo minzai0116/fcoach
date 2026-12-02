@@ -75,7 +75,9 @@ def settings_followup(message: str, intent: str | None, session: dict, feed_id: 
     if session.get('attack_settings'):
         if intent == 'lineup' and _formation_fragment(message, text):
             return 'attack_compare'
-        if (intent in (None, 'change') or intent == 'attack_compare' and reuse) and attack_followup(message):
+        attack_budget_update = (session['attack_settings'].get('squad_budget')
+                                and re.match(r'(?:그럼|그러면|이번엔)?공격진(?:구매)?예산', text))
+        if (intent in (None, 'change') or intent == 'attack_compare' and (reuse or attack_budget_update)) and attack_followup(message):
             return 'attack_compare'
     if session.get('upgrade_settings') is None or session.get('feed_id') != feed_id:
         return None
