@@ -154,7 +154,10 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
   const unmatched = checked.filter(color => color.status === "no_lineup").length;
   const failed = checked.filter(color => color.status === "unavailable");
   const groups = [{ title: result.team_scope === "all" ? "상위 조합" : "", rows: lineups }];
-  if (result.value_lineups?.length) groups.push({ title: "가성비 조합", rows: result.value_lineups });
+  const lineupKey = (lineup: Lineup) => `${lineup.id}:${lineup.players.map(player => `${player.sp_id}:${player.grade}`).join(",")}`;
+  const shownLineups = new Set(result.crossing ? lineups.map(lineupKey) : []);
+  const valueLineups = result.value_lineups?.filter(lineup => !shownLineups.has(lineupKey(lineup)));
+  if (valueLineups?.length) groups.push({ title: "가성비 조합", rows: valueLineups });
   const traits = result.traits ?? DEFAULT_TRAITS;
   const formation = result.formation ?? FORMATIONS[0];
   const gradeRange = result.max_grade && result.max_grade !== result.grade ? `${result.grade}~${result.max_grade}강` : `${result.grade}강`;
@@ -170,8 +173,8 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
     </div>}
     {!!restrictions && <p className={styles.note}>{restrictions}</p>}
     {result.squad_budget_bp && <p className={styles.note}>
-      구단가치 {priceText(result.squad_budget_bp)} 기준 · 공격진 {priceText(result.budget_bp)}
-      {result.estimated_attack_budget && "을 초기 예산으로 잡았어요. 다른 금액을 말하면 다시 비교할 수 있어요."}
+      구단가치 {priceText(result.squad_budget_bp)} 기준 · {result.estimated_attack_budget ? "초기 공격진 예산" : "공격진 예산"} {priceText(result.budget_bp)}
+      {result.estimated_attack_budget && " · 다른 금액을 말하면 다시 비교할 수 있어요."}
     </p>}
     {!!lineups.length && <p className={styles.note}>{result.crossing
       ? "공격진의 등록 포지션과 최저 OVR을 보고, 비슷한 조합은 양쪽 윙의 크로스와 원톱의 헤더를 비교했어요."
