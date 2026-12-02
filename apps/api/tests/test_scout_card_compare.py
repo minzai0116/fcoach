@@ -60,6 +60,18 @@ class ScoutCardCompareTest(TestCase):
             refined = compare.refine_comparison('FSL 호돈 vs UC 카카', '26FSL 10강')
             self.assertEqual(compare._card_refs(refined)[0], [(868037576, 10), (877138449, 10)])
 
+    def test_up_resolves_to_26up_even_when_the_older_up_season_exists(self):
+        meta = {246: {'image': '/UP.png'}, 878: {'image': '/26UP.png'}, 868: {'image': '/26FSL.png'}}
+        rows = {868230025: '보비 찰턴', 878243014: '브라이언 음뵈모', 246001001: '레거시 선수'}
+        message = '맨유 좌윙 크로스싸개 10카 fsl찰턴 vs up음뵈모'
+        with (patch.object(compare, '_season_meta_map', return_value=meta),
+              patch.object(compare.player_name_catalog, 'get', return_value=rows)):
+            refs, note = compare._card_refs(message)
+            self.assertEqual(refs, [(868230025, 10), (878243014, 10)])
+            self.assertIn('두 카드에 같은 기준', note)
+            self.assertEqual(compare._card_refs(message.replace('up음뵈모', '26UP 음뵈모'))[0], refs)
+            self.assertEqual(compare.single_card_ref('구 UP 레거시 선수 10카'), (246001001, 10))
+
     def test_wrong_team_never_gets_a_recommendation_badge(self):
         cards = [
             {'sp_id': i, 'name': str(i), 'salary': 29 + i, 'overall': 140, 'grade': 8, 'season_code': str(i),

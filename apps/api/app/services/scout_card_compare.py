@@ -95,7 +95,8 @@ def _season_codes() -> dict[str, tuple[int, ...]]:
             codes[code] = (*codes.get(code, ()), season)
     extras = {'모먼트': codes.get('ICONTM', ()), '귀속모먼트': codes.get('ICONTM_B', ()),
               '교불모먼트': codes.get('ICONTM_B', ()), 'ICON TM': codes.get('ICONTM', ()),
-              'FSL': (*codes.get('25FSL', ()), *codes.get('26FSL', ()))}
+              'FSL': (*codes.get('25FSL', ()), *codes.get('26FSL', ())),
+              'UP': codes.get('26UP', ()), '구UP': codes.get('UP', ()), '구 UP': codes.get('UP', ())}
     for code, ids in codes.items():
         if match := re.fullmatch(r'(\d{2})(UCL|TS|TOTS|TOTY)', code):
             for alias in _SEASON_LABELS[match[2]]:
