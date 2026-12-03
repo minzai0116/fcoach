@@ -219,6 +219,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
               {turn.reply.shop_comparison && <ScoutShopComparison data={turn.reply.shop_comparison} disabled={busy}
                 membershipUpdate={update?.tier ? { tier: update.tier, error: update.error } : undefined}
                 onCartSubmit={turn.reply.conversation ? message => void ask({ message, update: { index } }) : undefined}
+                onPachinkoChange={turn.reply.conversation ? message => void ask({ message, update: { index } }) : undefined}
                 onMembershipChange={turn.reply.conversation ? tier => {
                   const message = tier === "gold" ? "골드 멤버십 할인 적용" : tier === "silver" ? "실버 멤버십 할인 적용" : "일반 충전으로 다시 비교";
                   void ask({ message: cart && !cart.plan ? `쓸돌 장바구니 수정. ${message}` : message, update: { index, tier } });

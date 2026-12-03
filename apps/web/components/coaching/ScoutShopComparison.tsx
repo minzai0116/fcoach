@@ -14,6 +14,18 @@ type Plan = {
   reference_terms?: boolean;
   estimated?: boolean; incomplete?: boolean; items: ShopLine[]; black_festa?: BlackFesta;
 };
+type PachinkoSettings = {
+  reset: "full" | "sss" | "early_ss"; festa: boolean; festa_available: boolean; progress: number;
+};
+const PACHINKO_RESET = {
+  full: "49칸 모두 개봉",
+  sss: "SSS가 나오면 리셋",
+  early_ss: "SSS 또는 첫 두 칸에서 SS가 나오면 리셋",
+};
+type PachinkoReceipt = {
+  coins: number; earned_fc: number; used_fc: number; prior_entries: number; url: string;
+  steps: Array<{ name: string; quantity: number; unit_fc: number; earned_fc: number }>;
+};
 type PlanDetail = { label: string; text?: string; bp?: string };
 type BonusPurchase = {
   strategy: keyof typeof PACHINKO_MODES; expected_bp: string; estimated: boolean; spent_fc: number; normal_draws: number; special_draws: number;
@@ -29,7 +41,7 @@ type BonusComparison = {
 const PACHINKO_MODES = { normal: "일반만", special: "스페셜만", mixed: "혼합" };
 type PachinkoStrategy = {
   strategy: keyof typeof PACHINKO_MODES; expected_bp: string; estimated: boolean; spent_fc: number;
-  normal_draws: number; special_draws: number; items: ShopLine[]; details?: PlanDetail[]; optimized_bonus?: BonusComparison;
+  normal_draws: number; special_draws: number; items: ShopLine[]; details?: PlanDetail[]; optimized_bonus?: BonusComparison; festa?: PachinkoReceipt;
 };
 type ExchangeBox = {
   name: string; cost: number; quantity: number; limit: number | null; expected_bp: string | null; incomplete: boolean;
@@ -43,7 +55,7 @@ type Special = {
   exchange_boxes?: ExchangeBox[]; exchange_note?: string; bonus_rules_url?: string;
   plan: { expected_bp: string; estimated: boolean; spent_fc: number; items: ShopLine[]; note: string;
     strategy?: PachinkoStrategy["strategy"]; strategies?: PachinkoStrategy[];
-    details: PlanDetail[]; optimized_bonus?: BonusComparison } | null;
+    details: PlanDetail[]; optimized_bonus?: BonusComparison; festa?: PachinkoReceipt } | null;
 };
 type ItemEstimate = { name: string; url: string; price?: number; price_fc?: number; expected_bp: string; estimated: boolean; incomplete: boolean };
 type InGame = { notice_url?: string; pending: string[]; expected: Plan | null; guaranteed: Plan | null;
@@ -92,6 +104,7 @@ export type ShopComparison = {
     used?: { fc: number; price: number; url: string }[] };
   exchange_only?: boolean;
   scope?: "pachinko";
+  pachinko_settings?: PachinkoSettings;
   target?: ShopTarget;
   cart?: ShopCart;
   recommendation?: ShopRecommendation;
@@ -213,6 +226,38 @@ function PachinkoBonusComparison({ comparison }: { comparison: BonusComparison }
   </div>;
 }
 
+function PachinkoControls({ data, onChange, disabled }: {
+  data: PachinkoSettings; onChange: (question: string) => void; disabled?: boolean;
+}) {
+  return <div className={styles.shopPachinkoControls}>
+    <label><span>판 운영</span>
+      <select value={data.reset} disabled={disabled} onChange={event =>
+        onChange(`빠칭코 ${PACHINKO_RESET[event.target.value as PachinkoSettings["reset"]]}`)}>
+        {Object.entries(PACHINKO_RESET).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select>
+    </label>
+    {data.festa_available && <label>
+      <input type="checkbox" checked={data.festa} disabled={disabled} onChange={event =>
+        onChange(event.target.checked ? "빠칭코 쓸돌 FC 적용" : "빠칭코 쓸돌 FC 제외")} />
+      <span>쓸돌 FC 재사용{data.festa && ` · 누적 ${number.format(data.progress)}회부터`}</span>
+    </label>}
+  </div>;
+}
+
+function PachinkoReceiptDetails({ receipt }: { receipt: PachinkoReceipt }) {
+  return <details className={styles.shopExtra}>
+    <summary>쓸돌 FC 재사용 · {number.format(receipt.used_fc)} FC</summary>
+    <p>새로 적립한 쓸돌 {number.format(receipt.coins)}개 · 최소 {number.format(receipt.earned_fc)} FC를 받는 기준</p>
+    <ol className={styles.shopItems}>
+      {receipt.steps.map((step, index) => <li key={index}>
+        <span>{step.name} × {number.format(step.quantity)}</span>
+        <span>{number.format(step.unit_fc)} FC/개 · +{number.format(step.earned_fc)} FC 적립</span>
+      </li>)}
+    </ol>
+    <a href={receipt.url} target="_blank" rel="noreferrer">넥슨 블랙 페스타 안내 ↗</a>
+  </details>;
+}
+
 function PachinkoBudget({ event, unit }: { event: Special; unit: string }) {
   const plan = event.plan;
   const strategies = plan?.strategies;
@@ -230,6 +275,7 @@ function PachinkoBudget({ event, unit }: { event: Special; unit: string }) {
           <strong className={styles.shopAmount}>{expectedText(strategy)}</strong>
           <p>{number.format(strategy.spent_fc)} {unit} 사용</p>
           {strategy.details && <ShopPlanDetails details={strategy.details} />}
+          {strategy.festa && <PachinkoReceiptDetails receipt={strategy.festa} />}
           {strategy.optimized_bonus && (plan.optimized_bonus?.item.strategy !== strategy.strategy ||
             plan.optimized_bonus?.coin.strategy !== strategy.strategy) && <details>
             <summary>이 방식의 보너스 비교</summary><PachinkoBonusComparison comparison={strategy.optimized_bonus} />
@@ -268,7 +314,7 @@ function ExchangeBoxes({ event, expanded }: { event: Special; expanded?: boolean
   const showChance = boxes.some(box => box.reach_pct !== undefined);
   const hasNearby = boxes.some(box => box.nearby);
   return <details className={styles.shopBoxPanel} open={expanded || undefined}>
-    <summary><strong>{event.kind === "pachinko" ? "코인 우선으로 모을 때의 상자 교환" : `${event.label} 교환 상자`}</strong><span>{boxes.length}종{hasNearby && " · 추가 예산 비교"}</span></summary>
+    <summary><strong>{event.kind === "pachinko" ? "코인 우선 상자 교환 · 49칸 완주 기준" : `${event.label} 교환 상자`}</strong><span>{boxes.length}종{hasNearby && " · 추가 예산 비교"}</span></summary>
     {event.kind === "pachinko" && event.exchange_note && <p className={styles.shopExchangeNote}>{event.exchange_note}</p>}
     <table className={styles.shopExchanges} data-chance={showChance} aria-label={`${event.label} 상자 비교`}>
       <thead><tr><th scope="col">교환 상자</th><th scope="col">상자당 기대 BP</th><th scope="col">첫 교환 예산</th>
@@ -549,8 +595,9 @@ function ShopTargetComparison({ target, data, fundingControl }: {
   </section>;
 }
 
-export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, disabled, membershipUpdate }: {
-  data: ShopComparison; onMembershipChange?: (tier: MembershipTier) => void; onCartSubmit?: (question: string) => void; disabled?: boolean;
+export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, onPachinkoChange, disabled, membershipUpdate }: {
+  data: ShopComparison; onMembershipChange?: (tier: MembershipTier) => void; onCartSubmit?: (question: string) => void;
+  onPachinkoChange?: (question: string) => void; disabled?: boolean;
   membershipUpdate?: MembershipUpdate;
 }) {
   const fundingControl = data.membership && onMembershipChange && <ShopFundingSelect tier={data.membership.tier}
@@ -602,6 +649,8 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, di
       </p>}
       {data.retail_scope === "web" && !data.ingame && <p>일반 패키지는 공식 웹 상점 기준이에요. {data.retail_scope_url &&
         <a href={data.retail_scope_url} target="_blank" rel="noreferrer">인게임 전용 상품 안내 ↗</a>}</p>}
+      {pachinko && data.pachinko_settings && onPachinkoChange &&
+        <PachinkoControls data={data.pachinko_settings} onChange={onPachinkoChange} disabled={disabled} />}
       {pachinko ? <PachinkoBudget event={pachinko} unit={unit} /> : <details className={styles.shopExtra} open={!data.recommendation}>
         <summary>상품·상점별 비교</summary><div className={styles.shopPlans}>
         {categories.map(({ label, kind, plan, url }) => {

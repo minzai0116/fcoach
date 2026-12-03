@@ -12,6 +12,7 @@ from bs4 import BeautifulSoup
 from app.services import scout_coach, scout_shop as shop, scout_shop_ingame as ingame, scout_shop_market as market, scout_shop_sources as sources
 from app.services import scout_shop_special as special
 from app.services.scout_shop_exchange import ExchangeBox, exchange_quotes
+from app.services.scout_pachinko import FestaWallet, reset_outcomes, special_bundles
 
 
 def product(pid, name, price, *, currency='FC', fc=None, limit=None):
@@ -611,6 +612,30 @@ class ScoutShopTest(TestCase):
         self.assertEqual(box.expected_bp, 2.5)
         self.assertFalse(box.incomplete)
 
+    def test_pachinko_reset_after_ss_in_first_two_changes_the_next_draw(self):
+        sizes = (1, 1, 0, 3, 0)
+        sss = reset_outcomes('sss', sizes, 3)
+        early = reset_outcomes('early_ss', sizes, 3)
+        self.assertEqual(sss[1], early[1])
+        # Two SS grades in the first two paid draws require a reset after the first.
+        self.assertEqual(sss[2][(0, 2, 0, 0, 0)], 0)
+        self.assertGreater(early[2][(0, 2, 0, 0, 0)], 0)
+        for rule in ('sss', 'early_ss'):
+            board = special._reset_board_evaluator(rule, [1] * 5, [(1, 1, None)], 7, 1)(7, 3)
+            self.assertAlmostEqual(sum(board.remaining.values()), 1)
+            self.assertGreaterEqual(board.average_coins, 3)
+
+    def test_pachinko_festa_requires_earlier_purchase_and_bonus_eligibility(self):
+        self.assertGreater(FestaWallet(14_500, 0).order((0, 0, 0, 0, 0, 1, 0))[0], 14_500)
+        self.assertGreater(FestaWallet(33_400, 0).order((0, 0, 0, 1, 0, 0, 0))[0], 33_400)
+        self.assertGreater(FestaWallet(33_400, 0).order((0, 0, 6, 0, 0, 0, 1))[0], 33_400)
+        wallet = FestaWallet(33_400, 0)
+        counts = (0, 0, 7, 0, 0, 2, 0)
+        required, sequence = wallet.order(counts)
+        self.assertLessEqual(required, 33_400)
+        self.assertEqual(len(sequence), 9)
+        self.assertIn((23, (43_100, counts[2:6])), special_bundles(wallet.gross_limit()))
+
     def test_lucky_seven_optimizes_item_and_coin_purchases_independently(self):
         normal_options = {0: (0, (0, 0))}
         special_options = special._ticket_options(special._SSS_BUNDLES, 33_400)
@@ -701,7 +726,12 @@ class ScoutShopTest(TestCase):
             clock.now.return_value = now
             first = shop.shop_answer('30만원으로 빠칭코 스페셜vs일반 뭐할까?')
             followup = shop.shop_answer('실버 멤버십 할인 적용', previous=first['shop_context'])
-            for reply in (first, followup):
+            reset = shop.shop_answer('빠칭코 SSS 또는 첫 두 칸에서 SS가 나오면 리셋', previous=followup['shop_context'])
+            rebate = shop.shop_answer('빠칭코 쓸돌 FC 적용', previous=reset['shop_context'])
+            self.assertEqual(rebate['shop_comparison']['pachinko_settings']['reset'], 'early_ss')
+            self.assertTrue(rebate['shop_comparison']['pachinko_settings']['festa'])
+            self.assertIn('festa', rebate['shop_comparison']['special'][0]['plan'])
+            for reply in (first, followup, reset, rebate):
                 comparison = reply['shop_comparison']
                 self.assertEqual(comparison['scope'], 'pachinko')
                 self.assertIsNone(comparison['expected'])
