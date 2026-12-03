@@ -224,6 +224,7 @@
 .shopBoxPanel { min-width: 0; border: 1px solid #d9e4f2; border-radius: 10px; background: #fff; }
 .shopBoxPanel > summary { min-height: 44px; padding: 10px 11px; color: #194577; cursor: pointer; }
 .shopBoxPanel > summary span { margin-inline-start: 7px; font-size: .78rem; color: #405a77; }
+.shopExchangeNote { padding: 8px 11px; border-top: 1px solid #e2eaf5; }
 .shopBoxPanel > .shopExtra { padding: 6px 11px 8px; border-top: 1px solid #e2eaf5; }
 .shopExchanges { width: 100%; border-collapse: collapse; font-size: .82rem; color: #173654; }
 .shopExchanges :is(th, td) { padding: 8px 10px; text-align: start; vertical-align: middle; }

@@ -396,7 +396,7 @@ def _best_items(rewards, pool) -> dict[str, float]:
 
 def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW', target_bp: int | None = None,
               purchase_frontier: list | None = None, floor_name: str = _SSS_B, fixed_lower_grades: bool = False,
-              excluded: str = '붕어빵 틀은 제외했어요.') -> dict | None:
+              excluded: str = '붕어빵 틀은 제외했어요.', modes: tuple[str, ...] = ('normal', 'special', 'mixed')) -> dict | None:
     try:
         variants = []
         exchange_boxes = []
@@ -421,8 +421,8 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
         exchange_info['exchange_boxes'] = quotes
     if allowance is None:
         return exchange_info
-    normal_options = _ticket_options(_NORMAL_BUNDLES, allowance)
-    special_options = _ticket_options(_SSS_BUNDLES, allowance)
+    normal_options = _ticket_options(_NORMAL_BUNDLES, allowance if 'normal' in modes or 'mixed' in modes else 0)
+    special_options = _ticket_options(_SSS_BUNDLES, allowance if 'special' in modes or 'mixed' in modes else 0)
     if not (max(normal_options) or max(special_options)):
         return exchange_info
     try:
@@ -460,10 +460,11 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
     by_cost = {} if purchase_frontier is not None else None
     for normal_count, normal_plan in normal_options.items():
         normal_draws = _pachinko_draws(normal_count)
-        for special_count, special_plan in special_options.items():
-            if not (normal_count or special_count) or (cost := normal_plan[0] + special_plan[0]) > allowance:
-                continue
+        special_choices = special_options.items() if not normal_count or 'mixed' in modes else ((0, special_options[0]),)
+        for special_count, special_plan in special_choices:
             mode = 'mixed' if normal_count and special_count else 'normal' if normal_count else 'special'
+            if mode not in modes or not (normal_count or special_count) or (cost := normal_plan[0] + special_plan[0]) > allowance:
+                continue
             for draws, sss_upgrades, direct, exchange, coins, initial_bonus in ticket_strategies[special_count]:
                 upgrade_value = upgraded_reward - bonus_reward
                 max_upgrades = min((allowance - cost) // 1400, draws // 7 - sss_upgrades) if upgrade_value > 0 else 0
@@ -500,7 +501,7 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
     strategies = [_sss_purchase_plan(mode, best[mode]) for mode in ('normal', 'special', 'mixed') if mode in best]
     leading = max(strategies, key=lambda plan: best[plan['strategy']][0])
     return {**exchange_info, **leading, 'strategies': strategies,
-            'exchange_note': exchange_info['exchange_note'] + ' 위 구매 구성과는 다른 전략이에요.',
+            'exchange_note': exchange_info['exchange_note'] + ' 구매 구성의 기대 BP와 교환 확률은 각각 따로 계산했어요.',
             'note': '49칸을 채운 뒤 새 판을 여는 기준이에요. 아이템과 코인 중 하나를 고르고, 코인 교환 한도와 7회 보상, SS·SSS 업그레이드를 계산했어요. ' + excluded}
 
 
@@ -521,12 +522,12 @@ def _sss_purchase_plan(mode: str, chosen: tuple) -> dict:
             'normal_draws': normal_draws, 'special_draws': special_draws,
             'estimated': True, 'incomplete': True,
             'details': [{'label': '개봉', 'text': f'일반 {normal_draws}회 · 스페셜 {special_draws}회'},
-                        {'label': '코인 교환', 'text': f'평균 {coins:,.1f}코인', 'bp': str(round(exchange))},
+                        {'label': '프리미엄 코인 교환', 'text': f'평균 {coins:,.1f}개 획득', 'bp': str(round(exchange))},
                         {'label': '7회 누적 보상', 'text': f'{special_draws // 7:,}회', 'bp': str(round(bonus))}]}
 
 
 def available_special_shops(now: datetime, allowance: int, *, published: dict | None = None,
-                            rudolph_only: bool = False) -> list:
+                            rudolph_only: bool = False, kinds: tuple[str, ...] = ()) -> list:
     events = (
         ('keys', '열쇠 상점', _KEY_URL, 'AjaxInfoForKey', (11, 26), (12, 31), 1590, _key_plan),
         ('pachinko', RUDOLPH_LABEL, RUDOLPH_URL, 'AjaxInfo', (12, 3), (12, 31), 990,
@@ -538,7 +539,7 @@ def available_special_shops(now: datetime, allowance: int, *, published: dict | 
     for kind, label, url, endpoint, start, end, minimum, plan in events:
         if not datetime(2026, *start, tzinfo=KST) <= now < datetime(2026, *end, tzinfo=KST) or allowance < minimum:
             continue
-        if (rudolph_only and url != RUDOLPH_URL) or any(event[0] == kind for event in available):
+        if (kinds and kind not in kinds) or (rudolph_only and url != RUDOLPH_URL) or any(event[0] == kind for event in available):
             continue
         cached = (published or {}).get(url)
         if cached is None and url != RUDOLPH_URL:
@@ -567,10 +568,13 @@ def special_rewards(events: list) -> set[str]:
 
 
 def special_shop_plans(events: list, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW',
-                       target_bp: int | None = None, purchase_frontiers: dict | None = None) -> list[dict]:
+                       target_bp: int | None = None, purchase_frontiers: dict | None = None,
+                       pachinko_modes: tuple[str, ...] = ()) -> list[dict]:
     results = []
     for kind, label, url, state, plan in events:
         extra = {'purchase_frontier': purchase_frontiers.setdefault(kind, [])} if purchase_frontiers is not None else {}
+        if kind == 'pachinko' and pachinko_modes:
+            extra['modes'] = pachinko_modes
         if not state:
             computed = {}
         elif target_bp is not None:

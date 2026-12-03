@@ -652,6 +652,42 @@ class ScoutShopTest(TestCase):
         single = next(plan for plan in result['plan']['strategies'] if plan['strategy'] == 'special')
         self.assertEqual((single['spent_fc'], single['expected_bp']), (1900, str(round((600 + 2 * 300 + 16 * 150 + 30 * 50) / 49))))
 
+    def test_pachinko_budget_comparison_limits_shops_and_modes_and_keeps_them_on_membership_change(self):
+        now = datetime(2026, 12, 3, 12, tzinfo=shop.KST)
+        rows = [product(1, '일반 충전', 10_000, currency='CASH', fc=1000),
+                product(2, 'BP 카드 100억', 900)]
+        state = {
+            'SSS_ItemsList_1': [{'name': '일반 보상', 'grade': grade, 'cnt': 1} for grade in ('SSS', 'A')],
+            'SSS_ItemsList_2': [
+                {'name': f'{grade} 보상 {idx}', 'grade': grade, 'cnt': 1}
+                for grade, count in [('SSS', 1), ('SS', 1), ('S', 2), ('A', 2)] for idx in range(count)
+            ],
+            'ChangeItemInfo': [{'name': '반반 상자', 'coin': 20, 'itemcnt': 1, 'limit': 2}],
+        }
+        rewards = SimpleNamespace(index={}, prepare=lambda names: None,
+                                  item=lambda name: shop.Reward(expected=Decimal(100_000_000)))
+        with (patch.object(shop, 'datetime', wraps=datetime) as clock,
+              patch.object(shop, 'active_products', return_value=(rows, False, now.isoformat())),
+              patch.object(shop, '_published_sources', return_value={'events': {special.RUDOLPH_URL: state}}),
+              patch.object(shop, '_reward_catalog', return_value=(rewards, False)),
+              patch.object(shop, '_available_discounts', return_value=([], True)),
+              patch.object(special, '_event_state') as fetch):
+            clock.now.return_value = now
+            first = shop.shop_answer('30만원으로 빠칭코 스페셜vs일반 뭐할까?')
+            followup = shop.shop_answer('실버 멤버십 할인 적용', previous=first['shop_context'])
+            for reply in (first, followup):
+                comparison = reply['shop_comparison']
+                self.assertEqual(comparison['scope'], 'pachinko')
+                self.assertIsNone(comparison['expected'])
+                self.assertNotIn('ingame', comparison)
+                self.assertNotIn('retail_scope', comparison)
+                event, = comparison['special']
+                self.assertEqual(event['kind'], 'pachinko')
+                self.assertEqual([p['strategy'] for p in event['plan']['strategies']], ['normal', 'special'])
+                self.assertEqual(event['exchange_boxes'][0]['cost'], 20)
+                self.assertIn('아이템 대신 코인', event['exchange_note'])
+            fetch.assert_not_called()
+
     def test_pachinko_compares_each_mode_with_the_same_allowance(self):
         state = {'SSS_ItemsList_1': [], 'SSS_ItemsList_2': [], 'ChangeItemInfo': []}
         rewards = SimpleNamespace(item=lambda name: SimpleNamespace(expected=1))
@@ -666,6 +702,11 @@ class ScoutShopTest(TestCase):
         self.assertGreater(mixed_plan['special_draws'], 0)
         self.assertTrue(all(plan['spent_fc'] <= 14_290 for plan in result['strategies']))
         self.assertEqual(result['expected_bp'], max((plan['expected_bp'] for plan in result['strategies']), key=int))
+        with patch.object(special, '_best_items', side_effect=[normal, special_items]):
+            normal_only = special._sss_plan(state, 14_290, rewards, modes=('normal',))
+        single, = normal_only['strategies']
+        self.assertEqual(single['strategy'], 'normal')
+        self.assertEqual(single['details'][1]['bp'], '0')
 
     def test_special_shop_target_uses_cheapest_eligible_ticket_plan(self):
         state = {'SSS_ItemsList_1': [], 'SSS_ItemsList_2': [], 'ChangeItemInfo': []}

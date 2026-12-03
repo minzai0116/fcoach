@@ -14,10 +14,11 @@ type Plan = {
   reference_terms?: boolean;
   estimated?: boolean; incomplete?: boolean; items: ShopLine[]; black_festa?: BlackFesta;
 };
+type PlanDetail = { label: string; text?: string; bp?: string };
 const PACHINKO_MODES = { normal: "일반만", special: "스페셜만", mixed: "혼합" };
 type PachinkoStrategy = {
   strategy: keyof typeof PACHINKO_MODES; expected_bp: string; estimated: boolean; spent_fc: number;
-  normal_draws: number; special_draws: number; items: ShopLine[];
+  normal_draws: number; special_draws: number; items: ShopLine[]; details?: PlanDetail[];
 };
 type ExchangeBox = {
   name: string; cost: number; quantity: number; limit: number | null; expected_bp: string | null; incomplete: boolean;
@@ -30,7 +31,7 @@ type Special = {
   exchange_boxes?: ExchangeBox[]; exchange_note?: string;
   plan: { expected_bp: string; estimated: boolean; spent_fc: number; items: ShopLine[]; note: string;
     strategy?: PachinkoStrategy["strategy"]; strategies?: PachinkoStrategy[];
-    details: { label: string; text?: string; bp?: string }[] } | null;
+    details: PlanDetail[] } | null;
 };
 type ItemEstimate = { name: string; url: string; price?: number; price_fc?: number; expected_bp: string; estimated: boolean; incomplete: boolean };
 type InGame = { notice_url?: string; pending: string[]; expected: Plan | null; guaranteed: Plan | null;
@@ -78,6 +79,7 @@ export type ShopComparison = {
   membership?: { tier: MembershipTier; available: boolean; url: string;
     used?: { fc: number; price: number; url: string }[] };
   exchange_only?: boolean;
+  scope?: "pachinko";
   target?: ShopTarget;
   cart?: ShopCart;
   recommendation?: ShopRecommendation;
@@ -130,6 +132,40 @@ function ShopItems({ items }: { items: ShopLine[] }) {
   </li>)}</ul>;
 }
 
+function ShopPlanDetails({ details }: { details: PlanDetail[] }) {
+  return <dl className={styles.shopDetails}>
+    {details.map(detail => <div key={detail.label}><dt>{detail.label}</dt>
+      <dd>{detail.text}{detail.text && detail.bp && " · "}
+        {detail.bp === "0" ? "0 BP" : detail.bp && expectedText({ expected_bp: detail.bp, estimated: true })}
+      </dd>
+    </div>)}
+  </dl>;
+}
+
+function PachinkoBudget({ event, unit }: { event: Special; unit: string }) {
+  const plan = event.plan;
+  const strategies = plan?.strategies;
+  if (!plan || !strategies?.length) return <p>현재 예산에서 빠칭코의 기대 BP를 계산할 수 없어요.</p>;
+  return <>
+    <div className={styles.shopPlans} aria-label="빠칭코 방식별 기대 BP">
+      {strategies.map(strategy => {
+        const leading = strategies.length > 1 && strategy.strategy === plan.strategy;
+        return <article className={styles.shopPlan} key={strategy.strategy} data-leading={leading}>
+          <div className={styles.shopCardHeading}>
+            <h4>{PACHINKO_MODES[strategy.strategy]}</h4>
+            {leading && <span>기대 BP 1위</span>}
+          </div>
+          <strong className={styles.shopAmount}>{expectedText(strategy)}</strong>
+          <p>{number.format(strategy.spent_fc)} {unit} 사용</p>
+          {strategy.details && <ShopPlanDetails details={strategy.details} />}
+          <details><summary>구매 구성</summary><ShopItems items={strategy.items} /></details>
+        </article>;
+      })}
+    </div>
+    <details className={styles.shopExtra}><summary>계산 기준</summary><p>{plan.note}</p></details>
+  </>;
+}
+
 function PachinkoStrategies({ strategies, leading, unit }: {
   strategies: PachinkoStrategy[]; leading?: PachinkoStrategy["strategy"]; unit: string;
 }) {
@@ -155,10 +191,11 @@ function ExchangeBoxes({ event, expanded }: { event: Special; expanded?: boolean
   const showChance = boxes.some(box => box.reach_pct !== undefined);
   const hasNearby = boxes.some(box => box.nearby);
   return <details className={styles.shopBoxPanel} open={expanded || undefined}>
-    <summary><strong>{event.label} 교환 상자</strong><span>{boxes.length}종{hasNearby && " · 추가 예산 비교"}</span></summary>
+    <summary><strong>{event.kind === "pachinko" ? "코인 우선으로 모을 때의 상자 교환" : `${event.label} 교환 상자`}</strong><span>{boxes.length}종{hasNearby && " · 추가 예산 비교"}</span></summary>
+    {event.kind === "pachinko" && event.exchange_note && <p className={styles.shopExchangeNote}>{event.exchange_note}</p>}
     <table className={styles.shopExchanges} data-chance={showChance} aria-label={`${event.label} 상자 비교`}>
       <thead><tr><th scope="col">교환 상자</th><th scope="col">상자당 기대 BP</th><th scope="col">첫 교환 예산</th>
-        {showChance && <th scope="col">내 예산 교환 확률</th>}</tr></thead>
+        {showChance && <th scope="col">{event.kind === "pachinko" ? "코인 우선 교환 확률" : "내 예산 교환 확률"}</th>}</tr></thead>
       {boxes.map(box => <tbody key={box.name}><tr>
         <th scope="row"><strong>{box.name.replace(/^\[열쇠 \d+개\]\s*/, "").replace(/\s*\(\d{1,2}\.\d{1,2}\)$/, "")}</strong>
           <small>{currency} {number.format(box.cost)}개{box.limit !== null && ` · 최대 ${box.limit}회`}{box.quantity > 1 && ` · ${box.quantity}개 지급`}</small></th>
@@ -180,7 +217,7 @@ function ExchangeBoxes({ event, expanded }: { event: Special; expanded?: boolean
       </td></tr>}</tbody>)}
     </table>
     <details className={styles.shopExtra}><summary>계산 기준과 출처</summary>
-      {event.exchange_note && <p>{event.exchange_note}</p>}
+      {event.kind !== "pachinko" && event.exchange_note && <p>{event.exchange_note}</p>}
       <p>50%와 90%는 각 교환 확률에 처음 도달하는 예산이에요. 평균은 첫 교환 비용을 여러 번 계산해 평균한 값이에요.</p>
       <a href={event.url} target="_blank" rel="noreferrer">넥슨 공식 교환소 ↗</a>
     </details>
@@ -441,6 +478,7 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, di
   const title = data.exchange_only ? "교환 상자 비교" : charged
     ? data.budget_unit === "CASH" ? `${budget} 넥슨캐시 예산 비교` : `${budget}원 예산 비교`
     : `보유 ${budget} ${unit} 비교`;
+  const pachinko = data.scope === "pachinko" ? data.special?.find(event => event.kind === "pachinko") : undefined;
   const categories = [
     { label: data.ingame?.expected ? "웹샵 패키지" : "일반 패키지", kind: "retail", plan: data.expected, url: "" },
     ...(data.ingame?.expected ? [{ label: data.ingame.expected.reference_terms ? "인게임 1회 포함" : "인게임 포함", kind: "ingame", plan: data.ingame.expected, url: data.ingame.notice_url ?? "" }] : []),
@@ -452,16 +490,16 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, di
   }, BigInt(data.recommendation?.expected_bp ?? "0"));
   return <section className={styles.shopComparison} aria-label="웹샵 상품 비교">
     <div className={styles.shopHeading}>
-      <h3>{title}</h3>
+      <h3>{pachinko ? `${pachinko.label} · ${title}` : title}</h3>
       <span>{checkedAt.format(new Date(data.checked_at))} 확인</span>
     </div>
-    {data.recommendation && <ShopBest plan={data.recommendation} unit={data.budget_unit} progress={data.festa_progress} />}
+    {!pachinko && data.recommendation && <ShopBest plan={data.recommendation} unit={data.budget_unit} progress={data.festa_progress} />}
     {data.purchase_history?.length ? <details className={styles.shopExtra}>
       <summary>반영한 상품 구매 횟수</summary>
       <ul className={styles.shopItems}>{data.purchase_history.map(row => <li key={row.name}>
         <span>{row.name}</span><span>{number.format(row.purchased)}회 구매{row.remaining !== null && ` · ${number.format(row.remaining)}회 남음`}</span>
       </li>)}</ul>
-    </details> : data.status === "ready" && data.purchase_history && <p>일반 상품 이전 구매 0회 기준</p>}
+    </details> : !pachinko && data.status === "ready" && data.purchase_history && <p>일반 상품 이전 구매 0회 기준</p>}
     {data.exchange_only && data.special?.map(event => <ExchangeBoxes key={event.kind} event={event} expanded />)}
     {data.exchange_only && <p>선수팩은 수수료 차감 전 데이터센터 기준가를 사용했어요.</p>}
     {data.status === "ready" && !data.exchange_only && <>
@@ -478,7 +516,7 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, di
       </p>}
       {data.retail_scope === "web" && !data.ingame && <p>일반 패키지는 공식 웹 상점 기준이에요. {data.retail_scope_url &&
         <a href={data.retail_scope_url} target="_blank" rel="noreferrer">인게임 전용 상품 안내 ↗</a>}</p>}
-      <details className={styles.shopExtra} open={!data.recommendation}>
+      {pachinko ? <PachinkoBudget event={pachinko} unit={unit} /> : <details className={styles.shopExtra} open={!data.recommendation}>
         <summary>상품·상점별 비교</summary><div className={styles.shopPlans}>
         {categories.map(({ label, kind, plan, url }) => {
           const leading = categories.length > 1 && highest > 0n && categories.every(row => row.plan) &&
@@ -497,11 +535,7 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, di
               <p>{number.format(("spent_amount" in plan ? plan.spent_amount : undefined) ?? plan.spent_fc ?? 0)} {unit} 사용
                 {"remaining_amount" in plan && !charged && plan.remaining_amount !== undefined && <> · {number.format(plan.remaining_amount)} {unit} 남음</>}
               </p>}
-              {"details" in plan && <dl className={styles.shopDetails}>
-                {plan.details.map(detail => <div key={detail.label}><dt>{detail.label}</dt>
-                  <dd>{detail.text}{detail.text && detail.bp && " · "}{detail.bp && expectedText({ expected_bp: detail.bp, estimated: true })}</dd>
-                </div>)}
-              </dl>}
+              {"details" in plan && <ShopPlanDetails details={plan.details} />}
               {"black_festa" in plan && plan.black_festa && <BlackFestaReward reward={plan.black_festa} />}
               <details><summary>구매 구성{kind !== "retail" && "과 계산 기준"}</summary>
                 <ShopItems items={plan.items} />
@@ -515,7 +549,7 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, di
             </> : <p>보상 가치를 충분히 확인하지 못해 기댓값을 표시할 수 없어요.</p>}
           </article>;
         })}
-      </div></details>
+      </div></details>}
       {data.ingame && <InGameProducts data={data.ingame} />}
       {data.special?.map(event => <ExchangeBoxes key={event.kind} event={event} />)}
       {data.ingame?.guaranteed && <details className={styles.shopExtra}>
@@ -537,7 +571,7 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, di
           <strong>{expectedText(item)}</strong>
         </li>)}</ul>
       </details>}
-      {(data.partial || !!data.unpriced?.length) && <p>판매 정보나 보상 가치를 확인한 일반 상품으로 비교했어요.</p>}
+      {!pachinko && (data.partial || !!data.unpriced?.length) && <p>판매 정보나 보상 가치를 확인한 일반 상품으로 비교했어요.</p>}
       <p>선수팩은 수수료 차감 전 데이터센터 기준가로 환산했어요. 실제 개봉 결과와 선정 명단에 따라 달라질 수 있어요.</p>
     </>}
   </section>;
