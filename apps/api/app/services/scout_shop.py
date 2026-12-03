@@ -28,12 +28,15 @@ from app.services import scout_shop_black_festa as black_festa
 from app.services.scout_shop_ingame import active_ingame_products, ingame_catalog
 from app.services.scout_shop_market import RankedMarket
 from app.services import scout_shop_reinvestment as reinvestment
+from app.services.scout_price import format_bp
 from app.services.scout_shop_purchases import apply_purchase_reports, split_purchase_reports
 from app.services.scout_shop_sources import (
     KST, MEMBERSHIP, ODDS, SHOP, ShopMaintenance, ShopSourceError,
     active_products, item_key, membership_topups, probability_groups, probability_index, shop_product_url,
 )
-from app.services.scout_shop_special import available_special_shops, special_rewards, special_shop_plans
+from app.services.scout_shop_special import (
+    RUDOLPH_BOXES, RUDOLPH_LABEL, RUDOLPH_URL, available_special_shops, special_rewards, special_shop_plans,
+)
 
 
 _SOURCE_CACHE = CacheClient()
@@ -53,8 +56,9 @@ _BALANCE = re.compile(rf'(?<![\d.])({_SHOP_AMOUNT})\s*({_SHOP_UNIT})(?![a-z])|(?
 _SPENDING = re.compile(r'현질|현금\s*(?:충전|결제)|(?:패키지|웹\s*샵|유료\s*상품)\s*(?:효율|추천|비교)|유료\s*아이템|열쇠\s*상점|빠칭코')
 _IN_GAME_SHOP = re.compile(r'(?:인\s*게임|게임\s*내).{0,16}(?:상점|샵|전용|상품|캐시\s*템)')
 _KEY_TARGET = re.compile(r'열쇠\s*(?:상자|상점|교환)|드로우\s*상자|열쇠\s*\d+\s*개')
+_RUDOLPH = re.compile(r'루돌프(?:의)?\s*(?:비밀\s*(?:상점|샵)|빠칭코|상자)|(?:황금|은빛)\s*리본\s*상자')
 _COIN_TARGET = re.compile(r'빠칭코|프리미엄\s*코인|붕어빵\s*상자')
-_BOX_QUESTION = re.compile(r'상자|교환|얼마|몇\s*(?:개|번)|기댓값|기대\s*BP', re.I)
+_BOX_QUESTION = re.compile(r'상자|교환|얼마|몇\s*(?:개|번)|기댓값|기대\s*(?:BP|값|금액)', re.I)
 _SHOP_POLICY = SHOP + 'shop/PaidItemPolicy'
 _MEMBERSHIP_LEVELS = {'실버': 'silver', '골드': 'gold', '플래티넘': 'gold', '다이아': 'gold', 'vip': 'gold'}
 _MEMBERSHIP = re.compile(r'멤버[십쉽]|일반\s*충전', re.I)
@@ -134,6 +138,7 @@ def shop_target_followup(message: str) -> int | None:
 def shop_question(message: str) -> bool:
     text = message.replace(',', '').strip(' ?!.,')
     return bool(reinvestment.requested(text) or black_festa.mentioned(text) or _SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
+                or _RUDOLPH.search(text)
                 or _target_bp(text) or (_TARGET_SPENDING.search(text) and (_TARGET_NOTATION.search(text) or re.search(r'\d\s*[경조억]', text)))
                 or (_WON.search(text) or _BALANCE.search(text)) and _BUY.search(text)
                 or _membership_request(text) or _MEMBERSHIP.search(text) and _MEMBERSHIP_CHANGE.search(text)
@@ -545,9 +550,11 @@ def refresh_shop_sources(publish_cache: CacheClient, *, local_path: Path | None 
              for name, _ in (p['components'] or [(p['name'], 1)])}
     names.update(name for product in active_ingame_products(pc_catalog, now) for name, _ in product['components'])
     rewards = Rewards(index)
+    if any(item_key(name) in index for name in RUDOLPH_BOXES):
+        names.update(RUDOLPH_BOXES)
     rewards.prepare(names | special_rewards(events))
     tables = {key: groups for key, groups in rewards.tables.items() if groups}
-    event_states = {kind: state for kind, _, _, state, _ in events if state}
+    event_states = {url: state for _, _, url, state, _ in events if state}
     if not tables:
         raise ShopSourceError('공유할 공식 보상 정보를 확인하지 못했어요.')
     market_values = {key: str(value) if value is not None else None for key, value in rewards.market_values.items()}
@@ -657,12 +664,15 @@ def _available_discounts(tier: str, now: datetime) -> tuple[list[dict], bool]:
     return [p for p in rows if p['membership_tier'] == 'silver' or tier == 'gold'], bool(rows)
 
 
-def _exchange_answer(keys: bool, coins: bool, sources: list[dict], tier: str = 'none') -> dict:
+def _exchange_answer(keys: bool, coins: bool, sources: list[dict], tier: str = 'none', *,
+                     rudolph_question: str | None = None) -> dict:
     now = datetime.now(KST)
     published = _published_sources()
-    events = [event for event in available_special_shops(now, float('inf'), published=published.get('events'))
+    events = [event for event in available_special_shops(now, float('inf'), published=published.get('events'), rudolph_only=bool(rudolph_question))
               if (keys if event[0] == 'keys' else coins)]
     if not any(event[3] for event in events):
+        if rudolph_question:
+            return _rudolph_box_answer(now, rudolph_question)
         return {'answer': '현재 공식 교환소에서 이 상자의 교환 조건을 확인하지 못했어요.', 'sources': sources}
     try:
         products, _, _ = active_products(now)
@@ -672,12 +682,40 @@ def _exchange_answer(keys: bool, coins: bool, sources: list[dict], tier: str = '
         rates = ()
     rewards, partial = _reward_catalog(published, now, load_index=True)
     rewards.prepare(special_rewards(events))
+    sources.extend({'title': label, 'url': url} for _, label, url, _, _ in events)
     plans = special_shop_plans(events, None, rewards, topups=rates)
     if not any(event['exchange_boxes'] for event in plans):
+        if rudolph_question:
+            return _rudolph_box_answer(now, rudolph_question)
         return {'answer': '교환 조건과 상자 보상에 필요한 공식 정보를 확인하지 못했어요.', 'sources': sources}
     return {'answer': '', 'sources': sources, 'shop_comparison': {
         'status': 'ready', 'exchange_only': True, 'checked_at': now.isoformat(timespec='seconds'),
         'partial': partial, 'guaranteed': None, 'expected': None, 'special': plans}}
+
+
+def _rudolph_box_answer(now: datetime, question: str) -> dict:
+    question_key = item_key(question)
+    boxes = [name for name in RUDOLPH_BOXES if item_key(name).rsplit(']', 1)[-1] in question_key] or RUDOLPH_BOXES
+    published = _published_sources()
+    if not all(item_key(name) in published.get('index', {}) for name in boxes):
+        published = {}
+    rewards, _ = _reward_catalog(published, now, load_index=True)
+    rewards.prepare(set(boxes))
+    sources = [{'title': RUDOLPH_LABEL, 'url': RUDOLPH_URL}]
+    lines = []
+    for name in boxes:
+        reward = rewards.item(name)
+        if reward.expected is not None and not reward.partial:
+            lines.append(f'• {name} · 약 {format_bp(int(round(reward.expected, -6)))}')
+        if url := rewards.index.get(item_key(name)):
+            sources.append({'title': f'{name} 공식 확률', 'url': url})
+    if lines:
+        answer = '\n'.join([f'{RUDOLPH_LABEL} · 상자 1개당 기대 BP', *lines])
+        answer += '\n\n선수팩은 판매 수수료 차감 전 기준가로 계산했어요.'
+    else:
+        answer = f'{RUDOLPH_LABEL}의 공식 확률표와 선수팩 기준가를 확인하고 있어요.'
+    return {'answer': answer + '\n참여권 가격과 교환 조건을 확인하면 예산별 기대 BP도 계산할 수 있어요.',
+            'sources': sources}
 
 
 def shop_answer(message: str, *, previous: dict | None = None) -> dict:
@@ -685,6 +723,7 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     previous = previous or {}
     question, reports = split_purchase_reports(message)
     now = datetime.now(KST)
+    rudolph = bool(_RUDOLPH.search(question))
     asks_festa = black_festa.mentioned(question)
     festa_active = black_festa.active(now)
     reported_progress = black_festa.reported_progress(question) if asks_festa and festa_active else None
@@ -702,7 +741,7 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     if cart_mode:
         parsed = ('KRW', _MAX_WON)
         target = None
-    target_shops = ()
+    target_shops = ('pachinko',) if rudolph else ()
     if not parsed:
         followup = None
         if previous.get('target_bp'):
@@ -713,10 +752,11 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                 followup = target
         if target:
             parsed = ('KRW', _MAX_WON)
-            target_shops = tuple(kind for kind, pattern in [('keys', _KEY_TARGET), ('pachinko', _COIN_TARGET)]
+            target_shops = target_shops or tuple(kind for kind, pattern in [('keys', _KEY_TARGET), ('pachinko', _COIN_TARGET)]
                                  if pattern.search(question))
             if not target_shops and followup:
                 target_shops = previous.get('target_shops', ())
+                rudolph = previous.get('rudolph', False)
 
     if not membership and tier == 'none' and _MEMBERSHIP.search(question) and (membership_change or parsed):
         return {'answer': '멤버십 등급을 알려주세요. 예를 들어 “5만 원 골드 멤버십 할인 적용”이나 “실버 멤버십 할인 적용”이라고 물어보세요.',
@@ -727,7 +767,11 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     if (not parsed and (reports or membership or membership_change or progress_update)
             and not (_WON.search(question) or _BALANCE.search(question) or _IMPLIED_WON.search(question))):
         parsed = previous.get('budget')
+        if parsed and previous.get('rudolph'):
+            rudolph, target_shops = True, ('pachinko',)
     if not parsed:
+        if rudolph and not (_WON.search(question) or _BALANCE.search(question) or _IMPLIED_WON.search(question)):
+            return _exchange_answer(False, True, sources, tier, rudolph_question=question)
         if asks_festa:
             reply = {'answer': black_festa.answer(question, now, prior_festa, record_progress=progress_update),
                      'sources': [{'title': black_festa.TITLE, 'url': black_festa.URL}]}
@@ -767,6 +811,8 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                            'cart_cash': requested_cash or previous.get('cart_cash')}
     elif target:
         request_context = {'target_bp': target, 'target_shops': target_shops}
+    if rudolph:
+        request_context['rudolph'] = True
     session = {'shop_context': {**request_context, 'purchases': previous.get('purchases', {}), 'membership': tier,
                                 'membership_month': month, 'membership_purchases': prior_membership}}
     charged = unit in ('KRW', 'CASH')
@@ -855,7 +901,9 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
             sources.append({'title': '넥슨 FC·MC 사용 안내', 'url': PERIOD_GUIDE})
         return {**session, 'answer': info, 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     states = published.get('events')
-    events = available_special_shops(now, limit, published=states) if currency == 'FC' else []
+    events = available_special_shops(now, limit, published=states, rudolph_only=rudolph) if currency == 'FC' else []
+    if rudolph and currency == 'FC' and not any(event[3] for event in events) and limit >= 990:
+        return {**session, **_rudolph_box_answer(now, question)}
     if target_shops:
         events = [event for event in events if event[0] in target_shops]
         candidates, pc_candidates = [], []
@@ -899,6 +947,8 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         return {**session, 'answer': f'이 예산에서 비교할 수 있는 {_MIN_RETAIL_FC:,} FC 이상 일반 상품이나 스페셜 상점 구성을 확인하지 못했어요.',
                 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     partial = partial or any(reward.partial for _, reward in rated + game_rated)
+    sources.extend({'title': event['label'], 'url': event['url']} for event in special
+                   if event['plan'] or event['exchange_boxes'])
     if rewards.index and (expected or pc_expected or any(event['plan'] or event['exchange_boxes'] for event in special)):
         sources.append({'title': '넥슨 공식 보상 정보', 'url': ODDS})
     if any(event['plan'] for event in special) or any(url.startswith(DATACENTER) for url in floor_sources | expected_sources):

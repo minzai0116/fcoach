@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from functools import lru_cache
+from functools import lru_cache, partial
 from math import ceil, comb
 from random import Random
 
@@ -18,6 +18,9 @@ from app.services.scout_shop_exchange import ExchangeBox, exchange_quotes
 _CACHE = CacheClient()
 _KEY_URL = SHOP + 'Events/261126/PremiumKeyBox'
 _SSS_URL = SHOP + 'Events/261105/TheOnlySSS'
+RUDOLPH_URL = SHOP + 'Events/261203/TheOnlySSS'
+RUDOLPH_LABEL = '루돌프의 비밀 상점'
+RUDOLPH_BOXES = ('황금 리본 상자', '은빛 리본 상자', '[선수팩 80%] 루돌프 상자', '[11강 or BP] 반반 상자')
 _TOKEN = '_dpvmTldhsfkdls_xhfptm'
 _BOARD_SIZE = 49
 _SSS_SIZES, _SSS_COINS = (1, 2, 6, 10, 30), (15, 5, 3, 2, 1)
@@ -37,6 +40,7 @@ _KEY_SECOND_CHANCE = {20: (5, '[치얼업 열쇠 20개] BP 카드 5억'),
                       60: (15, '[치얼업 열쇠 60개] BP 카드 18억'),
                       360: (90, '[치얼업 열쇠 360개] BP 카드 113억')}
 _SSS_B = '[스페셜B] 행운의 BP 카드 (3000만~7000만)'
+_RUDOLPH_B = '[스페셜B] 행운의 BP 카드 (5000만~1억)'
 
 
 @dataclass(frozen=True)
@@ -391,7 +395,8 @@ def _best_items(rewards, pool) -> dict[str, float]:
 
 
 def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW', target_bp: int | None = None,
-              purchase_frontier: list | None = None) -> dict | None:
+              purchase_frontier: list | None = None, floor_name: str = _SSS_B, fixed_lower_grades: bool = False,
+              excluded: str = '붕어빵 틀은 제외했어요.') -> dict | None:
     try:
         variants = []
         exchange_boxes = []
@@ -423,9 +428,17 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
     try:
         normal = _best_items(rewards, state['SSS_ItemsList_1'])
         special = _best_items(rewards, state['SSS_ItemsList_2'])
-        floor = rewards.item(_SSS_B).expected
+        floor = rewards.item(floor_name).expected
         normal_per_draw = (9 * normal['SSS'] + 40 * normal['A']) / _BOARD_SIZE
         items = [special[grade] for grade in ('SSS', 'SS', 'S', 'A')] + [float(floor)]
+        if fixed_lower_grades:
+            # Rudolph splits S and A equally between a player pack and a BP card.
+            for index, grade in ((2, 'S'), (3, 'A')):
+                choices = [float(rewards.item(row['name']).expected) * row['cnt']
+                           for row in state['SSS_ItemsList_2'] if row['grade'] == grade]
+                if len(choices) != 2:
+                    return exchange_info
+                items[index] = sum(choices) / 2
     except (KeyError, TypeError, ValueError):
         return exchange_info
     bonus_reward, upgraded_reward, sss_reward = special['S'], special['SS'], special['SSS']
@@ -488,7 +501,7 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
     leading = max(strategies, key=lambda plan: best[plan['strategy']][0])
     return {**exchange_info, **leading, 'strategies': strategies,
             'exchange_note': exchange_info['exchange_note'] + ' 위 구매 구성과는 다른 전략이에요.',
-            'note': '49칸을 채운 뒤 새 판을 여는 기준이에요. 아이템과 코인 중 하나를 고르고, 코인 교환 한도와 7회 보상, SS·SSS 업그레이드를 계산했어요. 붕어빵 틀은 제외했어요.'}
+            'note': '49칸을 채운 뒤 새 판을 여는 기준이에요. 아이템과 코인 중 하나를 고르고, 코인 교환 한도와 7회 보상, SS·SSS 업그레이드를 계산했어요. ' + excluded}
 
 
 def _shop_plan_score(value: float, cost: int, target: int | None) -> tuple:
@@ -512,16 +525,27 @@ def _sss_purchase_plan(mode: str, chosen: tuple) -> dict:
                         {'label': '7회 누적 보상', 'text': f'{special_draws // 7:,}회', 'bp': str(round(bonus))}]}
 
 
-def available_special_shops(now: datetime, allowance: int, *, published: dict | None = None) -> list:
+def available_special_shops(now: datetime, allowance: int, *, published: dict | None = None,
+                            rudolph_only: bool = False) -> list:
     events = (
         ('keys', '열쇠 상점', _KEY_URL, 'AjaxInfoForKey', (11, 26), (12, 31), 1590, _key_plan),
+        ('pachinko', RUDOLPH_LABEL, RUDOLPH_URL, 'AjaxInfo', (12, 3), (12, 31), 990,
+         partial(_sss_plan, floor_name=_RUDOLPH_B, fixed_lower_grades=True,
+                 excluded='코인 복사기, 쓸돌 적립, 기초 훈련 교재는 기대 BP에서 제외했어요.')),
         ('pachinko', '빠칭코', _SSS_URL, 'AjaxInfo', (11, 5), (12, 4), 990, _sss_plan),
     )
     available = []
     for kind, label, url, endpoint, start, end, minimum, plan in events:
         if not datetime(2026, *start, tzinfo=KST) <= now < datetime(2026, *end, tzinfo=KST) or allowance < minimum:
             continue
-        state = published.get(kind) if published and kind in published else _event_state(url, endpoint)
+        if (rudolph_only and url != RUDOLPH_URL) or any(event[0] == kind for event in available):
+            continue
+        cached = (published or {}).get(url)
+        if cached is None and url != RUDOLPH_URL:
+            cached = (published or {}).get(kind)
+        state = cached if cached is not None else _event_state(url, endpoint)
+        if not state and url == RUDOLPH_URL and not rudolph_only:
+            continue
         if state and any(state.get(key) for key in ('IsBeforeEvent', 'IsEndEventJoin', 'IsEndEventItem', 'IsEndTicket')):
             continue
         available.append((kind, label, url, state, plan))
@@ -530,13 +554,13 @@ def available_special_shops(now: datetime, allowance: int, *, published: dict | 
 
 def special_rewards(events: list) -> set[str]:
     names = set()
-    for kind, _, _, state, _ in events:
+    for kind, _, url, state, _ in events:
         if not state:
             continue
         if kind == 'keys':
             names.update((_KEY_BOX, _KEY_CASHOUT, _KEY_COPIER, *(item for _, item in _KEY_EXCHANGES)))
         else:
-            names.add(_SSS_B)
+            names.add(_RUDOLPH_B if url == RUDOLPH_URL else _SSS_B)
             names.update(item['name'] for key in ('SSS_ItemsList_1', 'SSS_ItemsList_2', 'ChangeItemInfo')
                          for item in state.get(key) or () if isinstance(item, dict) and isinstance(item.get('name'), str))
     return names

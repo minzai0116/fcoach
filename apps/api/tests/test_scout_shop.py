@@ -619,6 +619,39 @@ class ScoutShopTest(TestCase):
         self.assertAlmostEqual(coin_bp, coins * 2)
         self.assertEqual(result[6][3], 0)
 
+    def test_rudolph_request_can_quote_verified_boxes_without_ticket_rules(self):
+        box = '[선수팩 80%] 루돌프 상자'
+        url = sources.ODDS + '?sn=25912'
+        rewards = SimpleNamespace(index={sources.item_key(box): url}, prepare=lambda names: None,
+                                  item=lambda name: shop.Reward(expected=Decimal(4_172_700_000)))
+        with (patch.object(shop, '_published_sources', return_value={}),
+              patch.object(shop, '_reward_catalog', return_value=(rewards, False)),
+              patch.object(special, '_event_state', return_value=None)):
+            self.assertTrue(shop.shop_question('루돌프 비밀상점 기대금액'))
+            reply = shop.shop_answer('루돌프 상자 기대금액')
+        self.assertIn('41억 7,300만 BP', reply['answer'])
+        self.assertIn('참여권 가격과 교환 조건', reply['answer'])
+        self.assertIn(url, [source['url'] for source in reply['sources']])
+
+    def test_rudolph_uses_its_published_feed_and_fixed_lower_grade_rewards(self):
+        state = {
+            'SSS_ItemsList_1': [{'name': 'normal', 'grade': grade, 'cnt': 1} for grade in ('SSS', 'A')],
+            'SSS_ItemsList_2': [{'name': name, 'grade': grade, 'cnt': 1} for name, grade in
+                               [('sss', 'SSS'), ('ss', 'SS'), ('pack', 'S'), ('bp', 'S'), ('pack', 'A'), ('bp', 'A')]],
+            'ChangeItemInfo': [],
+        }
+        values = {'normal': 100, 'sss': 600, 'ss': 300, 'pack': 200, 'bp': 100, special._RUDOLPH_B: 50}
+        rewards = SimpleNamespace(item=lambda name: shop.Reward(expected=Decimal(values[name])))
+        now = datetime(2026, 12, 3, 12, tzinfo=shop.KST)
+        with patch.object(special, '_event_state') as fetch:
+            events = special.available_special_shops(now, 1900, rudolph_only=True,
+                                                   published={special.RUDOLPH_URL: state, 'pachinko': {'IsEndTicket': 1}})
+        fetch.assert_not_called()
+        result, = special.special_shop_plans(events, 1900, rewards)
+        self.assertEqual((result['label'], result['url']), (special.RUDOLPH_LABEL, special.RUDOLPH_URL))
+        single = next(plan for plan in result['plan']['strategies'] if plan['strategy'] == 'special')
+        self.assertEqual((single['spent_fc'], single['expected_bp']), (1900, str(round((600 + 2 * 300 + 16 * 150 + 30 * 50) / 49))))
+
     def test_pachinko_compares_each_mode_with_the_same_allowance(self):
         state = {'SSS_ItemsList_1': [], 'SSS_ItemsList_2': [], 'ChangeItemInfo': []}
         rewards = SimpleNamespace(item=lambda name: SimpleNamespace(expected=1))
