@@ -23,6 +23,8 @@ type BonusComparison = {
   item: BonusPurchase; coin: BonusPurchase;
   coin_alternatives: (BonusPurchase & { exchange_chances: { name: string; cost: number; reach_pct: number }[] })[];
   exchange_chances: { name: string; cost: number; item_pct: number; coin_pct: number }[];
+  ticket_swap?: { upgraded: BonusPurchase; opened: BonusPurchase;
+    exchange_chances: { name: string; cost: number; upgraded_pct: number; opened_pct: number }[] };
 };
 const PACHINKO_MODES = { normal: "일반만", special: "스페셜만", mixed: "혼합" };
 type PachinkoStrategy = {
@@ -165,6 +167,8 @@ function BonusPurchaseSummary({ plan }: { plan: BonusPurchase }) {
 }
 
 function PachinkoBonusComparison({ comparison }: { comparison: BonusComparison }) {
+  const swap = comparison.ticket_swap;
+  const exampleBox = swap?.exchange_chances.find(row => row.cost === 20);
   return <div className={styles.shopBonusComparison}>
     <strong>7회 보너스 수령별 최적 조합</strong>
     <div className={styles.shopBonusPlans}>
@@ -186,6 +190,12 @@ function PachinkoBonusComparison({ comparison }: { comparison: BonusComparison }
     </details>}
     {comparison.coin_alternatives.length > 1 && <details>
       <summary>코인 수령 · SSS 업그레이드 vs 추가 개봉</summary>
+      {swap && <p>
+        같은 {number.format(swap.upgraded.spent_fc)} FC에서 SSS에 쓸 참여권 4장만 추가 개봉으로 바꾸면
+        기대 BP가 {expectedText(swap.upgraded)}에서 {expectedText(swap.opened)}로 달라져요.
+        {exampleBox && <> {number.format(exampleBox.cost)}코인 상자 교환 확률은
+          {" "}{percentText(exampleBox.upgraded_pct)} → {percentText(exampleBox.opened_pct)}예요.</>}
+      </p>}
       <div className={styles.shopBonusPlans}>
         {comparison.coin_alternatives.map(plan => <section key={String(plan.sss_upgrades > 0)}>
           <h5>{plan.sss_upgrades ? "참여권 4장씩 SSS에 사용" : "참여권 전부 개봉"}</h5>

@@ -627,6 +627,10 @@ class ScoutShopTest(TestCase):
         self.assertEqual((upgrades.special_tickets, draws.special_tickets), (17, 17))
         self.assertEqual((draws.ss_upgrades, draws.spent_fc), (1, 33_100))
         self.assertEqual((item_plan.board.reach_pct(15), upgrades.board.reach_pct(15)), (0, 100))
+        same_cost = special._pachinko_ticket_swap(upgrades, 0, board)
+        self.assertEqual((same_cost.spent_fc, same_cost.special_draws, same_cost.bonus_coins, same_cost.expected_bp),
+                         (upgrades.spent_fc, 17, 6, 1712))
+        self.assertEqual((same_cost.ss_upgrades, same_cost.sss_upgrades), (0, 0))
 
     def test_lucky_seven_coin_only_increases_odds_at_bonus_draw(self):
         baseline = special._coin_first_hits((12,))[12]

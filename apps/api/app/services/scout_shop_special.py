@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache, partial
@@ -487,12 +487,22 @@ def _select_pachinko_purchases(normal_options, special_options, allowance, norma
     return item_plans, bonus_item_plans, coin_plans
 
 
-def _optimized_pachinko_bonus(item, coin_alternatives, boxes: list[ExchangeBox]) -> dict | None:
+def _pachinko_ticket_swap(plan: _PachinkoPurchase, normal_bp: float, board_value) -> _PachinkoPurchase:
+    sss = plan.sss_upgrades - 1
+    draws = _pachinko_draws(plan.special_tickets - 4 * sss)
+    base, ss_coins, sss_coins = _BONUS_COINS
+    coins = (draws // 7 - plan.ss_upgrades - sss) * base + plan.ss_upgrades * ss_coins + sss * sss_coins
+    board = board_value(draws, coins)
+    return replace(plan, sss_upgrades=sss, special_draws=draws, board=board, bonus_coins=coins,
+                   expected_bp=plan.normal_draws * normal_bp + board.direct + board.exchange)
+
+
+def _optimized_pachinko_bonus(item, coin_alternatives, boxes: list[ExchangeBox], normal_bp, board_value) -> dict | None:
     if not item or not coin_alternatives:
         return None
     _, item_plan = item
     _, coin_plan = max(coin_alternatives, key=lambda entry: entry[0])
-    return {
+    result = {
         'item': _sss_purchase_plan(item_plan),
         'coin': _sss_purchase_plan(coin_plan),
         'coin_alternatives': [
@@ -504,6 +514,15 @@ def _optimized_pachinko_bonus(item, coin_alternatives, boxes: list[ExchangeBox])
             {'name': box.name, 'cost': box.cost, 'item_pct': item_plan.board.reach_pct(box.cost),
              'coin_pct': coin_plan.board.reach_pct(box.cost)} for box in boxes],
     }
+    if upgraded := next((plan for _, plan in coin_alternatives if plan.sss_upgrades), None):
+        opened = _pachinko_ticket_swap(upgraded, normal_bp, board_value)
+        result['ticket_swap'] = {
+            'upgraded': _sss_purchase_plan(upgraded), 'opened': _sss_purchase_plan(opened),
+            'exchange_chances': [
+                {'name': box.name, 'cost': box.cost, 'upgraded_pct': upgraded.board.reach_pct(box.cost),
+                 'opened_pct': opened.board.reach_pct(box.cost)} for box in boxes],
+        }
+    return result
 
 
 def _best_items(rewards, pool) -> dict[str, float]:
@@ -585,7 +604,8 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
             continue
         score, plan = max(choices, key=lambda entry: entry[0])
         entry = _sss_purchase_plan(plan)
-        if target_bp is None and (comparison := _optimized_pachinko_bonus(bonus_item_plans.get(mode), alternatives, exchange_boxes)):
+        if target_bp is None and (comparison := _optimized_pachinko_bonus(
+                bonus_item_plans.get(mode), alternatives, exchange_boxes, normal_per_draw, board_value)):
             entry['optimized_bonus'] = comparison
         strategies.append((score, entry))
     if not strategies:
@@ -596,7 +616,7 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
         item = max(bonus_item_plans.values(), key=lambda entry: entry[0], default=None)
         options = [max((plan for (_, upgraded), plan in coin_plans.items() if upgraded == has_sss), key=lambda entry: entry[0], default=None)
                    for has_sss in (False, True)]
-        comparison = _optimized_pachinko_bonus(item, [plan for plan in options if plan], exchange_boxes)
+        comparison = _optimized_pachinko_bonus(item, [plan for plan in options if plan], exchange_boxes, normal_per_draw, board_value)
     return {**exchange_info, **leading, **({'optimized_bonus': comparison} if comparison else {}),
             'strategies': [entry for _, entry in strategies],
             'exchange_note': exchange_info['exchange_note'] + ' 구매 구성의 기대 BP와 교환 확률은 각각 따로 계산했어요.',
