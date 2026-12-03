@@ -12,7 +12,7 @@ from bs4 import BeautifulSoup
 from app.services import scout_coach, scout_shop as shop, scout_shop_ingame as ingame, scout_shop_market as market, scout_shop_sources as sources
 from app.services import scout_shop_special as special
 from app.services.scout_shop_exchange import ExchangeBox, exchange_quotes
-from app.services.scout_pachinko import FestaWallet, reset_outcomes, special_bundles
+from app.services.scout_pachinko import FestaWallet, RESET_TRIALS, reset_coin_hits, reset_outcomes, special_bundles
 
 
 def product(pid, name, price, *, currency='FC', fc=None, limit=None):
@@ -612,18 +612,18 @@ class ScoutShopTest(TestCase):
         self.assertEqual(box.expected_bp, 2.5)
         self.assertFalse(box.incomplete)
 
-    def test_pachinko_reset_after_ss_in_first_two_changes_the_next_draw(self):
+    def test_fixed_pachinko_reset_matches_coin_exchange_calculation(self):
         sizes = (1, 1, 0, 3, 0)
-        sss = reset_outcomes('sss', sizes, 3)
-        early = reset_outcomes('early_ss', sizes, 3)
-        self.assertEqual(sss[1], early[1])
+        coins = (2, 1, 1, 1, 1)
+        outcomes = reset_outcomes(sizes, 7)
         # Two SS grades in the first two paid draws require a reset after the first.
-        self.assertEqual(sss[2][(0, 2, 0, 0, 0)], 0)
-        self.assertGreater(early[2][(0, 2, 0, 0, 0)], 0)
-        for rule in ('sss', 'early_ss'):
-            board = special._reset_board_evaluator(rule, [1] * 5, [(1, 1, None)], 7, 1)(7, 3)
-            self.assertAlmostEqual(sum(board.remaining.values()), 1)
-            self.assertGreaterEqual(board.average_coins, 3)
+        self.assertGreater(outcomes[2][(0, 2, 0, 0, 0)], 0)
+        item, bonus = reset_coin_hits(sizes, coins, (10,), 3)
+        for hits, extra in ((item, 0), (bonus, 3)):
+            expected = sum(weight for counts, weight in outcomes[7].items()
+                           if sum(count * value for count, value in zip(counts, coins)) + extra >= 10)
+            self.assertAlmostEqual(sum(hits[10][:8]), expected / RESET_TRIALS)
+            self.assertAlmostEqual(sum(hits[10]), 1)
 
     def test_pachinko_festa_requires_earlier_purchase_and_bonus_eligibility(self):
         self.assertGreater(FestaWallet(14_500, 0).order((0, 0, 0, 0, 0, 1, 0))[0], 14_500)
@@ -701,7 +701,8 @@ class ScoutShopTest(TestCase):
         result, = special.special_shop_plans(events, 1900, rewards)
         self.assertEqual((result['label'], result['url']), (special.RUDOLPH_LABEL, special.RUDOLPH_URL))
         single = next(plan for plan in result['plan']['strategies'] if plan['strategy'] == 'special')
-        self.assertEqual((single['spent_fc'], single['expected_bp']), (1900, str(round((600 + 2 * 300 + 16 * 150 + 30 * 50) / 49))))
+        self.assertEqual(single['spent_fc'], 1900)
+        self.assertAlmostEqual(int(single['expected_bp']), (600 + 2 * 300 + 16 * 150 + 30 * 50) / 49, delta=4)
 
     def test_pachinko_budget_comparison_limits_shops_and_modes_and_keeps_them_on_membership_change(self):
         now = datetime(2026, 12, 3, 12, tzinfo=shop.KST)
@@ -726,12 +727,12 @@ class ScoutShopTest(TestCase):
             clock.now.return_value = now
             first = shop.shop_answer('30만원으로 빠칭코 스페셜vs일반 뭐할까?')
             followup = shop.shop_answer('실버 멤버십 할인 적용', previous=first['shop_context'])
-            reset = shop.shop_answer('빠칭코 SSS 또는 첫 두 칸에서 SS가 나오면 리셋', previous=followup['shop_context'])
-            rebate = shop.shop_answer('빠칭코 쓸돌 FC 적용', previous=reset['shop_context'])
+            rebate = shop.shop_answer('빠칭코 쓸돌 FC 적용', previous={**followup['shop_context'], 'pachinko_reset': 'full'})
             self.assertEqual(rebate['shop_comparison']['pachinko_settings']['reset'], 'early_ss')
+            self.assertIn('첫 두 칸', first['shop_comparison']['pachinko_settings']['reset_label'])
             self.assertTrue(rebate['shop_comparison']['pachinko_settings']['festa'])
             self.assertIn('festa', rebate['shop_comparison']['special'][0]['plan'])
-            for reply in (first, followup, reset, rebate):
+            for reply in (first, followup, rebate):
                 comparison = reply['shop_comparison']
                 self.assertEqual(comparison['scope'], 'pachinko')
                 self.assertIsNone(comparison['expected'])
@@ -744,6 +745,7 @@ class ScoutShopTest(TestCase):
                 self.assertEqual(box['cost'], 20)
                 self.assertGreaterEqual(box['coin_bonus_quote']['reach_pct'], box['reach_pct'])
                 self.assertIn('아이템 대신 코인', event['exchange_note'])
+                self.assertIn('첫 두 칸', event['exchange_note'])
                 self.assertIn('optimized_bonus', event['plan']['strategies'][1])
             fetch.assert_not_called()
 

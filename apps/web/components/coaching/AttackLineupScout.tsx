@@ -40,7 +40,7 @@ export type AttackResult = {
   team_scope?: "selected" | "daily" | "default" | "all";
   excluded_teams?: string[];
   budget_target_percent?: number;
-  wing_min_weak_foot?: number; wing_dual_traits?: boolean; crossing?: boolean;
+  wing_min_weak_foot?: number; wing_dual_traits?: boolean; crossing?: boolean; wing_pair_only?: boolean;
   squad_budget_bp?: string; estimated_attack_budget?: boolean;
 };
 
@@ -151,6 +151,8 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
   const { lineups, checked } = result;
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const count = result.slot_count ?? 4;
+  const wingPair = result.wing_pair_only;
+  const budgetScope = wingPair ? "양쪽 윙" : "공격진";
   const unmatched = checked.filter(color => color.status === "no_lineup").length;
   const failed = checked.filter(color => color.status === "unavailable");
   const groups = [{ title: result.team_scope === "all" ? "상위 조합" : "", rows: lineups }];
@@ -167,17 +169,18 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
     result.wing_dual_traits && `양쪽 윙 각각 ${traits.map(trait => trait.label).join("·")} 동시 적용`,
   ].filter(Boolean).join(" · ");
   return <div className={styles.attackResults}>
-    {(!compact || !traits.length || !!restrictions) && <div className={styles.heading}>
-      <h5>팀컬러별 공격진 추천</h5>
-      <p>{formation} · 공격진 {count}명 · {gradeRange} · 예산 {priceText(result.budget_bp)}</p>
+    {(!compact || !traits.length || !!restrictions || wingPair) && <div className={styles.heading}>
+      <h5>{wingPair ? "양쪽 윙이 맞는 팀컬러" : "팀컬러별 공격진 추천"}</h5>
+      <p>{wingPair ? "LW·RW 2명" : `${formation} · 공격진 ${count}명`} · {gradeRange} · 합산 예산 {priceText(result.budget_bp)}</p>
     </div>}
     {!!restrictions && <p className={styles.note}>{restrictions}</p>}
     {result.squad_budget_bp && <p className={styles.note}>
-      구단가치 {priceText(result.squad_budget_bp)} 기준 · {result.estimated_attack_budget ? "초기 공격진 예산" : "공격진 예산"} {priceText(result.budget_bp)}
+      구단가치 {priceText(result.squad_budget_bp)} 기준 · {result.estimated_attack_budget && "초기 "}{budgetScope} 예산 {priceText(result.budget_bp)}
       {result.estimated_attack_budget && " · 다른 금액을 말하면 다시 비교할 수 있어요."}
     </p>}
     {!!lineups.length && <p className={styles.note}>{result.crossing
-      ? "공격진의 등록 포지션과 최저 OVR을 보고, 비슷한 조합은 양쪽 윙의 크로스와 원톱의 헤더를 비교했어요."
+      ? wingPair ? "등록 포지션과 최저 OVR이 비슷한 조합은 양쪽 윙의 크로스를 비교했어요."
+        : "공격진의 등록 포지션과 최저 OVR을 보고, 비슷한 조합은 양쪽 윙의 크로스와 원톱의 헤더를 비교했어요."
       : traits.length
       ? "요청한 특성 적용을 먼저 비교합니다. 같은 조건에서는 포지션이 맞는 선수, 등록 OVR과 예산 배분을 봅니다."
       : "등록 포지션이 맞는 자리 수와 조합에서 가장 낮은 OVR을 먼저 비교해, 한 자리가 약해지지 않도록 골랐어요."}</p>}
@@ -253,7 +256,7 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
       </details>;
     })}</Fragment>)}
     {!lineups.length && <p role="status">{restrictions
-      ? "양쪽 윙 조건과 공격진 예산을 모두 충족하는 조합을 찾지 못했어요. 예산이나 약발 조건을 바꿔 다시 찾을 수 있어요."
+      ? `양쪽 윙 조건과 ${budgetScope} 예산을 모두 충족하는 조합을 찾지 못했어요. 예산이나 특성·약발 조건을 바꿔 다시 찾을 수 있어요.`
       : `조회한 후보에서 예산에 맞는 ${count}인 조합을 찾지 못했습니다.`}</p>}
     {!!lineups.length && <p className={styles.note}>데이터센터 시세 기준이에요. 실제 매물은 이적시장에서 확인할 수 있어요.</p>}
     <p className={styles.note}>{result.team_scope === "all" ? result.excluded_teams?.length ? "요청한 제외 팀을 뺀 공식 소속 팀컬러" : "공식 소속 팀컬러 전체" : result.team_scope === "daily" ? "데일리 차트 인기 팀컬러" : result.team_scope === "selected" ? "지정한 팀컬러" : "자동 선정 팀컬러"} {checked.length}곳 · 조합 {checked.length - unmatched - failed.length}곳 · 조건 불충족 {unmatched}곳{failed.length > 0 && ` · 조회 실패 ${failed.length}곳`}. 팀별 공개 검색 결과 기준입니다.</p>

@@ -14,14 +14,7 @@ type Plan = {
   reference_terms?: boolean;
   estimated?: boolean; incomplete?: boolean; items: ShopLine[]; black_festa?: BlackFesta;
 };
-type PachinkoSettings = {
-  reset: "full" | "sss" | "early_ss"; festa: boolean; festa_available: boolean; progress: number;
-};
-const PACHINKO_RESET = {
-  full: "49칸 모두 개봉",
-  sss: "SSS가 나오면 리셋",
-  early_ss: "SSS 또는 첫 두 칸에서 SS가 나오면 리셋",
-};
+type PachinkoSettings = { reset_label?: string; festa: boolean; festa_available: boolean; progress: number };
 type PachinkoReceipt = {
   coins: number; earned_fc: number; used_fc: number; prior_entries: number; url: string;
   steps: Array<{ name: string; quantity: number; unit_fc: number; earned_fc: number }>;
@@ -227,16 +220,11 @@ function PachinkoBonusComparison({ comparison }: { comparison: BonusComparison }
 }
 
 function PachinkoControls({ data, onChange, disabled }: {
-  data: PachinkoSettings; onChange: (question: string) => void; disabled?: boolean;
+  data: PachinkoSettings; onChange?: (question: string) => void; disabled?: boolean;
 }) {
   return <div className={styles.shopPachinkoControls}>
-    <label><span>판 운영</span>
-      <select value={data.reset} disabled={disabled} onChange={event =>
-        onChange(`빠칭코 ${PACHINKO_RESET[event.target.value as PachinkoSettings["reset"]]}`)}>
-        {Object.entries(PACHINKO_RESET).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-      </select>
-    </label>
-    {data.festa_available && <label>
+    {data.reset_label && <p>판 운영 · {data.reset_label}</p>}
+    {data.festa_available && onChange && <label>
       <input type="checkbox" checked={data.festa} disabled={disabled} onChange={event =>
         onChange(event.target.checked ? "빠칭코 쓸돌 FC 적용" : "빠칭코 쓸돌 FC 제외")} />
       <span>쓸돌 FC 재사용{data.festa && ` · 누적 ${number.format(data.progress)}회부터`}</span>
@@ -314,7 +302,7 @@ function ExchangeBoxes({ event, expanded }: { event: Special; expanded?: boolean
   const showChance = boxes.some(box => box.reach_pct !== undefined);
   const hasNearby = boxes.some(box => box.nearby);
   return <details className={styles.shopBoxPanel} open={expanded || undefined}>
-    <summary><strong>{event.kind === "pachinko" ? "코인 우선 상자 교환 · 49칸 완주 기준" : `${event.label} 교환 상자`}</strong><span>{boxes.length}종{hasNearby && " · 추가 예산 비교"}</span></summary>
+    <summary><strong>{event.kind === "pachinko" ? "코인 우선 상자 교환" : `${event.label} 교환 상자`}</strong><span>{boxes.length}종{hasNearby && " · 추가 예산 비교"}</span></summary>
     {event.kind === "pachinko" && event.exchange_note && <p className={styles.shopExchangeNote}>{event.exchange_note}</p>}
     <table className={styles.shopExchanges} data-chance={showChance} aria-label={`${event.label} 상자 비교`}>
       <thead><tr><th scope="col">교환 상자</th><th scope="col">상자당 기대 BP</th><th scope="col">첫 교환 예산</th>
@@ -649,7 +637,7 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, on
       </p>}
       {data.retail_scope === "web" && !data.ingame && <p>일반 패키지는 공식 웹 상점 기준이에요. {data.retail_scope_url &&
         <a href={data.retail_scope_url} target="_blank" rel="noreferrer">인게임 전용 상품 안내 ↗</a>}</p>}
-      {pachinko && data.pachinko_settings && onPachinkoChange &&
+      {pachinko && data.pachinko_settings &&
         <PachinkoControls data={data.pachinko_settings} onChange={onPachinkoChange} disabled={disabled} />}
       {pachinko ? <PachinkoBudget event={pachinko} unit={unit} /> : <details className={styles.shopExtra} open={!data.recommendation}>
         <summary>상품·상점별 비교</summary><div className={styles.shopPlans}>

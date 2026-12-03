@@ -82,18 +82,18 @@ class MarketProfile:
         return MarketProfile(self.formation, self.grade, ())
 
     def queries(self, color_ids: list[int]):
-        from app.services.attack_scout import FORMATIONS
+        from app.services.attack_scout import SEARCH_SLOTS
 
-        positions = tuple(dict.fromkeys(chain.from_iterable(FORMATIONS[self.formation].values())))
+        positions = tuple(dict.fromkeys(chain.from_iterable(SEARCH_SLOTS[self.formation].values())))
         return [(color_id, self.grade, positions, trait)
                 for color_id in sorted(color_ids) for trait in (None, *self.traits)]
 
 
 def market_profile(formation: str, grade: int, trait_codes=None) -> MarketProfile | None:
-    from app.services.attack_scout import ATTACK_TRAITS, DEFAULT_TRAITS, FORMATIONS
+    from app.services.attack_scout import ATTACK_TRAITS, DEFAULT_TRAITS, SEARCH_SLOTS
 
     traits = tuple(sorted(DEFAULT_TRAITS if trait_codes is None else trait_codes))
-    if (formation in FORMATIONS and 8 <= grade <= 11 and len(traits) <= 2
+    if (formation in SEARCH_SLOTS and 8 <= grade <= 11 and len(traits) <= 2
             and len(set(traits)) == len(traits) and set(traits) <= ATTACK_TRAITS):
         return MarketProfile(formation, grade, traits)
     return None

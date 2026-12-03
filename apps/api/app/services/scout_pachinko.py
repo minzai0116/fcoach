@@ -7,11 +7,8 @@ from random import Random
 from app.services import scout_shop_black_festa as festa
 
 
-RESET_LABELS = {
-    'full': '49칸 모두 개봉',
-    'sss': 'SSS가 나오면 리셋',
-    'early_ss': 'SSS 또는 첫 두 칸에서 SS가 나오면 리셋',
-}
+RUDOLPH_RESET = 'early_ss'
+RUDOLPH_RESET_LABEL = 'SSS가 나오거나 첫 두 칸에서 SS가 나오면 리셋'
 RESET_TRIALS = 8192
 # FC prices, ticket quantities and Black Festa coins from the Rudolph shop.
 TICKET_PRODUCTS = (
@@ -20,34 +17,63 @@ TICKET_PRODUCTS = (
 )
 
 
-@lru_cache(maxsize=6)
-def reset_outcomes(rule: str, sizes: tuple[int, ...], maximum: int):
-    """Count outcomes for each paid prefix, including free openings on completed boards."""
+def _reset_rounds(sizes: tuple[int, ...], maximum: int, seed: int):
     faces = [grade for grade, count in enumerate(sizes) for _ in range(count)]
-    board_size = len(faces)
-    seeds = Random(261203)
-    rng = Random()
+    rng = Random(seed)
+    board = faces.copy()
+    for _ in range(maximum):
+        grades = []
+        opening = True
+        while opening:
+            index = rng.randrange(len(board))
+            grade = board[index]
+            opened = len(faces) - len(board) + 1
+            board[index] = board[-1]
+            board.pop()
+            grades.append(grade)
+            completed = not board
+            if completed or grade == 0 or (grade == 1 and opened <= 2):
+                board = faces.copy()
+            opening = completed
+        yield grades
+
+
+@lru_cache(maxsize=4)
+def reset_outcomes(sizes: tuple[int, ...], maximum: int):
+    """Count outcomes for each paid prefix, including free openings on completed boards."""
     history = [Counter() for _ in range(maximum + 1)]
+    seeds = Random(261203)
     for _ in range(RESET_TRIALS):
-        rng.seed(seeds.getrandbits(64))
         counts = [0] * len(sizes)
-        board = faces.copy()
         history[0][tuple(counts)] += 1
-        for tickets in range(1, maximum + 1):
-            paid = True
-            while paid:
-                grade_index = rng.randrange(len(board))
-                grade = board[grade_index]
-                opened = board_size - len(board) + 1
-                board[grade_index] = board[-1]
-                board.pop()
+        for tickets, grades in enumerate(_reset_rounds(sizes, maximum, seeds.getrandbits(64)), 1):
+            for grade in grades:
                 counts[grade] += 1
-                completed = not board
-                if completed or grade == 0 or (rule == 'early_ss' and grade == 1 and opened <= 2):
-                    board = faces.copy()
-                paid = completed
             history[tickets][tuple(counts)] += 1
     return history
+
+
+@lru_cache(maxsize=4)
+def reset_coin_hits(sizes: tuple[int, ...], coins: tuple[int, ...], targets: tuple[int, ...], bonus_coins: int):
+    if not targets:
+        return {}, {}
+    maximum = max(targets) // min(coins) + 1
+    hit_counts = tuple({cost: [0] * (maximum + 1) for cost in targets} for _ in range(2))
+    seeds = Random(261203)
+    for _ in range(RESET_TRIALS):
+        indices = [0, 0]
+        balance = openings = 0
+        for tickets, grades in enumerate(_reset_rounds(sizes, maximum, seeds.getrandbits(64)), 1):
+            balance += sum(coins[grade] for grade in grades)
+            openings += len(grades)
+            for row, reachable in enumerate((balance, balance + openings // 7 * bonus_coins)):
+                while indices[row] < len(targets) and targets[indices[row]] <= reachable:
+                    hit_counts[row][targets[indices[row]]][tickets] += 1
+                    indices[row] += 1
+            if indices[0] == len(targets):
+                break
+    return tuple({cost: tuple(count / RESET_TRIALS for count in hits) for cost, hits in counts.items()}
+                 for counts in hit_counts)
 
 
 class FestaWallet:

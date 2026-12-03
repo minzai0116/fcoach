@@ -13,7 +13,7 @@ import requests
 from app.services.scout_shop_sources import KST, SHOP, ShopSourceError, item_key, probability_groups
 from app.services.cache import CacheClient
 from app.services.scout_shop_exchange import ExchangeBox, exchange_quotes
-from app.services.scout_pachinko import FestaWallet, RESET_LABELS, RESET_TRIALS, reset_outcomes, special_bundles
+from app.services.scout_pachinko import FestaWallet, RUDOLPH_RESET, RUDOLPH_RESET_LABEL, RESET_TRIALS, reset_coin_hits, reset_outcomes, special_bundles
 
 
 _CACHE = CacheClient()
@@ -410,13 +410,13 @@ def _sss_board_evaluator(values: list[float], choices: list[tuple[int, float, in
     return evaluate
 
 
-def _reset_sample(rule: str, sizes: tuple[int, ...], maximum: int):
+def _reset_sample(sizes: tuple[int, ...], maximum: int):
     bucket = next((size for size in (24, 48, 96, 192) if maximum <= size), maximum)
-    return reset_outcomes(rule, sizes, bucket)
+    return reset_outcomes(sizes, bucket)
 
 
-def _reset_board_evaluator(rule, values, choices, maximum, base_bonus):
-    histories = _reset_sample(rule, _SSS_SIZES, maximum)
+def _reset_board_evaluator(values, choices, maximum, base_bonus):
+    histories = _reset_sample(_SSS_SIZES, maximum)
     max_openings = max(sum(counts) for counts in histories[maximum])
     max_coins = max_openings * max(_SSS_COINS) + (max_openings // 7) * max(_BONUS_COINS)
     exchanges = _exchange_table(max_coins, choices)
@@ -638,14 +638,18 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
                                                   item.expected is None or item.partial, item_count, cap))
     except (KeyError, TypeError, ValueError):
         return None
-    exchange_info = {'exchange_note': '49칸 완주·쓸돌 미적용 참고값이에요. 보유 코인 0개부터 스페셜 칸마다 아이템 대신 코인을 받아 상자 1회 교환을 노리는 기준이에요.'}
+    board_rule = RUDOLPH_RESET_LABEL if reset == RUDOLPH_RESET else '49칸 모두 개봉'
+    exchange_info = {'exchange_note': f'{board_rule} · 쓸돌 미적용 참고값이에요. 보유 코인 0개부터 스페셜 칸마다 아이템 대신 코인을 받아 상자 1회 교환을 노리는 기준이에요.'}
     if target_bp is None:
         targets = tuple(sorted({box.cost for box in exchange_boxes}))
-        hits = _coin_first_hits(targets)
+        if reset == RUDOLPH_RESET:
+            hits, bonus_hits = reset_coin_hits(_SSS_SIZES, _SSS_COINS, targets, _BONUS_COINS[0])
+        else:
+            hits = _coin_first_hits(targets)
+            bonus_hits = _coin_first_hits(targets, _BONUS_COINS[0]) if compare_bonus else {}
         costs = _ticket_costs(_SSS_BUNDLES, max(map(len, hits.values()), default=1) - 1)
         quotes = exchange_quotes(exchange_boxes, hits, costs, allowance, topups, cash_budget, cash_unit=cash_unit)
         if compare_bonus and quotes:
-            bonus_hits = _coin_first_hits(targets, _BONUS_COINS[0])
             coin_quotes = exchange_quotes(exchange_boxes, bonus_hits, costs, allowance, topups, cash_budget, cash_unit=cash_unit)
             for item, coin in zip(quotes, coin_quotes):
                 item['coin_bonus_quote'] = {key: coin[key] for key in ('reach_pct', 'budget_50', 'budget_90') if key in coin}
@@ -681,8 +685,8 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
     if reset == 'full':
         board_value = _sss_board_evaluator(items, variants, _pachinko_draws(max(special_options)))
     else:
-        board_value = _reset_board_evaluator(reset, items, variants, max(special_options), special['S'])
-        outcomes = _reset_sample(reset, (9, 0, 0, 40, 0), max(normal_options)) if max(normal_options) else None
+        board_value = _reset_board_evaluator(items, variants, max(special_options), special['S'])
+        outcomes = _reset_sample((9, 0, 0, 40, 0), max(normal_options)) if max(normal_options) else None
 
         @lru_cache(maxsize=None)
         def normal_value(tickets):
@@ -719,7 +723,7 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
     return {**exchange_info, **leading, **({'optimized_bonus': comparison} if comparison else {}),
             'strategies': [entry for _, entry in strategies],
             'exchange_note': exchange_info['exchange_note'] + ' 구매 구성의 기대 BP와 교환 확률은 각각 따로 계산했어요.',
-            'note': f'판 운영은 {RESET_LABELS[reset]} 기준이에요. '
+            'note': f'판 운영은 {board_rule} 기준이에요. '
                     + (f'{RESET_TRIALS:,}회 모의 실험으로 판 리셋과 무료 참여권을 반영했어요. 표시한 개봉 횟수는 유료 참여권 기준이에요. ' if reset != 'full' else '')
                     + '7회 보너스 누적은 판을 바꿔도 이어져요. 코인 교환 한도와 SS·SSS 업그레이드도 계산했어요. '
                     + ('쓸돌은 구매로 받은 최소 확정 FC만 다음 결제에 사용해요. ' if wallet else '') + excluded}
@@ -761,7 +765,7 @@ def available_special_shops(now: datetime, allowance: int, *, published: dict | 
     events = (
         ('keys', '열쇠 상점', _KEY_URL, 'AjaxInfoForKey', (11, 26), (12, 31), 1590, _key_plan),
         ('pachinko', RUDOLPH_LABEL, RUDOLPH_URL, 'AjaxInfo', (12, 3), (12, 31), 990,
-         partial(_sss_plan, floor_name=_RUDOLPH_B, fixed_lower_grades=True, compare_bonus=True,
+         partial(_sss_plan, floor_name=_RUDOLPH_B, fixed_lower_grades=True, compare_bonus=True, reset=RUDOLPH_RESET,
                  excluded='코인 복사기와 기초 훈련 교재의 가치는 제외했어요.')),
         ('pachinko', '빠칭코', _SSS_URL, 'AjaxInfo', (11, 5), (12, 4), 990, _sss_plan),
     )
@@ -799,7 +803,7 @@ def special_rewards(events: list) -> set[str]:
 
 def special_shop_plans(events: list, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW',
                        target_bp: int | None = None, purchase_frontiers: dict | None = None,
-                       pachinko_modes: tuple[str, ...] = (), reset: str = 'full',
+                       pachinko_modes: tuple[str, ...] = (),
                        pachinko_festa: int | None = None) -> list[dict]:
     results = []
     for kind, label, url, state, plan in events:
@@ -807,7 +811,7 @@ def special_shop_plans(events: list, allowance: int | None, rewards, *, topups=(
         if kind == 'pachinko' and pachinko_modes:
             extra['modes'] = pachinko_modes
         if url == RUDOLPH_URL:
-            extra.update(reset=reset, festa_progress=pachinko_festa)
+            extra['festa_progress'] = pachinko_festa
         if not state:
             computed = {}
         elif target_bp is not None:

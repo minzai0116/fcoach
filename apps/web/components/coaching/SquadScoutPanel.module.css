@@ -228,7 +228,6 @@
 .shopBonusComparison > strong { color: #21416a; font-size: .82rem; }
 .shopPachinkoControls { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 7px 0; }
 .shopPachinkoControls label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: #405a77; font-size: .82rem; }
-.shopPachinkoControls select { max-width: 100%; min-height: 36px; padding: 4px 6px; border: 1px solid #bdcde2; border-radius: 6px; color: #21416a; background: #fff; }
 .shopBonusPlans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); gap: 6px; }
 .shopBonusPlans section { display: grid; align-content: start; gap: 4px; padding: 7px; background: #fff; border: 1px solid #dbe7f7; border-radius: 6px; }
 .shopBonusPlans h5 { margin: 0; color: #21416a; font-size: .78rem; }

@@ -20,6 +20,55 @@ class AttackScoutTest(unittest.TestCase):
         self.pick_rates = self.enterContext(patch.object(scout, 'attack_ranker_pick_rates', return_value=(None, {})))
         self.pick_counts = self.enterContext(patch.object(scout, 'attack_ranker_counts', return_value={}))
 
+    def test_casual_winger_team_questions_use_two_slots_and_keep_both_traits(self):
+        colors = {'colors': [{'id': 1, 'name': '비교 팀'}], 'defaults': [1]}
+        with (patch.object(scout_attack_chat, 'comparison_colors', return_value=colors),
+              patch.object(scout_coach, 'start_search', return_value={'id': 'wide'}) as search,
+              patch.object(scout_coach, '_ask_model') as model):
+            for ending in ('어디있을까여?', '추천좀'):
+                with self.subTest(ending=ending):
+                    first = scout_coach.answer(None, None, f'300억 쯤으로 두심 스스 윙어 되는 팀 {ending}')
+                    self.assertEqual(first['attack_search'], {'id': 'wide'})
+                    self.assertIn('양쪽 윙 합산 300억 BP', first['answer'])
+                    settings = search.call_args.kwargs
+                    self.assertEqual(settings['formation'], scout.WING_PAIR_SCOPE)
+                    self.assertEqual(settings['budget'], 30_000_000_000)
+                    self.assertIsNone(settings['color_ids'])
+                    self.assertEqual(settings['trait_codes'], [scout.HEARTS, scout.SPEED])
+                    self.assertTrue(settings['wing_dual_traits'])
+                    self.assertNotIn('wing_min_weak_foot', settings)
+                    scout_coach.answer(None, None, '그럼 약발4 이상', first['conversation'])
+                    self.assertEqual(search.call_args.kwargs['formation'], scout.WING_PAIR_SCOPE)
+                    self.assertEqual(search.call_args.kwargs['wing_min_weak_foot'], 4)
+            model.assert_not_called()
+
+    def test_winger_team_search_needs_no_striker_and_uses_its_own_market_profile(self):
+        teams = [{'id': 1, 'name': '두 윙 보유'}, {'id': 2, 'name': '한쪽만 보유'}]
+        left = card(100000001, 150, 26, LW=136)
+        right = card(100000002, 250, 27, RW=139)
+        profile = attack_search.market_profile(scout.WING_PAIR_SCOPE, 8, [scout.HEARTS, scout.SPEED])
+        positions = ('LW', 'LM', 'RW', 'RM')
+        self.assertEqual(profile.queries([1])[0], (1, 8, positions, None))
+
+        def fetch(team, grade, roles, trait):
+            self.assertEqual(roles, positions)
+            rows = [left] if trait != scout.HEARTS else []
+            if team == 1 and trait != scout.SPEED:
+                rows.append(right)
+            return {'cards': rows, 'limit_reached': False}
+
+        with (patch.object(scout, 'affiliation_colors', return_value=teams),
+              patch.object(scout, 'attack_cards', side_effect=fetch)):
+            result = scout.recommend_attack(500, 8, 'both', [1, 2], scout.WING_PAIR_SCOPE,
+                                            trait_codes=[scout.HEARTS, scout.SPEED], wing_dual_traits=True)
+        self.assertTrue(result['wing_pair_only'])
+        self.assertEqual(result['slot_count'], 2)
+        lineup, = result['lineups']
+        self.assertEqual(lineup['id'], 1)
+        self.assertEqual(lineup['dual'], 2)
+        self.assertEqual(lineup['total_bp'], '400')
+        self.assertEqual([player['slot'] for player in lineup['players']], ['LW', 'RW'])
+
     def test_crossing_team_chat_keeps_the_whole_budget_separate_and_supports_followups(self):
         prompt = ('총 구단가치는 600억 좀 넘을거같고 포메이션은 42211에 주로 크로스 좋아합니다. '
                   '양쪽 윙 모두 약발4 이상에 두심스스 가능한 밸런스 좋은 팀 어디어디 있을까요?')

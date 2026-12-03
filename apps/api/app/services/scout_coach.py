@@ -7,7 +7,7 @@ from collections import OrderedDict
 from threading import Lock
 from uuid import uuid4
 
-from app.services.attack_scout import chat_attack_summary, recommend_attack
+from app.services.attack_scout import WING_PAIR_SCOPE, chat_attack_summary, recommend_attack
 from app.services.attack_search import start_search
 from app.services.cache import CacheClient
 from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades, team_color_question
@@ -22,7 +22,7 @@ from app.services.scout_lineup import describe_lineup, lineup_question, parse_fo
 from app.services.scout_notices import gameplay_announcement, mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
 from app.services.scout_game_guide import guide_answer
 from app.services.scout_review import build_review, review_choices
-from app.services.scout_shop import pachinko_reset_request, shop_answer, shop_question, shop_target_followup
+from app.services.scout_shop import shop_answer, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
 from app.services.scout_price import format_bp
 from app.services.scout_traits import advise_trait, trait_addition_question
@@ -349,11 +349,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if coupon := coupon_answer(message):
         return {**base, **coupon}
     shop = shop_question(message)
-    reset = pachinko_reset_request(message)
-    if shop or (conversation_key and not new_topic and (reports_purchase(message) or shop_target_followup(message) or reset)):
+    if shop or (conversation_key and not new_topic and (reports_purchase(message) or shop_target_followup(message))):
         previous_shop = None if new_topic else _load(conversation_key).get('shop')
-        pachinko_followup = reset and previous_shop and previous_shop.get('target_shops') in (['pachinko'], ('pachinko',))
-        if shop or pachinko_followup or (previous_shop and (reports_purchase(message) or previous_shop.get('target_bp'))):
+        if shop or (previous_shop and (reports_purchase(message) or previous_shop.get('target_bp'))):
             reply = shop_answer(message, previous=previous_shop) if previous_shop else shop_answer(message)
             if shop_context := reply.pop('shop_context', previous_shop):
                 reply['conversation'] = _store({'shop': shop_context})
@@ -375,7 +373,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**base, **guide}
     if formation_comparison := compare_formations(message):
         return {**base, 'answer': formation_comparison}
-    if _whole_squad_question(message):
+    if _whole_squad_question(message) and not team_color_question(message):
         return {**base, 'answer': '새 팀을 짜려는 질문이군요. 포메이션과 공격진에 쓸 BP를 알려주면 전방 조합을 추천할 수 있어요. 이미 쓰는 팀이라면 공개 피드를 연결하고 보강할 자리를 알려주세요.'}
     if session is None:
         session = {} if new_topic else _load(conversation_key)
@@ -533,6 +531,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             search = start_search(**{key: value for key, value in conditions.items() if key != 'all_colors'})
             text = ('요청한 팀을 제외하고 공식 소속 팀컬러에서 찾아볼게요.' if conditions.get('excluded_color_ids')
                     else '공식 소속 팀컬러 전체에서 찾아볼게요.')
+            if conditions['formation'] == WING_PAIR_SCOPE:
+                text = f"양쪽 윙 합산 {format_bp(conditions['budget'])} 기준으로 {text}"
             return {**reply, 'answer': text, 'attack_search': search}
         attack = recommend_attack(**conditions)
         description = chat_attack_summary(attack)

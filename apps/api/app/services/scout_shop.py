@@ -29,6 +29,7 @@ from app.services.scout_shop_ingame import active_ingame_products, ingame_catalo
 from app.services.scout_shop_market import RankedMarket
 from app.services import scout_shop_reinvestment as reinvestment
 from app.services.scout_price import format_bp
+from app.services.scout_pachinko import RUDOLPH_RESET, RUDOLPH_RESET_LABEL
 from app.services.scout_shop_purchases import apply_purchase_reports, split_purchase_reports
 from app.services.scout_shop_sources import (
     KST, MEMBERSHIP, ODDS, SHOP, ShopMaintenance, ShopSourceError,
@@ -63,9 +64,6 @@ _PACHINKO_MODE = r'(?:일반|스페셜|혼합)'
 _PACHINKO_MODE_COMPARISON = re.compile(
     rf'{_PACHINKO_MODE}(?:\s*만)?(?:\s*(?:vs\.?|대|이랑|랑|와|과|하고|/|·|,)\s*{_PACHINKO_MODE}(?:\s*만)?)+', re.I)
 _PACHINKO_MODE_ONLY = re.compile(rf'({_PACHINKO_MODE})\s*(?:만|위주)|혼합')
-_PACHINKO_EARLY_RESET = re.compile(r'(?:첫|처음|1\s*[~·–-]\s*2|두\s*번째|2\s*칸).{0,34}ss|ss.{0,24}(?:첫|처음|1\s*[~·–-]\s*2|두\s*번째)', re.I)
-_PACHINKO_SSS_RESET = re.compile(r'sss.{0,28}(?:리셋|새\s*판)|(?:리셋|새\s*판).{0,20}sss', re.I)
-_PACHINKO_FULL = re.compile(r'49\s*칸.{0,12}(?:완주|모두|전부|끝까지)|(?:빠칭코|판).{0,12}완주')
 _FESTA_EXCLUDE = re.compile(r'(?:쓸돌|블랙\s*페스타).{0,12}(?:제외|미적용|빼|없이)')
 _BOX_QUESTION = re.compile(r'상자|교환|얼마|몇\s*(?:개|번)|기댓값|기대\s*(?:BP|값|금액)', re.I)
 _SHOP_POLICY = SHOP + 'shop/PaidItemPolicy'
@@ -466,7 +464,7 @@ def _target_retail_plans(rated, game_rated, topups, funding, budget, target, web
 
 
 def _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards, *, festa_progress=None, pachinko_modes=(),
-                       reset='full', pachinko_festa=None):
+                       pachinko_festa=None):
     web_frontier = _pack_frontier(rated, funding[-1][1], True)
     pc_frontier = _pack_frontier(game_rated, budget, True)
     web, mixed = _target_retail_plans(rated, game_rated, topups, funding, budget, target, web_frontier, pc_frontier,
@@ -478,7 +476,7 @@ def _target_comparison(rated, game_rated, topups, funding, budget, target, event
     funding_fc = [state[1] for state in funding]
     frontiers = {} if rated or game_rated or len(events) > 1 else None
     for event in special_shop_plans(events, funding[-1][1], rewards, target_bp=target,
-                                    purchase_frontiers=frontiers, pachinko_modes=pachinko_modes, reset=reset, pachinko_festa=pachinko_festa):
+                                    purchase_frontiers=frontiers, pachinko_modes=pachinko_modes, pachinko_festa=pachinko_festa):
         if plan := event['plan']:
             paid, _, _ = funding[bisect_left(funding_fc, plan.get('funded_fc', plan['spent_fc']))]
             rows.append({'kind': event['kind'], 'label': event['label'], 'plan': plan, 'paid_won': paid, 'url': event['url']})
@@ -735,16 +733,6 @@ def _requested_pachinko_modes(question: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_PACHINKO_MODE_NAMES[name] for name in names))
 
 
-def pachinko_reset_request(text: str) -> str | None:
-    if _PACHINKO_EARLY_RESET.search(text):
-        return 'early_ss'
-    if _PACHINKO_SSS_RESET.search(text):
-        return 'sss'
-    if _PACHINKO_FULL.search(text):
-        return 'full'
-    return None
-
-
 def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     sources = [{'title': '넥슨 공식 웹 상점', 'url': SHOP}]
     previous = previous or {}
@@ -756,13 +744,11 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     wants_packages = bool(re.search(r'패키지|인게임|게임\s*내\s*상점', question))
     pachinko_modes = _requested_pachinko_modes(question) if wants_pachinko else ()
     asks_festa = black_festa.mentioned(question)
-    reset_request = pachinko_reset_request(question)
-    pachinko_reset = reset_request or previous.get('pachinko_reset', 'full')
     pachinko_followup = previous.get('target_shops') in (['pachinko'], ('pachinko',))
     festa_request = asks_festa and (wants_pachinko or pachinko_followup) and (
         _FESTA_EXCLUDE.search(question) or re.search(r'적용|포함|재사용|써|반영', question) or _shop_budget(question))
     ticket_rebate = (not bool(_FESTA_EXCLUDE.search(question))) if festa_request else previous.get('ticket_rebate', False)
-    setting_change = pachinko_followup and (festa_request or reset_request)
+    setting_change = pachinko_followup and festa_request
     festa_active = black_festa.active(now)
     reported_progress = black_festa.reported_progress(question) if asks_festa and festa_active else None
     progress_update = reported_progress is not None and black_festa.held_coins(question) is None
@@ -861,7 +847,7 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     if rudolph:
         request_context['rudolph'] = True
     if target_shops == ('pachinko',):
-        request_context.update(pachinko_reset=pachinko_reset, ticket_rebate=ticket_rebate)
+        request_context['ticket_rebate'] = ticket_rebate
     session = {'shop_context': {**request_context, 'purchases': previous.get('purchases', {}), 'membership': tier,
                                 'membership_month': month, 'membership_purchases': prior_membership}}
     charged = unit in ('KRW', 'CASH')
@@ -963,7 +949,8 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         if ticket_rebate and festa_active:
             pachinko_festa = prior_festa
             sources.append({'title': black_festa.TITLE, 'url': black_festa.URL})
-        result['pachinko_settings'] = {'reset': pachinko_reset, 'festa': pachinko_festa is not None,
+        result['pachinko_settings'] = {'reset': RUDOLPH_RESET, 'reset_label': RUDOLPH_RESET_LABEL,
+                                       'festa': pachinko_festa is not None,
                                        'festa_available': festa_active, 'progress': prior_festa}
     rewards, missing_odds = _reward_catalog(published, now, load_index=bool(candidates or pc_candidates or any(event[3] for event in events)))
     partial = partial or missing_odds
@@ -975,7 +962,7 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     if target:
         comparison = _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards,
                                         festa_progress=festa_progress, pachinko_modes=pachinko_modes,
-                                        reset=pachinko_reset if pachinko_only else 'full', pachinko_festa=pachinko_festa)
+                                        pachinko_festa=pachinko_festa)
         sources.extend([{'title': '넥슨 공식 보상 정보', 'url': ODDS}, *(
             {'title': event[1], 'url': event[2]} for event in events if event[3])])
         if any(plan['reused_fc'] for plan in comparison['reinvestment']):
@@ -996,7 +983,7 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     frontiers = {} if currency == 'FC' and (rated or game_rated or len(events) > 1) else None
     special = special_shop_plans(events, limit, rewards, topups=cash_rates, cash_budget=budget if cash_rates else None,
                                  cash_unit=unit, purchase_frontiers=frontiers, pachinko_modes=pachinko_modes,
-                                 reset=pachinko_reset if pachinko_only else 'full', pachinko_festa=pachinko_festa) if events else []
+                                 pachinko_festa=pachinko_festa) if events else []
     checkout_plans = (_optimized_plans(rated, game_rated, funding, topups, budget, festa_progress, frontiers)
                       if currency == 'FC' else [])
     if best := _budget_recommendation(expected, pc_expected, special, checkout_plans, funding, unit):

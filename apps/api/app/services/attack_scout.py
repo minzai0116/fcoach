@@ -19,6 +19,7 @@ from app.services.scout_price import format_bp
 
 DEFAULT_COLORS = (1018, 1016, 1005, 1010, 2002, 2003)
 DEFAULT_FORMATION = '4-2-2-2'
+WING_PAIR_SCOPE = 'wings'
 SPEED, HEARTS = 63, 55
 FOCUS = {'both': None, 'speed': SPEED, 'hearts': HEARTS}
 DEFAULT_TRAITS = (SPEED, HEARTS)
@@ -48,6 +49,7 @@ FORMATIONS = {
     '4-2-3-1': {'ST': ('ST', 'CF'), 'LAM': ('LAM', 'LW', 'LM'), 'CAM': ('CAM',), 'RAM': ('RAM', 'RW', 'RM')},
     '4-2-2-1-1': {'LM': SLOTS['LM'], 'CAM': ('CAM', 'CF'), 'ST': _FRONT_THREE['ST'], 'RM': SLOTS['RM']},
 }
+SEARCH_SLOTS = {**FORMATIONS, WING_PAIR_SCOPE: {slot: _FRONT_THREE[slot] for slot in ('LW', 'RW')}}
 # Team jobs can wait for data without occupying a worker in the shared request pool.
 _team_pool = ThreadPoolExecutor(max_workers=24)
 _card_pool = ThreadPoolExecutor(max_workers=20)
@@ -439,7 +441,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
                      squad_budget: int | None = None, estimated_attack_budget: bool = False,
                      progress: Callable[[int, int], None] | None = None) -> dict:
     started = perf_counter()
-    if formation not in FORMATIONS:
+    if formation not in SEARCH_SLOTS:
         raise ValueError('지원하는 공격진 포메이션을 선택해주세요.')
     max_grade = grade if max_grade is None else max_grade
     if not 8 <= grade <= max_grade <= 11:
@@ -470,7 +472,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     if not ids or any(color_id not in index for color_id in ids):
         raise ValueError('공식 데이터센터에 있는 소속 팀컬러를 선택해주세요.')
     catalog_ready = perf_counter()
-    slots = FORMATIONS[formation]
+    slots = SEARCH_SLOTS[formation]
     positions = tuple(dict.fromkeys(chain.from_iterable(slots.values())))
     rankings, value_variants, checked_by_id = [], [], {}
     deferred = set()
@@ -568,7 +570,8 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     return {'timings_ms': timings, **({'market_expires_at': market[1]} if market else {}),
             'lineups': lineups, 'value_lineups': value_lineups, 'checked': checked, 'grade': grade, 'max_grade': max_grade, 'focus': focus,
             'traits': [{'code': trait, 'label': labels()['traits'][str(trait)]} for trait in traits],
-            'preferred_trait': preferred, 'pick_scope': pick_scope, 'budget_bp': str(budget), 'formation': formation,
+            'preferred_trait': preferred, 'pick_scope': pick_scope, 'budget_bp': str(budget),
+            **({'wing_pair_only': True} if formation == WING_PAIR_SCOPE else {'formation': formation}),
             'slot_count': len(slots),
             **({'wing_min_weak_foot': wing_min_weak_foot} if wing_min_weak_foot else {}),
             **({'wing_dual_traits': True} if wing_dual_traits else {}),
@@ -582,9 +585,10 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
 
 def chat_attack_summary(result: dict) -> str:
     count = result.get('slot_count', 4)
+    scope = '양쪽 윙' if result.get('wing_pair_only') else f"{result.get('formation', DEFAULT_FORMATION)} 공격진 {count}명"
     if not result['lineups']:
-        return f'조회한 소속 팀컬러에서 예산에 맞는 {count}인 조합을 찾지 못했어요.'
-    lines = [f"{result.get('formation', DEFAULT_FORMATION)} 공격진 {count}명 조합을 찾았어요."]
+        return f'조회한 소속 팀컬러에서 예산에 맞는 {scope} 조합을 찾지 못했어요.'
+    lines = [f'{scope} 조합을 찾았어요.']
     for lineup in result['lineups'][:3]:
         players = ', '.join(f"{player['slot']} {player['name']} {player['grade']}강" for player in lineup['players'])
         coverage = ('양쪽 윙 두 특성 동시' if result.get('wing_dual_traits') else
