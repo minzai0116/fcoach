@@ -611,33 +611,35 @@ class ScoutShopTest(TestCase):
         self.assertEqual(box.expected_bp, 2.5)
         self.assertFalse(box.incomplete)
 
-    def test_lucky_seven_coin_choice_replaces_the_item_and_updates_exchange_odds(self):
-        boxes = [ExchangeBox('교환 상자', 5, 10, False)]
-        rewards = [100.0] * 5
-        exchanges = [(1, 2.0, None)]
-        for draws, ss, sss, count in ((7, 0, 0, 3), (7, 1, 0, 5), (13, 0, 1, 15), (14, 1, 1, 20)):
-            with self.subTest(draws=draws, ss=ss, sss=sss):
-                item_total = 100 * draws + 400
-                record = ((), item_total, 0, (), (), 0, draws, 0, 0, 400, ss, sss)
-                comparison = special._sss_bonus_comparison(record, 0, rewards, exchanges, boxes)
-                self.assertEqual(comparison['coins'], count)
-                self.assertEqual(comparison['item_expected_bp'], str(item_total))
-                self.assertEqual(comparison['coin_expected_bp'], str(100 * draws + 2 * count))
-                chance, = comparison['exchange_chances']
-                self.assertEqual((chance['item_pct'], chance['coin_pct']), (0, 100 if count >= 5 else 0))
+    def test_lucky_seven_optimizes_item_and_coin_purchases_independently(self):
+        normal_options = {0: (0, (0, 0))}
+        special_options = special._ticket_options(special._SSS_BUNDLES, 33_400)
+        board = special._sss_board_evaluator([100.0] * 5, [(1, 2.0, None)], 17)
+        item, bonus_item, coin = special._select_pachinko_purchases(
+            normal_options, special_options, 33_400, 0, board, (1000, 1500, 4000), ('special',), compare_bonus=True)
+        item_plan = item['special'][1]
+        self.assertEqual(item_plan, bonus_item['special'][1])
+        upgrades = coin['special', True][1]
+        draws = coin['special', False][1]
+        self.assertEqual((item_plan.special_draws, item_plan.sss_upgrades, item_plan.expected_bp), (13, 1, 5300))
+        self.assertEqual((upgrades.special_draws, upgrades.bonus_coins, upgrades.expected_bp), (13, 15, 1330))
+        self.assertEqual((draws.special_draws, draws.bonus_coins, draws.expected_bp), (17, 8, 1716))
+        self.assertEqual((upgrades.special_tickets, draws.special_tickets), (17, 17))
+        self.assertEqual((draws.ss_upgrades, draws.spent_fc), (1, 33_100))
+        self.assertEqual((item_plan.board.reach_pct(15), upgrades.board.reach_pct(15)), (0, 100))
 
+    def test_lucky_seven_coin_only_increases_odds_at_bonus_draw(self):
         baseline = special._coin_first_hits((12,))[12]
         bonus = special._coin_first_hits((12,), 3)[12]
         self.assertEqual(bonus[:7], baseline[:7])
         self.assertGreater(sum(bonus[:8]), sum(baseline[:8]))
 
-    def test_sss_coin_selection_replaces_items_and_seventh_draw_earns_bonus(self):
-        result = special._sss_returns(7, [0] * 5, [(1, 2, None)], 9)
-        direct, coin_bp, coins, bonus = result[7]
-        self.assertEqual((direct, bonus), (0, 9))
-        self.assertAlmostEqual(coins, 7 * 93 / 49)
-        self.assertAlmostEqual(coin_bp, coins * 2)
-        self.assertEqual(result[6][3], 0)
+    def test_sss_coin_selection_replaces_items_and_adds_bonus_coins_once(self):
+        evaluate = special._sss_board_evaluator([0] * 5, [(1, 2, None)], 7)
+        board = evaluate(7, 3)
+        self.assertEqual(board.direct, 0)
+        self.assertAlmostEqual(board.average_coins, 7 * 93 / 49 + 3)
+        self.assertAlmostEqual(board.exchange, board.average_coins * 2)
 
     def test_rudolph_request_can_quote_verified_boxes_without_ticket_rules(self):
         box = '[선수팩 80%] 루돌프 상자'
@@ -708,7 +710,7 @@ class ScoutShopTest(TestCase):
                 self.assertEqual(box['cost'], 20)
                 self.assertGreaterEqual(box['coin_bonus_quote']['reach_pct'], box['reach_pct'])
                 self.assertIn('아이템 대신 코인', event['exchange_note'])
-                self.assertIn('bonus_comparison', event['plan']['strategies'][1])
+                self.assertIn('optimized_bonus', event['plan']['strategies'][1])
             fetch.assert_not_called()
 
     def test_pachinko_compares_each_mode_with_the_same_allowance(self):

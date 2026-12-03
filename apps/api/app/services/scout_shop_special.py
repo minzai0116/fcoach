@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache, partial
-from math import ceil, comb
+from math import comb
 from random import Random
 
 import requests
@@ -369,59 +369,141 @@ def _coin_first_hits(targets: tuple[int, ...], bonus_coins: int = 0) -> dict[int
     return result
 
 
-def _sss_returns(maximum: int, values: list[float], choices: list[tuple[int, float, int | None]],
-                 bonus: float) -> list[tuple[float, float, float, float]]:
-    sizes, coins = _SSS_SIZES, _SSS_COINS
-    max_draws = _pachinko_draws(maximum)
-    per_board = sum(c * n for c, n in zip(coins, sizes))
-    exchanges = _exchange_table((max_draws // _BOARD_SIZE + 1) * per_board, choices)
-    best = [(0.0, 0.0, 0.0, 0.0)] * (maximum + 1)
-    for policy in range(1 << len(sizes)):
-        coin_amounts, coins_per_board, distribution = _board_coin_policy(policy)
-        bp_per_draw = sum(value * n for value, n, coin in zip(values, sizes, coin_amounts) if not coin) / _BOARD_SIZE
-        for tickets in range(1, maximum + 1):
-            draws = _pachinko_draws(tickets)
-            boards, remainder = divmod(draws, _BOARD_SIZE)
-            initial = boards * coins_per_board
-            exchange = sum(weight * exchanges[initial + amount] for amount, weight in distribution[remainder].items())
-            average_coins = draws * coins_per_board / _BOARD_SIZE
-            direct = draws * bp_per_draw
-            if direct + exchange > best[tickets][0] + best[tickets][1]:
-                best[tickets] = direct, exchange, average_coins, draws // 7 * bonus
-    return best
+@dataclass(frozen=True)
+class _BoardReturn:
+    direct: float
+    exchange: float
+    average_coins: float
+    starting_coins: int
+    remaining: dict[int, float]
+
+    def reach_pct(self, cost: int) -> float:
+        chance = sum(weight for coins, weight in self.remaining.items() if self.starting_coins + coins >= cost)
+        return round(100 * min(1.0, chance), 2)
 
 
-def _sss_bonus_comparison(chosen: tuple, normal_per_draw: float, values: list[float],
-                          exchanges: list[tuple[int, float, int | None]], boxes: list[ExchangeBox]) -> dict | None:
-    _, item_total, _, _, _, normal_draws, special_draws, _, _, _, ss, sss = chosen
-    bonuses = special_draws // 7
-    if not bonuses:
-        return None
-    base_coins, ss_coins, sss_coins = _BONUS_COINS
-    extra = (bonuses - ss - sss) * base_coins + ss * ss_coins + sss * sss_coins
-    full, remainder = divmod(special_draws, _BOARD_SIZE)
-    _, full_coins, _ = _board_coin_policy((1 << len(_SSS_SIZES)) - 1)
-    coin_values = _exchange_table((full + 1) * full_coins + extra, exchanges)
-    best = {offset: (-1.0, 0, {}) for offset in (0, extra)}
+def _sss_board_evaluator(values: list[float], choices: list[tuple[int, float, int | None]], max_draws: int):
+    policies = []
     for policy in range(1 << len(_SSS_SIZES)):
-        amounts, per_board, board = _board_coin_policy(policy)
-        bp_per_draw = sum(value * count for value, count, coins in zip(values, _SSS_SIZES, amounts)
-                          if not coins) / _BOARD_SIZE
-        for offset in best:
-            start = full * per_board + offset
-            remaining = board[remainder]
-            exchange = sum(chance * coin_values[start + coins] for coins, chance in remaining.items())
-            total = special_draws * bp_per_draw + exchange
-            if total > best[offset][0]:
-                best[offset] = total, start, remaining
-    chances = []
-    for box in boxes:
-        item_pct, coin_pct = [round(100 * min(1.0, sum(p for count, p in remaining.items() if start + count >= box.cost)), 2)
-                             for _, start, remaining in best.values()]
-        chances.append({'name': box.name, 'cost': box.cost, 'item_pct': item_pct, 'coin_pct': coin_pct})
-    coin_total = normal_draws * normal_per_draw + best[extra][0]
-    return {'item_expected_bp': str(round(item_total)), 'coin_expected_bp': str(round(coin_total)),
-            'coins': extra, 'exchange_chances': chances}
+        amounts, per_board, distribution = _board_coin_policy(policy)
+        bp_per_draw = sum(value * count for value, count, coins in zip(values, _SSS_SIZES, amounts) if not coins) / _BOARD_SIZE
+        policies.append((per_board, distribution, bp_per_draw))
+    max_coins = (max_draws // _BOARD_SIZE + 1) * policies[-1][0] + (max_draws // 7) * max(_BONUS_COINS)
+    exchanges = _exchange_table(max_coins, choices)
+
+    @lru_cache(maxsize=None)
+    def evaluate(draws: int, bonus_coins: int = 0) -> _BoardReturn:
+        full, remainder = divmod(draws, _BOARD_SIZE)
+        best_score = -1.0
+        for per_board, distribution, bp_per_draw in policies:
+            starting_coins = full * per_board + bonus_coins
+            remaining = distribution[remainder]
+            exchange = sum(weight * exchanges[starting_coins + coins] for coins, weight in remaining.items())
+            direct = draws * bp_per_draw
+            if direct + exchange > best_score:
+                best_score = direct + exchange
+                best = _BoardReturn(direct, exchange, draws * per_board / _BOARD_SIZE + bonus_coins, starting_coins, remaining)
+        return best
+
+    return evaluate
+
+
+@dataclass(frozen=True)
+class _PachinkoPurchase:
+    mode: str
+    expected_bp: float
+    spent_fc: int
+    normal_bundle: tuple[int, tuple[int, ...]]
+    special_bundle: tuple[int, tuple[int, ...]]
+    normal_draws: int
+    special_draws: int
+    special_tickets: int
+    board: _BoardReturn
+    bonus_bp: float
+    ss_upgrades: int
+    sss_upgrades: int
+    bonus_coins: int = 0
+
+
+def _select_pachinko_purchases(normal_options, special_options, allowance, normal_bp, board_value, bonus_values,
+                               modes, *, compare_bonus=False, target_bp=None, purchase_frontier=None):
+    item_plans = {}
+    bonus_item_plans = {}
+    coin_plans = {}
+    by_cost = {}
+    base_bp, ss_bp, sss_bp = bonus_values
+    base_coins, ss_coins, sss_coins = _BONUS_COINS
+
+    def select(plan, options, key):
+        score = _shop_plan_score(plan.expected_bp, plan.spent_fc, target_bp)
+        if key not in options or score > options[key][0]:
+            options[key] = score, plan
+        if purchase_frontier is not None and (plan.spent_fc not in by_cost or plan.expected_bp > by_cost[plan.spent_fc].expected_bp):
+            by_cost[plan.spent_fc] = plan
+        return score
+
+    for normal_tickets, normal_bundle in normal_options.items():
+        normal_draws = _pachinko_draws(normal_tickets)
+        normal_total = normal_draws * normal_bp
+        special_choices = special_options.items() if not normal_tickets or 'mixed' in modes else ((0, special_options[0]),)
+        for special_tickets, special_bundle in special_choices:
+            mode = 'mixed' if normal_tickets and special_tickets else 'normal' if normal_tickets else 'special'
+            cost = normal_bundle[0] + special_bundle[0]
+            if mode not in modes or not (normal_tickets or special_tickets) or cost > allowance:
+                continue
+            for sss in range(special_tickets // 4 + 1):
+                draws = _pachinko_draws(special_tickets - 4 * sss)
+                bonuses = draws // 7
+                if sss > bonuses:
+                    break
+                item_board = board_value(draws)
+                max_ss = min((allowance - cost) // 1400, bonuses - sss)
+                for ss in range(max_ss + 1):
+                    spent = cost + 1400 * ss
+                    base = bonuses - ss - sss
+                    reward_bp = base * base_bp + ss * ss_bp + sss * sss_bp
+                    item_total = normal_total + item_board.direct + item_board.exchange + reward_bp
+                    if item_total > 0:
+                        item = _PachinkoPurchase(mode, item_total, spent, normal_bundle, special_bundle, normal_draws,
+                                                 draws, special_tickets, item_board, reward_bp, ss, sss)
+                        score = select(item, item_plans, mode)
+                        if compare_bonus and bonuses and (mode not in bonus_item_plans or score > bonus_item_plans[mode][0]):
+                            bonus_item_plans[mode] = score, item
+                    if compare_bonus and bonuses:
+                        coins = base * base_coins + ss * ss_coins + sss * sss_coins
+                        coin_board = board_value(draws, coins)
+                        coin_total = normal_total + coin_board.direct + coin_board.exchange
+                        if coin_total > 0:
+                            coin = _PachinkoPurchase(mode, coin_total, spent, normal_bundle, special_bundle, normal_draws,
+                                                     draws, special_tickets, coin_board, 0, ss, sss, coins)
+                            select(coin, coin_plans, (mode, bool(sss)))
+    if purchase_frontier is not None:
+        highest = 0
+        for cost, plan in sorted(by_cost.items()):
+            value = round(plan.expected_bp)
+            if value > highest:
+                purchase_frontier.append((cost, value, _sss_purchase_plan(plan)))
+                highest = value
+    return item_plans, bonus_item_plans, coin_plans
+
+
+def _optimized_pachinko_bonus(item, coin_alternatives, boxes: list[ExchangeBox]) -> dict | None:
+    if not item or not coin_alternatives:
+        return None
+    _, item_plan = item
+    _, coin_plan = max(coin_alternatives, key=lambda entry: entry[0])
+    return {
+        'item': _sss_purchase_plan(item_plan),
+        'coin': _sss_purchase_plan(coin_plan),
+        'coin_alternatives': [
+            {**_sss_purchase_plan(plan), 'exchange_chances': [
+                {'name': box.name, 'cost': box.cost, 'reach_pct': plan.board.reach_pct(box.cost)} for box in boxes]}
+            for _, plan in coin_alternatives
+        ],
+        'exchange_chances': [
+            {'name': box.name, 'cost': box.cost, 'item_pct': item_plan.board.reach_pct(box.cost),
+             'coin_pct': coin_plan.board.reach_pct(box.cost)} for box in boxes],
+    }
 
 
 def _best_items(rewards, pool) -> dict[str, float]:
@@ -488,71 +570,35 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
                 items[index] = sum(choices) / 2
     except (KeyError, TypeError, ValueError):
         return exchange_info
-    bonus_reward, upgraded_reward, sss_reward = special['S'], special['SS'], special['SSS']
-    returns = _sss_returns(max(special_options), items, variants, bonus_reward)
-    ticket_strategies = {}
-    for bought in special_options:
-        strategies = []
-        for upgrades in range(bought // 4 + 1):
-            games = bought - 4 * upgrades
-            draws = _pachinko_draws(games)
-            available_bonuses = draws // 7
-            if upgrades > available_bonuses:
-                break
-            direct, exchange, coins, bonus = returns[games]
-            bonus += upgrades * (sss_reward - bonus_reward)
-            strategies.append((draws, upgrades, direct, exchange, coins, bonus))
-        ticket_strategies[bought] = strategies
-    best = {}
-    by_cost = {} if purchase_frontier is not None else None
-    for normal_count, normal_plan in normal_options.items():
-        normal_draws = _pachinko_draws(normal_count)
-        special_choices = special_options.items() if not normal_count or 'mixed' in modes else ((0, special_options[0]),)
-        for special_count, special_plan in special_choices:
-            mode = 'mixed' if normal_count and special_count else 'normal' if normal_count else 'special'
-            if mode not in modes or not (normal_count or special_count) or (cost := normal_plan[0] + special_plan[0]) > allowance:
-                continue
-            for draws, sss_upgrades, direct, exchange, coins, initial_bonus in ticket_strategies[special_count]:
-                upgrade_value = upgraded_reward - bonus_reward
-                max_upgrades = min((allowance - cost) // 1400, draws // 7 - sss_upgrades) if upgrade_value > 0 else 0
-                points = normal_draws * normal_per_draw + direct + exchange + initial_bonus
-                if target_bp is not None and max_upgrades and round(points + max_upgrades * upgrade_value) >= target_bp:
-                    upgrades = min(max_upgrades, max(0, ceil((target_bp - 0.5 - points) / upgrade_value)))
-                    if round(points + upgrades * upgrade_value) < target_bp:
-                        upgrades += 1
-                else:
-                    upgrades = max_upgrades
-                choices = range(max_upgrades + 1) if by_cost is not None else (upgrades,)
-                for count in choices:
-                    total_cost = cost + count * 1400
-                    total = points + count * upgrade_value
-                    if total <= 0:
-                        continue
-                    score = _shop_plan_score(total, total_cost, target_bp)
-                    record = (score, total, total_cost, normal_plan, special_plan, normal_draws,
-                              draws, exchange, coins, initial_bonus + count * upgrade_value, count, sss_upgrades)
-                    if mode not in best or score > best[mode][0]:
-                        best[mode] = record
-                    if by_cost is not None and (total_cost not in by_cost or total > by_cost[total_cost][1][1]):
-                        by_cost[total_cost] = mode, record
-    if by_cost:
-        highest = 0
-        for cost, (mode, record) in sorted(by_cost.items()):
-            value = round(record[1])
-            if value > highest:
-                purchase_frontier.append((cost, value, _sss_purchase_plan(mode, record)))
-                highest = value
-    if not best:
+    board_value = _sss_board_evaluator(items, variants, _pachinko_draws(max(special_options)))
+    item_plans, bonus_item_plans, coin_plans = _select_pachinko_purchases(
+        normal_options, special_options, allowance, normal_per_draw, board_value,
+        (special['S'], special['SS'], special['SSS']), modes, compare_bonus=compare_bonus,
+        target_bp=target_bp, purchase_frontier=purchase_frontier)
+    strategies = []
+    for mode in ('normal', 'special', 'mixed'):
+        item = item_plans.get(mode)
+        alternatives = [coin_plans[key] for key in ((mode, False), (mode, True)) if key in coin_plans]
+        coin = max(alternatives, key=lambda entry: entry[0], default=None)
+        choices = [choice for choice in (item, coin) if choice is not None]
+        if not choices:
+            continue
+        score, plan = max(choices, key=lambda entry: entry[0])
+        entry = _sss_purchase_plan(plan)
+        if target_bp is None and (comparison := _optimized_pachinko_bonus(bonus_item_plans.get(mode), alternatives, exchange_boxes)):
+            entry['optimized_bonus'] = comparison
+        strategies.append((score, entry))
+    if not strategies:
         return exchange_info
-
-    strategies = [_sss_purchase_plan(mode, best[mode]) for mode in ('normal', 'special', 'mixed') if mode in best]
-    if compare_bonus and target_bp is None:
-        for plan in strategies:
-            comparison = _sss_bonus_comparison(best[plan['strategy']], normal_per_draw, items, variants, exchange_boxes)
-            if comparison:
-                plan['bonus_comparison'] = comparison
-    leading = max(strategies, key=lambda plan: best[plan['strategy']][0])
-    return {**exchange_info, **leading, 'strategies': strategies,
+    _, leading = max(strategies, key=lambda entry: entry[0])
+    comparison = None
+    if target_bp is None and coin_plans:
+        item = max(bonus_item_plans.values(), key=lambda entry: entry[0], default=None)
+        options = [max((plan for (_, upgraded), plan in coin_plans.items() if upgraded == has_sss), key=lambda entry: entry[0], default=None)
+                   for has_sss in (False, True)]
+        comparison = _optimized_pachinko_bonus(item, [plan for plan in options if plan], exchange_boxes)
+    return {**exchange_info, **leading, **({'optimized_bonus': comparison} if comparison else {}),
+            'strategies': [entry for _, entry in strategies],
             'exchange_note': exchange_info['exchange_note'] + ' 구매 구성의 기대 BP와 교환 확률은 각각 따로 계산했어요.',
             'note': '49칸을 채운 뒤 새 판을 여는 기준이에요. 아이템과 코인 중 하나를 고르고, 코인 교환 한도와 7회 보상, SS·SSS 업그레이드를 계산했어요. ' + excluded}
 
@@ -563,19 +609,23 @@ def _shop_plan_score(value: float, cost: int, target: int | None) -> tuple:
     return False, value, -cost
 
 
-def _sss_purchase_plan(mode: str, chosen: tuple) -> dict:
-    _, total, total_cost, normal_plan, special_plan, normal_draws, special_draws, exchange, coins, bonus, upgrades, sss_upgrades = chosen
-    lines = _bundle_lines(_NORMAL_BUNDLES, normal_plan) + _bundle_lines(_SSS_BUNDLES, special_plan)
-    if upgrades:
-        lines.append({'name': '7회 보너스 SS 업그레이드', 'quantity': upgrades, 'unit_fc': 1400})
-    if sss_upgrades:
-        lines.append({'name': '7회 보너스 SSS 업그레이드 · 구매한 스페셜 참여권 4개 사용', 'quantity': sss_upgrades})
-    return {'strategy': mode, 'spent_fc': total_cost, 'items': lines, 'expected_bp': str(round(total)),
-            'normal_draws': normal_draws, 'special_draws': special_draws,
+def _sss_purchase_plan(plan: _PachinkoPurchase) -> dict:
+    lines = _bundle_lines(_NORMAL_BUNDLES, plan.normal_bundle) + _bundle_lines(_SSS_BUNDLES, plan.special_bundle)
+    if plan.ss_upgrades:
+        lines.append({'name': '7회 보너스 SS 업그레이드', 'quantity': plan.ss_upgrades, 'unit_fc': 1400})
+    if plan.sss_upgrades:
+        lines.append({'name': '7회 보너스 SSS 업그레이드 · 구매한 스페셜 참여권 4개 사용', 'quantity': plan.sss_upgrades})
+    bonus = f'{plan.special_draws // 7:,}회'
+    if plan.bonus_coins:
+        bonus += f' · 프리미엄 코인 {plan.bonus_coins:,}개 수령'
+    return {'strategy': plan.mode, 'spent_fc': plan.spent_fc, 'items': lines, 'expected_bp': str(round(plan.expected_bp)),
+            'normal_draws': plan.normal_draws, 'special_draws': plan.special_draws, 'special_tickets': plan.special_tickets,
+            'bonus_coins': plan.bonus_coins, 'ss_upgrades': plan.ss_upgrades, 'sss_upgrades': plan.sss_upgrades,
             'estimated': True, 'incomplete': True,
-            'details': [{'label': '개봉', 'text': f'일반 {normal_draws}회 · 스페셜 {special_draws}회'},
-                        {'label': '프리미엄 코인 교환', 'text': f'평균 {coins:,.1f}개 획득', 'bp': str(round(exchange))},
-                        {'label': '7회 누적 보상', 'text': f'{special_draws // 7:,}회', 'bp': str(round(bonus))}]}
+            'details': [{'label': '개봉', 'text': f'일반 {plan.normal_draws}회 · 스페셜 {plan.special_draws}회'},
+                        {'label': '프리미엄 코인 교환', 'text': f'평균 {plan.board.average_coins:,.1f}개 획득',
+                         'bp': str(round(plan.board.exchange))},
+                        {'label': '7회 누적 보상', 'text': bonus, **({'bp': str(round(plan.bonus_bp))} if not plan.bonus_coins else {})}]}
 
 
 def available_special_shops(now: datetime, allowance: int, *, published: dict | None = None,
