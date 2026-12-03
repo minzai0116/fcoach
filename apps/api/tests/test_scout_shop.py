@@ -611,6 +611,26 @@ class ScoutShopTest(TestCase):
         self.assertEqual(box.expected_bp, 2.5)
         self.assertFalse(box.incomplete)
 
+    def test_lucky_seven_coin_choice_replaces_the_item_and_updates_exchange_odds(self):
+        boxes = [ExchangeBox('교환 상자', 5, 10, False)]
+        rewards = [100.0] * 5
+        exchanges = [(1, 2.0, None)]
+        for draws, ss, sss, count in ((7, 0, 0, 3), (7, 1, 0, 5), (13, 0, 1, 15), (14, 1, 1, 20)):
+            with self.subTest(draws=draws, ss=ss, sss=sss):
+                item_total = 100 * draws + 400
+                record = ((), item_total, 0, (), (), 0, draws, 0, 0, 400, ss, sss)
+                comparison = special._sss_bonus_comparison(record, 0, rewards, exchanges, boxes)
+                self.assertEqual(comparison['coins'], count)
+                self.assertEqual(comparison['item_expected_bp'], str(item_total))
+                self.assertEqual(comparison['coin_expected_bp'], str(100 * draws + 2 * count))
+                chance, = comparison['exchange_chances']
+                self.assertEqual((chance['item_pct'], chance['coin_pct']), (0, 100 if count >= 5 else 0))
+
+        baseline = special._coin_first_hits((12,))[12]
+        bonus = special._coin_first_hits((12,), 3)[12]
+        self.assertEqual(bonus[:7], baseline[:7])
+        self.assertGreater(sum(bonus[:8]), sum(baseline[:8]))
+
     def test_sss_coin_selection_replaces_items_and_seventh_draw_earns_bonus(self):
         result = special._sss_returns(7, [0] * 5, [(1, 2, None)], 9)
         direct, coin_bp, coins, bonus = result[7]
@@ -684,8 +704,11 @@ class ScoutShopTest(TestCase):
                 event, = comparison['special']
                 self.assertEqual(event['kind'], 'pachinko')
                 self.assertEqual([p['strategy'] for p in event['plan']['strategies']], ['normal', 'special'])
-                self.assertEqual(event['exchange_boxes'][0]['cost'], 20)
+                box, = event['exchange_boxes']
+                self.assertEqual(box['cost'], 20)
+                self.assertGreaterEqual(box['coin_bonus_quote']['reach_pct'], box['reach_pct'])
                 self.assertIn('아이템 대신 코인', event['exchange_note'])
+                self.assertIn('bonus_comparison', event['plan']['strategies'][1])
             fetch.assert_not_called()
 
     def test_pachinko_compares_each_mode_with_the_same_allowance(self):

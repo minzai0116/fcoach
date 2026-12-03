@@ -20,10 +20,12 @@ _KEY_URL = SHOP + 'Events/261126/PremiumKeyBox'
 _SSS_URL = SHOP + 'Events/261105/TheOnlySSS'
 RUDOLPH_URL = SHOP + 'Events/261203/TheOnlySSS'
 RUDOLPH_LABEL = '루돌프의 비밀 상점'
+RUDOLPH_FAQ = 'https://cs.nexon.com/helpBoard/popuphelpview/35257'
 RUDOLPH_BOXES = ('황금 리본 상자', '은빛 리본 상자', '[선수팩 80%] 루돌프 상자', '[11강 or BP] 반반 상자')
 _TOKEN = '_dpvmTldhsfkdls_xhfptm'
 _BOARD_SIZE = 49
 _SSS_SIZES, _SSS_COINS = (1, 2, 6, 10, 30), (15, 5, 3, 2, 1)
+_BONUS_COINS = (_SSS_COINS[2], _SSS_COINS[1], _SSS_COINS[0])  # S, SS, SSS
 _KEY_TRIALS = 16_000
 _KEY_BOOST = (2, 3, 2, 3, 2, 3, 2, 5)
 _KEY_BOX = 'DERBY 프리미엄 열쇠 상자'
@@ -340,18 +342,24 @@ def _pachinko_draws(tickets: int) -> int:
     return tickets + max(0, tickets - 1) // (_BOARD_SIZE - 1)
 
 
+@lru_cache(maxsize=32)
+def _board_coin_policy(policy: int) -> tuple[tuple[int, ...], int, list[dict[int, float]]]:
+    amounts = tuple(amount if policy & (1 << index) else 0 for index, amount in enumerate(_SSS_COINS))
+    return amounts, sum(amount * size for amount, size in zip(amounts, _SSS_SIZES)), _coin_distribution(amounts, _SSS_SIZES)
+
+
 @lru_cache(maxsize=8)
-def _coin_first_hits(targets: tuple[int, ...]) -> dict[int, tuple[float, ...]]:
-    per_board = sum(coins * size for coins, size in zip(_SSS_COINS, _SSS_SIZES))
-    board = _coin_distribution(_SSS_COINS, _SSS_SIZES)
+def _coin_first_hits(targets: tuple[int, ...], bonus_coins: int = 0) -> dict[int, tuple[float, ...]]:
+    _, per_board, board = _board_coin_policy((1 << len(_SSS_SIZES)) - 1)
     result = {}
     for target in targets:
         maximum = (-(-target // per_board)) * _BOARD_SIZE
         hits = [0.0]
         previous = 0.0
         for tickets in range(1, maximum + 1):
-            full, remaining = divmod(_pachinko_draws(tickets), _BOARD_SIZE)
-            needed = target - full * per_board
+            draws = _pachinko_draws(tickets)
+            full, remaining = divmod(draws, _BOARD_SIZE)
+            needed = target - full * per_board - (draws // 7) * bonus_coins
             reached = min(1.0, sum(p for coins, p in board[remaining].items() if coins >= needed)) if needed > 0 else 1.0
             hits.append(max(0.0, reached - previous))
             previous = max(previous, reached)
@@ -369,9 +377,7 @@ def _sss_returns(maximum: int, values: list[float], choices: list[tuple[int, flo
     exchanges = _exchange_table((max_draws // _BOARD_SIZE + 1) * per_board, choices)
     best = [(0.0, 0.0, 0.0, 0.0)] * (maximum + 1)
     for policy in range(1 << len(sizes)):
-        coin_amounts = [amount if policy & (1 << index) else 0 for index, amount in enumerate(coins)]
-        coins_per_board = sum(c * n for c, n in zip(coin_amounts, sizes))
-        distribution = _coin_distribution(coin_amounts, sizes)
+        coin_amounts, coins_per_board, distribution = _board_coin_policy(policy)
         bp_per_draw = sum(value * n for value, n, coin in zip(values, sizes, coin_amounts) if not coin) / _BOARD_SIZE
         for tickets in range(1, maximum + 1):
             draws = _pachinko_draws(tickets)
@@ -385,6 +391,39 @@ def _sss_returns(maximum: int, values: list[float], choices: list[tuple[int, flo
     return best
 
 
+def _sss_bonus_comparison(chosen: tuple, normal_per_draw: float, values: list[float],
+                          exchanges: list[tuple[int, float, int | None]], boxes: list[ExchangeBox]) -> dict | None:
+    _, item_total, _, _, _, normal_draws, special_draws, _, _, _, ss, sss = chosen
+    bonuses = special_draws // 7
+    if not bonuses:
+        return None
+    base_coins, ss_coins, sss_coins = _BONUS_COINS
+    extra = (bonuses - ss - sss) * base_coins + ss * ss_coins + sss * sss_coins
+    full, remainder = divmod(special_draws, _BOARD_SIZE)
+    _, full_coins, _ = _board_coin_policy((1 << len(_SSS_SIZES)) - 1)
+    coin_values = _exchange_table((full + 1) * full_coins + extra, exchanges)
+    best = {offset: (-1.0, 0, {}) for offset in (0, extra)}
+    for policy in range(1 << len(_SSS_SIZES)):
+        amounts, per_board, board = _board_coin_policy(policy)
+        bp_per_draw = sum(value * count for value, count, coins in zip(values, _SSS_SIZES, amounts)
+                          if not coins) / _BOARD_SIZE
+        for offset in best:
+            start = full * per_board + offset
+            remaining = board[remainder]
+            exchange = sum(chance * coin_values[start + coins] for coins, chance in remaining.items())
+            total = special_draws * bp_per_draw + exchange
+            if total > best[offset][0]:
+                best[offset] = total, start, remaining
+    chances = []
+    for box in boxes:
+        item_pct, coin_pct = [round(100 * min(1.0, sum(p for count, p in remaining.items() if start + count >= box.cost)), 2)
+                             for _, start, remaining in best.values()]
+        chances.append({'name': box.name, 'cost': box.cost, 'item_pct': item_pct, 'coin_pct': coin_pct})
+    coin_total = normal_draws * normal_per_draw + best[extra][0]
+    return {'item_expected_bp': str(round(item_total)), 'coin_expected_bp': str(round(coin_total)),
+            'coins': extra, 'exchange_chances': chances}
+
+
 def _best_items(rewards, pool) -> dict[str, float]:
     by_grade = {}
     for row in pool:
@@ -396,7 +435,8 @@ def _best_items(rewards, pool) -> dict[str, float]:
 
 def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW', target_bp: int | None = None,
               purchase_frontier: list | None = None, floor_name: str = _SSS_B, fixed_lower_grades: bool = False,
-              excluded: str = '붕어빵 틀은 제외했어요.', modes: tuple[str, ...] = ('normal', 'special', 'mixed')) -> dict | None:
+              excluded: str = '붕어빵 틀은 제외했어요.', modes: tuple[str, ...] = ('normal', 'special', 'mixed'),
+              compare_bonus: bool = False) -> dict | None:
     try:
         variants = []
         exchange_boxes = []
@@ -415,9 +455,16 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
         return None
     exchange_info = {'exchange_note': '보유 코인 0개부터 스페셜 칸마다 아이템 대신 코인을 받아 상자 1회 교환을 노리는 기준이에요.'}
     if target_bp is None:
-        hits = _coin_first_hits(tuple(sorted({box.cost for box in exchange_boxes})))
-        quotes = exchange_quotes(exchange_boxes, hits, _ticket_costs(_SSS_BUNDLES, max(map(len, hits.values()), default=1) - 1),
-                                 allowance, topups, cash_budget, cash_unit=cash_unit)
+        targets = tuple(sorted({box.cost for box in exchange_boxes}))
+        hits = _coin_first_hits(targets)
+        costs = _ticket_costs(_SSS_BUNDLES, max(map(len, hits.values()), default=1) - 1)
+        quotes = exchange_quotes(exchange_boxes, hits, costs, allowance, topups, cash_budget, cash_unit=cash_unit)
+        if compare_bonus and quotes:
+            bonus_hits = _coin_first_hits(targets, _BONUS_COINS[0])
+            coin_quotes = exchange_quotes(exchange_boxes, bonus_hits, costs, allowance, topups, cash_budget, cash_unit=cash_unit)
+            for item, coin in zip(quotes, coin_quotes):
+                item['coin_bonus_quote'] = {key: coin[key] for key in ('reach_pct', 'budget_50', 'budget_90') if key in coin}
+            exchange_info['exchange_note'] += ' 스페셜 참여권만 사고, 기본 S 보너스를 아이템 또는 코인 3개로 받을 때를 비교했어요.'
         exchange_info['exchange_boxes'] = quotes
     if allowance is None:
         return exchange_info
@@ -499,6 +546,11 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
         return exchange_info
 
     strategies = [_sss_purchase_plan(mode, best[mode]) for mode in ('normal', 'special', 'mixed') if mode in best]
+    if compare_bonus and target_bp is None:
+        for plan in strategies:
+            comparison = _sss_bonus_comparison(best[plan['strategy']], normal_per_draw, items, variants, exchange_boxes)
+            if comparison:
+                plan['bonus_comparison'] = comparison
     leading = max(strategies, key=lambda plan: best[plan['strategy']][0])
     return {**exchange_info, **leading, 'strategies': strategies,
             'exchange_note': exchange_info['exchange_note'] + ' 구매 구성의 기대 BP와 교환 확률은 각각 따로 계산했어요.',
@@ -531,7 +583,7 @@ def available_special_shops(now: datetime, allowance: int, *, published: dict | 
     events = (
         ('keys', '열쇠 상점', _KEY_URL, 'AjaxInfoForKey', (11, 26), (12, 31), 1590, _key_plan),
         ('pachinko', RUDOLPH_LABEL, RUDOLPH_URL, 'AjaxInfo', (12, 3), (12, 31), 990,
-         partial(_sss_plan, floor_name=_RUDOLPH_B, fixed_lower_grades=True,
+         partial(_sss_plan, floor_name=_RUDOLPH_B, fixed_lower_grades=True, compare_bonus=True,
                  excluded='코인 복사기, 쓸돌 적립, 기초 훈련 교재는 기대 BP에서 제외했어요.')),
         ('pachinko', '빠칭코', _SSS_URL, 'AjaxInfo', (11, 5), (12, 4), 990, _sss_plan),
     )
@@ -584,5 +636,6 @@ def special_shop_plans(events: list, allowance: int | None, rewards, *, topups=(
         boxes = computed.pop('exchange_boxes', [])
         note = computed.pop('exchange_note', None)
         results.append({'kind': kind, 'label': label, 'url': url, 'plan': computed or None,
-                        'exchange_boxes': boxes, 'exchange_note': note})
+                        'exchange_boxes': boxes, 'exchange_note': note,
+                        **({'bonus_rules_url': RUDOLPH_FAQ} if url == RUDOLPH_URL else {})})
     return results

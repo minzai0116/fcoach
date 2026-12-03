@@ -15,23 +15,28 @@ type Plan = {
   estimated?: boolean; incomplete?: boolean; items: ShopLine[]; black_festa?: BlackFesta;
 };
 type PlanDetail = { label: string; text?: string; bp?: string };
+type BonusComparison = {
+  item_expected_bp: string; coin_expected_bp: string; coins: number;
+  exchange_chances: { name: string; cost: number; item_pct: number; coin_pct: number }[];
+};
 const PACHINKO_MODES = { normal: "일반만", special: "스페셜만", mixed: "혼합" };
 type PachinkoStrategy = {
   strategy: keyof typeof PACHINKO_MODES; expected_bp: string; estimated: boolean; spent_fc: number;
-  normal_draws: number; special_draws: number; items: ShopLine[]; details?: PlanDetail[];
+  normal_draws: number; special_draws: number; items: ShopLine[]; details?: PlanDetail[]; bonus_comparison?: BonusComparison;
 };
 type ExchangeBox = {
   name: string; cost: number; quantity: number; limit: number | null; expected_bp: string | null; incomplete: boolean;
   mean_budget: number; budget_unit: "KRW" | "CASH" | "FC"; reach_pct?: number;
   budget_50?: number; budget_90?: number;
+  coin_bonus_quote?: { reach_pct?: number; budget_50: number; budget_90: number };
   nearby?: { extra_won: number; total_won: number; reach_pct: number; expected_box_gain_bp: string | null };
 };
 type Special = {
   kind: "keys" | "pachinko"; label: string; url: string;
-  exchange_boxes?: ExchangeBox[]; exchange_note?: string;
+  exchange_boxes?: ExchangeBox[]; exchange_note?: string; bonus_rules_url?: string;
   plan: { expected_bp: string; estimated: boolean; spent_fc: number; items: ShopLine[]; note: string;
     strategy?: PachinkoStrategy["strategy"]; strategies?: PachinkoStrategy[];
-    details: PlanDetail[] } | null;
+    details: PlanDetail[]; bonus_comparison?: BonusComparison } | null;
 };
 type ItemEstimate = { name: string; url: string; price?: number; price_fc?: number; expected_bp: string; estimated: boolean; incomplete: boolean };
 type InGame = { notice_url?: string; pending: string[]; expected: Plan | null; guaranteed: Plan | null;
@@ -87,6 +92,7 @@ export type ShopComparison = {
 };
 
 const number = new Intl.NumberFormat("ko-KR");
+const percentText = (value: number | undefined) => value === undefined ? "—" : `${number.format(value)}%`;
 const wonText = (value: number) => `${number.format(value)}원`;
 const checkedAt = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
@@ -142,6 +148,28 @@ function ShopPlanDetails({ details }: { details: PlanDetail[] }) {
   </dl>;
 }
 
+function PachinkoBonusComparison({ comparison }: { comparison: BonusComparison }) {
+  return <div className={styles.shopBonusComparison}>
+    <strong>7회 보너스 수령 방식</strong>
+    <dl className={styles.shopDetails}>
+      <div><dt>아이템</dt><dd>{expectedText({ expected_bp: comparison.item_expected_bp, estimated: true })}</dd></div>
+      <div><dt>프리미엄 코인 {number.format(comparison.coins)}개</dt>
+        <dd>{expectedText({ expected_bp: comparison.coin_expected_bp, estimated: true })}</dd></div>
+    </dl>
+    <p>같은 개봉 횟수·업그레이드에서 코인 교환까지 합친 기대 BP예요.</p>
+    {comparison.exchange_chances.length > 0 && <details>
+      <summary>이 구성의 상자 교환 확률</summary>
+      <p>각 수령 방식에서 기대 BP가 가장 높은 게임판 보상 선택을 따를 때, 상자 1개에 필요한 코인을 모을 확률이에요.</p>
+      <ul className={styles.shopItems}>
+        {comparison.exchange_chances.map(row => <li key={row.name}>
+          <span>{row.name} · {number.format(row.cost)}개</span>
+          <span>아이템 {percentText(row.item_pct)} → 코인 {percentText(row.coin_pct)}</span>
+        </li>)}
+      </ul>
+    </details>}
+  </div>;
+}
+
 function PachinkoBudget({ event, unit }: { event: Special; unit: string }) {
   const plan = event.plan;
   const strategies = plan?.strategies;
@@ -158,6 +186,7 @@ function PachinkoBudget({ event, unit }: { event: Special; unit: string }) {
           <strong className={styles.shopAmount}>{expectedText(strategy)}</strong>
           <p>{number.format(strategy.spent_fc)} {unit} 사용</p>
           {strategy.details && <ShopPlanDetails details={strategy.details} />}
+          {strategy.bonus_comparison && <PachinkoBonusComparison comparison={strategy.bonus_comparison} />}
           <details><summary>구매 구성</summary><ShopItems items={strategy.items} /></details>
         </article>;
       })}
@@ -180,6 +209,7 @@ function PachinkoStrategies({ strategies, leading, unit }: {
         {plan.special_draws > 0 && `스페셜 ${number.format(plan.special_draws)}회 · `}
         {number.format(plan.spent_fc)} {unit} 사용</p>
       <ShopItems items={plan.items} />
+      {plan.bonus_comparison && <PachinkoBonusComparison comparison={plan.bonus_comparison} />}
     </details>)}
   </div>;
 }
@@ -205,8 +235,15 @@ function ExchangeBoxes({ event, expanded }: { event: Special; expanded?: boolean
           {box.budget_50 !== undefined && <small className={styles.shopBudgetTarget}><b>50%</b> {exchangeBudgetText(box, box.budget_50)}</small>}
           {box.budget_90 !== undefined && <small className={styles.shopBudgetTarget}><b>90%</b> {exchangeBudgetText(box, box.budget_90)}</small>}
           <small>평균 {meanBudgetText(box)}</small>
+          {!showChance && box.coin_bonus_quote && <small>코인 수령 시 50% {exchangeBudgetText(box, box.coin_bonus_quote.budget_50)}
+            {" · "}90% {exchangeBudgetText(box, box.coin_bonus_quote.budget_90)}</small>}
         </td>
-        {showChance && <td><span aria-hidden="true">교환 확률</span><strong>{box.reach_pct === undefined ? "—" : `${number.format(box.reach_pct)}%`}</strong></td>}
+        {showChance && <td><span aria-hidden="true">교환 확률</span>
+          {box.coin_bonus_quote ? <>
+            <small>보너스 아이템 <b>{percentText(box.reach_pct)}</b></small>
+            <small>보너스 코인 <b>{percentText(box.coin_bonus_quote.reach_pct)}</b></small>
+          </> : <strong>{percentText(box.reach_pct)}</strong>}
+        </td>}
       </tr>{box.nearby && <tr className={styles.shopExchangeExtra}><td colSpan={showChance ? 4 : 3}>
         <div className={styles.shopExchangeNearby}>
           <strong>+{number.format(box.nearby.extra_won)}원</strong>
@@ -219,7 +256,9 @@ function ExchangeBoxes({ event, expanded }: { event: Special; expanded?: boolean
     <details className={styles.shopExtra}><summary>계산 기준과 출처</summary>
       {event.kind !== "pachinko" && event.exchange_note && <p>{event.exchange_note}</p>}
       <p>50%와 90%는 각 교환 확률에 처음 도달하는 예산이에요. 평균은 첫 교환 비용을 여러 번 계산해 평균한 값이에요.</p>
+      {event.bonus_rules_url && <p>첫 교환 예산과 추가 예산 비교는 보너스를 아이템으로 받을 때의 값이에요.</p>}
       <a href={event.url} target="_blank" rel="noreferrer">넥슨 공식 교환소 ↗</a>
+      {event.bonus_rules_url && <> · <a href={event.bonus_rules_url} target="_blank" rel="noreferrer">넥슨 공식 보너스 안내 ↗</a></>}
     </details>
   </details>;
 }
@@ -541,6 +580,8 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, di
                 <ShopItems items={plan.items} />
                 {kind === "pachinko" && "strategies" in plan && plan.strategies && plan.strategies.length > 1 &&
                   <PachinkoStrategies strategies={plan.strategies} leading={plan.strategy} unit={unit} />}
+                {kind === "pachinko" && "strategies" in plan && plan.strategies?.length === 1 && plan.bonus_comparison &&
+                  <PachinkoBonusComparison comparison={plan.bonus_comparison} />}
                 {"note" in plan && <p>{plan.note}</p>}
                 {kind === "retail" && "incomplete" in plan && plan.incomplete &&
                   <p>가치를 확인하지 못한 교환 재료와 보상을 제외했어요.</p>}
