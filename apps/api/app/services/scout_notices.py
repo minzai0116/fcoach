@@ -47,12 +47,23 @@ PASSAGES = {
 _BASE = 'https://fconline.nexon.com'
 _LIST_URL = _BASE + '/news/notice/list'
 _PERIOD = re.compile(r'(?:(\d{4}|\d{2})\s*년\s*)?(\d{1,2})\s*월')
+_PATCH_DAY = re.compile(r'(?<!\d)(\d{1,2})\s*(?:월\s*(\d{1,2})\s*일|/\s*(\d{1,2})(?!\d))')
+_PUBLISHED_KEY = 'scout:maintenance-published:v1'
+_FALLBACK_KEY = 'scout:maintenance-updates:v2'
+_RECENT_LIMIT = 4
+MAX_PUBLICATION_BYTES = 128 * 1024
 _cache = CacheClient()
 _ANALYSIS_ROOM_SUMMARIES = {
     6393: '닥공 축구, 측면 공략, 측면 활용이 다시 등장했고 빈틈 공략, 중앙 공략, 중앙 집중이 제외됐어요.',
     6372: '전력분석실에서 중앙 집중 등 플레이 스타일 4종이 돌아왔고, 속전속결 등 4종이 제외됐어요.',
 }
 _MAINTENANCE_SUMMARIES = {
+    6407: (
+        '스쿼드 메이커 챌린지에 크리에이터 스쿼드 쓱싹이 추가됐어요.',
+        '스페셜 접속 6차 보상 지급이 시작됐어요.',
+        'FSL 승패예상 포인트와 사용 내역이 초기화됐어요.',
+        'DR 티에리 앙리의 액션샷 미니 페이스온이 추가됐어요.',
+    ),
     6387: (
         '신규 클래스 2종과 해당 클래스의 소속 팀컬러가 나왔어요.',
         'PC PvP 세트피스의 키커 변경이 3회로 제한됐고, PC에서 왼발 ZDD에 커브가 적용되지 않던 문제가 수정됐어요.',
@@ -61,6 +72,9 @@ _MAINTENANCE_SUMMARIES = {
     ),
 }
 _MAINTENANCE_DATE = re.compile(r'(\d{1,2})/(\d{1,2})\s*\([^)]*\)\s*정기\s*점검')
+_NUMBERED_ITEM = re.compile(r'^\d{1,2}[.)]\s*(.+)$')
+_ROUTINE = re.compile(r'^(?:넥슨\s*전체\s*서비스\s*점검|서버\s*재시작|서버\s*안정화)')
+_LIST_HEADING = re.compile(r'^아래\s*내용(?:들)?(?:이|을)\s*(?:업데이트|수정)')
 _GAMEPLAY = re.compile(r'게임\s*플레이|밸런스', re.I)
 _PASS_RECEIVER = re.compile(r'패스리시버|패스미스|패스삑|패스방향이상')
 _PATCH_ACTION = re.compile(r'패치|업데이트|언제|개선|수정|고쳐|고치|오류')
@@ -88,13 +102,17 @@ def _notice_list(keyword: str) -> list[dict]:
             continue
         article_id = int(article[1])
         notices.setdefault(article_id, {'article_id': article_id, 'title': subject.get_text(' ', strip=True),
-                                        'url': f'{_BASE}/news/notice/view?n4ArticleSN={article_id}'})
+                                        'url': _notice_url(article_id)})
     return list(notices.values())
+
+
+def _notice_url(article_id: int) -> str:
+    return f'{_BASE}/news/notice/view?n4ArticleSN={article_id}'
 
 
 def _maintenance_date(title: str, today: date) -> date | None:
     match = _MAINTENANCE_DATE.search(title)
-    if not match or re.search(r'지연 안내|사전 안내|취소', title):
+    if not match or re.search(r'지연 안내|사전 안내|취소|미진행', title):
         return None
     month, day = map(int, match.groups())
     try:
@@ -108,11 +126,7 @@ def _maintenance_date(title: str, today: date) -> date | None:
     return None
 
 
-def _maintenance_content(notice: dict) -> dict | None:
-    page = _official_page(notice['url'])
-    body = page.select_one('.content_body') if page is not None else None
-    if body is None:
-        return None
+def _table_topics(body) -> list[str]:
     topics = []
     for table in body.find_all('table'):
         rows = (row for row in table.find_all('tr') if row.find_parent('table') is table)
@@ -124,32 +138,108 @@ def _maintenance_content(notice: dict) -> dict | None:
             if len(cells) >= 4:
                 topic = cells[0].get_text(' ', strip=True).split('*', 1)[0].strip()
                 if topic and not re.search(r'이벤트|정기점검', topic):
-                    topics.append(topic)
+                    topics.append(topic if len(topic) <= 220 else topic[:219].rstrip() + '…')
         break
-    if not topics:
+    return topics
+
+
+def _numbered_topics(body) -> tuple[list[str], bool]:
+    topics = []
+    routine = False
+    for block in body.find_all(['p', 'li']):
+        if block.find_parent('table') or (block.name == 'p' and block.find_parent('li')):
+            continue
+        line = ' '.join(block.get_text(' ', strip=True).split())
+        if item := _NUMBERED_ITEM.match(line):
+            line = item[1]
+        elif block.name != 'li' or not block.find_parent('ol'):
+            continue
+        if _ROUTINE.match(line):
+            routine = True
+            continue
+        if _LIST_HEADING.match(line):
+            continue
+        line = re.sub(r'\s*\[\d{1,2}/[^\]]+\]\s*$', '', line)
+        line = re.sub(r'\s+([,.])', r'\1', line)
+        if line:
+            topics.append(line if len(line) <= 220 else line[:219].rstrip() + '…')
+    return topics, routine
+
+
+def _maintenance_content(notice: dict) -> dict | None:
+    page = _official_page(notice['url'])
+    body = page.select_one('.content_body') if page is not None else None
+    if body is None:
         return None
+    table_topics = _table_topics(body)
+    numbered, routine = _numbered_topics(body)
+    topics = list(dict.fromkeys([*table_topics, *numbered]))[:32]
     summary = _MAINTENANCE_SUMMARIES.get(notice['article_id'])
+    if not topics and not summary and not routine:
+        return None
     if summary is None:
-        summary = [f'{topic} 변경 사항이 안내됐어요.' for topic in dict.fromkeys(topics[:4])]
+        summary = [f'{topic} 변경 사항이 안내됐어요.' if topic in table_topics else topic for topic in topics[:4]]
     return {**notice, 'topics': topics, 'summary': summary}
 
 
-def _recent_updates() -> list[dict]:
-    key = 'scout:maintenance-updates:v1'
-    if (cached := _cache.get_json(key)) is not None:
-        return cached
+def fetch_recent_updates(*, require_latest: bool = False) -> list[dict]:
     today = datetime.now(ZoneInfo('Asia/Seoul')).date()
     scheduled = [
         {**notice, 'date': applied.isoformat()}
         for notice in _notice_list('정기점검')
         if (applied := _maintenance_date(notice['title'], today))
     ]
-    candidates = sorted(scheduled, key=lambda notice: notice['date'], reverse=True)[:4]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = [notice for notice in pool.map(_maintenance_content, candidates) if notice]
+    candidates = sorted(scheduled, key=lambda notice: notice['date'], reverse=True)[:_RECENT_LIMIT]
+    with ThreadPoolExecutor(max_workers=_RECENT_LIMIT) as pool:
+        results = list(pool.map(_maintenance_content, candidates))
+    if require_latest and (not results or results[0] is None):
+        raise RuntimeError('The latest official maintenance notice could not be read.')
+    return [notice for notice in results if notice is not None]
+
+
+def publish_updates(payload: object) -> None:
+    if not isinstance(payload, list) or not 1 <= len(payload) <= _RECENT_LIMIT:
+        raise ValueError('Invalid notice count.')
+    today = datetime.now(ZoneInfo('Asia/Seoul')).date()
+    notices = []
+    for entry in payload:
+        if not isinstance(entry, dict) or type(entry.get('article_id')) is not int or entry['article_id'] < 1:
+            raise ValueError('Invalid article ID.')
+        title = entry.get('title')
+        if not isinstance(title, str) or len(title) > 240:
+            raise ValueError('Invalid notice title.')
+        applied = _maintenance_date(title, today)
+        if applied is None or applied.isoformat() != entry.get('date'):
+            raise ValueError('Invalid maintenance date.')
+        for field, limit in (('topics', 32), ('summary', 4)):
+            lines = entry.get(field)
+            if (not isinstance(lines, list) or len(lines) > limit
+                    or any(not isinstance(line, str) or not 1 <= len(line) <= 400 for line in lines)):
+                raise ValueError('Invalid notice content.')
+        notices.append({**{field: entry[field] for field in ('article_id', 'title', 'date', 'topics', 'summary')},
+                        'url': _notice_url(entry['article_id'])})
+    notices.sort(key=lambda notice: notice['date'], reverse=True)
+    if not _cache.redis_enabled:
+        raise RuntimeError('Notice storage unavailable.')
+    _cache.set_json(_PUBLISHED_KEY, notices, ttl_sec=9 * 86400)
+    if not _cache.redis_enabled:
+        raise RuntimeError('Notice storage unavailable.')
+
+
+def _recent_updates() -> list[dict]:
+    if cached := _cache.get_json(_PUBLISHED_KEY):
+        return cached
+    if cached := _cache.get_json(_FALLBACK_KEY):
+        return cached
+    results = fetch_recent_updates()
     if results:
-        _cache.set_json(key, results, ttl_sec=900)
+        _cache.set_json(_FALLBACK_KEY, results, ttl_sec=900)
     return results
+
+
+def _requested_day(message: str) -> tuple[int, int] | None:
+    match = _PATCH_DAY.search(message)
+    return (int(match[1]), int(match[2] or match[3])) if match else None
 
 
 def gameplay_announcement(message: str, *, today: date | None = None) -> dict | None:
@@ -158,12 +248,16 @@ def gameplay_announcement(message: str, *, today: date | None = None) -> dict | 
     year = int(period[1]) if period and period[1] else None
     if period and (int(period[2]) != 12 or year not in (None, 26, 2026)):
         return None
+    day = _requested_day(message)
+    if day is not None and day != (12, 10):
+        return None
     receiver_question = (_PASS_RECEIVER.search(text) and _PATCH_ACTION.search(text)
                          and not re.search(r'내(?:경기|패스)|경기기록', text))
-    december_patch = _GAMEPLAY.search(message) and ('12월' in text or re.search(r'12\s*/\s*10', message))
+    december_patch = _GAMEPLAY.search(message) and ('12월' in text or day == (12, 10))
     if not (receiver_question or december_patch):
         return None
-    if year is None and not date(2026, 11, 30) <= (today or datetime.now(ZoneInfo('Asia/Seoul')).date()) < date(2027, 1, 1):
+    today = today or datetime.now(ZoneInfo('Asia/Seoul')).date()
+    if today > date(2026, 12, 10) or (year is None and today < date(2026, 11, 30)):
         return None
     return {
         'answer': (
@@ -191,23 +285,36 @@ def patch_answer(message: str, codes: set[int]) -> dict:
             return {'answer': '\n'.join(filter(None, [update['title'], summary])), 'sources': [update]}
 
     period = _PERIOD.search(message)
+    requested_day = _requested_day(message)
     updates = _recent_updates()
     if period:
         year, month = period.groups()
         year = f'{int(year) + 2000 if len(year) == 2 else int(year):04d}' if year else None
         updates = [notice for notice in updates if notice['date'][5:7] == f'{int(month):02d}'
                    and (year is None or notice['date'][:4] == year)]
+    if requested_day:
+        month, day = requested_day
+        updates = [notice for notice in updates if notice['date'][5:] == f'{month:02d}-{day:02d}']
     gameplay = _GAMEPLAY.search(message)
     if gameplay:
+        dated_notice = updates[0] if requested_day and updates else None
         updates = [notice for notice in updates if any(_GAMEPLAY.search(topic) for topic in notice['topics'])]
+        if dated_notice and not updates:
+            month, day = requested_day
+            return {'answer': f'{month}월 {day}일 정기점검 공지에는 게임플레이·밸런스 변경이 따로 안내되지 않았어요.',
+                    'sources': [dated_notice]}
     if not updates:
         return {'answer': '확인한 최신 정기점검 공지에서 요청하신 게임 변경 내용을 찾지 못했어요.',
                 'sources': [{'title': 'FC온라인 공식 공지', 'url': _LIST_URL}]}
     notice = updates[0]
     summary = _MAINTENANCE_SUMMARIES.get(notice.get('article_id'), notice['summary'])
     if gameplay:
-        summary = [line for line in summary if _GAMEPLAY.search(line) or 'ZDD' in line] or summary
+        summary = ([line for line in summary if _GAMEPLAY.search(line) or 'ZDD' in line]
+                   or [topic for topic in notice['topics'] if _GAMEPLAY.search(topic)][:4])
     applied = date.fromisoformat(notice['date'])
+    if not summary:
+        return {'answer': f'{applied.month}월 {applied.day}일 정기점검 공지에는 서버 점검 안내가 있어요. '
+                          '게임 내 변경 사항은 따로 안내되지 않았어요.', 'sources': [notice]}
     answer = '\n'.join([f'{applied.month}월 {applied.day}일 정기점검 주요 변경 사항',
                         *(f'• {line}' for line in summary)])
     return {'answer': answer, 'sources': [notice]}

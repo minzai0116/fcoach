@@ -36,6 +36,7 @@ Cloudflare의 전용 [전달 Worker](../scripts/coach_feedback_worker.mjs)는 `C
 | 자료 | 실행 방식 | 운영 확인 |
 | --- | --- | --- |
 | 웹샵 상품·수수료 쿠폰 | [웹샵 갱신](../scripts/refresh_scout_shop.py)을 15분마다 실행합니다. 공식 쿠폰 공지는 해당 작업에서 한 시간 간격으로 확인합니다. | `/internal/scout-shop/snapshot` 발행 성공과 웹샵 답변의 기준 시각을 비교합니다. |
+| 패치·정기점검 공지 | 맥미니의 `com.fcoach.production-patch-notices` 작업이 매주 금요일 오전 10시(KST)에 [정기점검 공지 갱신](../scripts/refresh_scout_patches.py)을 실행합니다. 스크립트의 `--url`에는 운영 API의 `/internal/scout-patches/snapshot` 주소를, `--key-file`에는 공식 웹샵 발행과 같은 키 파일을 지정합니다. | 발행 로그의 최신 점검일을 COACH톡 답변 및 공식 출처와 비교합니다. 저장된 자료가 없으면 공식 공지를 조회하고 15분간 캐시합니다. |
 | 랭커 평균 | [랭커 발행](../apps/api/scripts/publish_ranker_benchmark.py)을 매일 새벽 4시에 실행하고 실패 시 시간 단위로 재시도합니다. 당일 이미 성공했으면 건너뜁니다. | `/internal/rankers/snapshot` 발행 성공, 랭커 비교의 표본과 갱신 시각을 봅니다. |
 | 공격진 시세 | [시세 갱신](../scripts/refresh_attack_market.py)이 분 단위로 대상 조건이 있는지 확인합니다. 서버가 최근 요청이 있었던 조건을 배정하면 해당 조건의 시세를 조회해 발행합니다. | `/internal/attack-market` 발행 로그와 운영 검색의 `timings_ms`를 확인합니다. 발행량과 시세 사용 기한은 [시세 스냅샷 코드](../apps/api/app/services/attack_market.py)를 따릅니다. |
 

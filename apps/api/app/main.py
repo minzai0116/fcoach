@@ -51,6 +51,7 @@ from app.services import scout_coach
 from app.services import scout_benchmark
 from app.services.scout_inference import CoachUnavailable
 from app.services.scout_feedback import Observation, feedback_destination
+from app.services.scout_notices import MAX_PUBLICATION_BYTES as MAX_PATCH_PUBLICATION_BYTES, publish_updates
 from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
 from app.services.attack_search import AttackSearchBusy, get_search, get_tracked_search, start_search
@@ -701,6 +702,18 @@ async def receive_ranker_snapshot(request: Request, authorization: str | None = 
         raise HTTPException(status_code=400, detail='Invalid ranker snapshot.') from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail='Ranker snapshot storage unavailable.') from error
+    return Response(status_code=204)
+
+
+@app.post('/internal/scout-patches/snapshot', include_in_schema=False, status_code=204)
+async def receive_patch_snapshot(request: Request, authorization: str | None = Header(default=None)) -> Response:
+    snapshot = await _publication_body(request, authorization, 'HABIT_LAB_SHOP_PUBLISH_KEY', MAX_PATCH_PUBLICATION_BYTES)
+    try:
+        await run_in_threadpool(publish_updates, json.loads(snapshot))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail='Invalid maintenance notice snapshot.') from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail='Notice snapshot storage unavailable.') from error
     return Response(status_code=204)
 
 
