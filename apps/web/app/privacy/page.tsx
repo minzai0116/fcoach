@@ -1,11 +1,11 @@
-import { COACH_CHAT_NAME } from "../../lib/uiConstants";
+import { COACH_CHAT_NAME, COACH_QUESTION_SHARING } from "../../lib/uiConstants";
 
 export default function PrivacyPage() {
   return (
     <main className="container grid">
       <section className="panel">
         <h1 className="title">개인정보처리방침</h1>
-        <p className="muted">최종 업데이트 2026-11-30 (KST)</p>
+        <p className="muted">최종 업데이트 {COACH_QUESTION_SHARING ? "2026-12-06" : "2026-11-30"} (KST)</p>
       </section>
 
       <section className="panel">
@@ -13,6 +13,7 @@ export default function PrivacyPage() {
         <ul className="list">
           <li>경기 분석 요청 시 FC 온라인 감독명을 받고, 넥슨에서 구단주 식별자(OUID), 경기·선수 통계와 사용자가 연결한 공개 스쿼드 피드의 설정을 조회합니다.</li>
           <li>{COACH_CHAT_NAME}은 사용자가 입력한 질문과 연결한 공개 피드·경기 지표 중 답변에 필요한 내용을 처리합니다.</li>
+          {COACH_QUESTION_SHARING && <li>답변 개선을 위해 질문 유형과 처리 결과를 날짜별 건수로 집계하고, {COACH_CHAT_NAME}에서 보낸 질문의 내용을 보관합니다. 질문 입력창 아래에 보관 목적과 기간을 안내합니다.</li>}
           <li>운영 사이트에서는 페이지 경로, 유입 주소의 출처, 기능 사용·완료·실패 기록과 오류 유형을 집계합니다. 같은 브라우저의 재방문을 구분하기 위해 서비스가 생성한 브라우저·세션 식별자를 사용합니다.</li>
           <li>보안과 서비스 안정성을 위해 요청 제한에 접속 IP를 사용하고, 오류와 응답 성능을 운영 로그로 확인합니다.</li>
         </ul>
@@ -32,6 +33,7 @@ export default function PrivacyPage() {
         <ul className="list">
           <li>넥슨 경기 원본·감독명 조회 자료와 분석·코칭 상세는 최대 30일을 기준으로 정리합니다.</li>
           <li>{COACH_CHAT_NAME}의 후속 질문에 필요한 대화 문맥과 최근 분석 참조 정보는 각 저장 시점부터 최대 30분 동안 사용합니다.</li>
+          {COACH_QUESTION_SHARING && <li>질문 내용은 운영자 맥미니에 보관하며, 알려진 연락처 형식 등은 가립니다. 7일이 지난 질문은 매시간 삭제하고, 날짜별 질문 유형·처리 결과 건수는 최근 30일을 보관합니다. 질문 개선 기록에는 접속 IP나 스쿼드 식별자를 함께 저장하지 않습니다.</li>}
           <li>서비스의 Redis 이용 집계는 시간 단위로 저장하며 각 집계 키의 마지막 기록부터 45일 후 자동 만료됩니다. 임시 SQLite에도 이용 이벤트가 기록되며, 해당 저장 공간이 초기화되면 지워집니다.</li>
           <li>외부 페이지뷰 집계의 조회·보관 기준은 각 제공자의 정책을 따릅니다. <a href="https://vercel.com/docs/analytics/limits-and-pricing#what-is-the-reporting-window">Vercel Web Analytics 집계 기간 안내</a></li>
           <li>데이터 삭제 요청을 받으면 본인 확인과 처리 범위 확인을 거쳐 대상 자료를 삭제합니다.</li>
@@ -45,6 +47,7 @@ export default function PrivacyPage() {
           <li>넥슨에는 사용자 요청에 따라 감독명·구단주 식별자·경기 ID 등 조회에 필요한 값을 보냅니다. 페이지뷰 집계에는 페이지 경로, 도메인, 유입 출처, 화면 크기를 별도로 전송합니다.</li>
           <li>Vercel은 웹과 API를 호스팅합니다. Vercel Web Analytics에는 쿼리와 해시를 제거한 페이지뷰가 전달됩니다. 유입 출처와 기기 등 집계 항목은 <a href="https://vercel.com/docs/analytics/privacy-policy">Vercel Web Analytics 개인정보 안내</a>에서 확인할 수 있습니다.</li>
           <li>모델 처리가 필요한 질문과 답변에 사용하는 일부 문맥은 Vercel API와 Cloudflare를 거쳐 FCOACH가 운영하는 모델 서버로 전달됩니다.</li>
+          {COACH_QUESTION_SHARING && <li>보낸 질문과 질문 유형·처리 결과는 Vercel API와 Cloudflare를 통해 운영자 맥미니로 전달되며, 개선용 기록은 맥미니에 보관합니다.</li>}
           <li>Upstash Redis를 통해 이어 묻기에 필요한 문맥과 이용 집계 등 운영에 필요한 데이터를 보관합니다.</li>
         </ul>
       </section>

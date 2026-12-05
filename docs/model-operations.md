@@ -19,6 +19,18 @@
 - 장애 중에는 `HABIT_LAB_SCOUT_MODEL_DISABLED=1` 또는 해당 Redis 환경의 `scout-model:disabled` 키로 모델 호출을 중단할 수 있습니다. 접두사를 쓰는 환경에서는 해당 접두사가 포함된 키를 사용합니다.
 - 전원 복구로 맥미니가 시동된 뒤에도 FileVault 잠금 해제와 사용자 로그인 세션이 필요합니다. 로그인 뒤 LaunchAgent, Worker 경로, 실제 COACH톡 요청을 차례로 확인합니다.
 
+## COACH톡 질문 기록
+
+운영 API는 답변을 보낸 뒤 질문 유형과 처리 결과를 내부 수신기에 전달합니다. 보관 안내가 표시된 웹에서 보낸 요청에는 연락처 등 알려진 형식을 가린 질문도 함께 전달합니다. 버튼으로 답변 옵션을 조정한 요청은 질문 집계에서 제외합니다. 맥미니에 연결되지 않으면 답변은 계속 제공되며, 해당 기록은 건너뜁니다.
+
+기록은 맥미니의 `~/.config/fcoach-production/coach-feedback/questions.sqlite3`에만 저장합니다. 기한이 지난 내용은 수신기가 시간 단위로 지웁니다. 질문은 7일, 날짜별 건수는 최근 30일을 보관합니다. 운영 확인은 저장소의 `apps/api`에서 실행합니다.
+
+```bash
+PYTHONPATH=. ../../.venv/bin/python scripts/coach_feedback.py report --limit 30
+```
+
+Cloudflare의 전용 [전달 Worker](../scripts/coach_feedback_worker.mjs)는 `COACH_FEEDBACK` Workers VPC Service를 통해 맥미니의 `127.0.0.1:8769`로 연결합니다. 수신기와 Worker는 같은 전용 비밀값을 사용합니다. API에는 `HABIT_LAB_COACH_FEEDBACK_URL`과 `HABIT_LAB_COACH_FEEDBACK_KEY`를 설정하고, 웹의 질문 공유와 보관 안내는 `NEXT_PUBLIC_ENABLE_COACH_QUESTION_FEEDBACK=1`로 함께 켭니다. 수신기와 전달 경로를 검증한 뒤에 웹 설정을 켭니다. 운영과 테스트의 저장 디렉터리와 키는 분리합니다.
+
 ## 데이터 갱신
 
 | 자료 | 실행 방식 | 운영 확인 |

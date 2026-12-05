@@ -15,8 +15,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
-from fastapi import FastAPI, Header, HTTPException, Path, Query, Request, Response
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Path, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.db import (
@@ -49,6 +50,7 @@ from app.services.squad_scout import PRIORITIES, recommend_replacements, scout_s
 from app.services import scout_coach
 from app.services import scout_benchmark
 from app.services.scout_inference import CoachUnavailable
+from app.services.scout_feedback import Observation, feedback_destination
 from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
 from app.services.attack_search import AttackSearchBusy, get_search, get_tracked_search, start_search
@@ -625,14 +627,14 @@ def squad_replacements(request: Request, feed_id: str, sp_id: int = Query(..., g
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
-@app.post('/squad-feeds/{feed_id}/scout-coach')
-def squad_coach(request: Request, feed_id: str, req: ScoutCoachRequest) -> dict:
-    return _scout_coach(request, req, feed_id)
+@app.post('/squad-feeds/{feed_id}/scout-coach', response_model=None)
+def squad_coach(request: Request, feed_id: str, req: ScoutCoachRequest, tasks: BackgroundTasks) -> dict | Response:
+    return _scout_coach(request, req, feed_id, tasks)
 
 
-@app.post('/scout-coach')
-def standalone_scout_coach(request: Request, req: ScoutCoachRequest) -> dict:
-    return _scout_coach(request, req, req.feed_id)
+@app.post('/scout-coach', response_model=None)
+def standalone_scout_coach(request: Request, req: ScoutCoachRequest, tasks: BackgroundTasks) -> dict | Response:
+    return _scout_coach(request, req, req.feed_id, tasks)
 
 
 def _authorize_publication(authorization: str | None, key_name: str) -> None:
@@ -724,14 +726,31 @@ def benchmark_scout_coach(
     }
 
 
-def _scout_coach(request: Request, req: ScoutCoachRequest, feed_id: str | None) -> dict:
+def _scout_coach(request: Request, req: ScoutCoachRequest, feed_id: str | None, tasks: BackgroundTasks) -> dict | Response:
     _enable_squad_scout(request, 'squad_coach')
     if not scout_coach.enabled():
         raise HTTPException(status_code=404, detail='스쿼드 코치를 사용할 수 없습니다.')
+    message = req.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail='질문을 입력해주세요.')
+    destination = None if req.option_update else feedback_destination()
+    observation = Observation()
     try:
-        if not req.message.strip():
-            raise ValueError('질문을 입력해주세요.')
-        return scout_coach.answer(feed_id, req.context, req.message.strip(), req.conversation, req.analysis)
+        reply = _coach_answer(req, feed_id, message, observation)
+    except HTTPException as error:
+        if not destination:
+            raise
+        observation.outcome = 'error' if error.status_code >= 429 else 'clarification'
+        reply = JSONResponse({'detail': error.detail}, status_code=error.status_code, headers=error.headers, background=tasks)
+    if destination:
+        event = observation.event(message if req.share_question else None)
+        tasks.add_task(destination.send, event)
+    return reply
+
+
+def _coach_answer(req: ScoutCoachRequest, feed_id: str | None, message: str, observation: Observation) -> dict:
+    try:
+        return scout_coach.answer(feed_id, req.context, message, req.conversation, req.analysis, observation=observation)
     except AttackSearchBusy as error:
         raise HTTPException(status_code=429, detail=str(error)) from error
     except SquadFeedError as error:

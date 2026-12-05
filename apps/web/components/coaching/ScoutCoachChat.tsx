@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { requestApi } from "../../lib/apiClient";
 import { revealSection } from "../../lib/revealSection";
-import { COACH_CHAT_NAME } from "../../lib/uiConstants";
+import { COACH_CHAT_NAME, COACH_QUESTION_SHARING } from "../../lib/uiConstants";
 import { trendChangePresentation } from "../../lib/comparisonInsights";
 import type { ComparableMetric } from "../../types/comparison";
 import { AttackLineupResults, AttackSearchProgress, waitForAttackSearch, type AttackResult, type AttackSearch } from "./AttackLineupScout";
@@ -121,7 +121,8 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
       const reply = await requestApi<Reply>("/scout-coach", {
         method: "POST",
         body: JSON.stringify({ context: request?.context ?? (update ? undefined : draft.context ?? activeContext), feed_id: feedId,
-          conversation: update ? original?.reply.conversation ?? undefined : conversation, analysis, message }),
+          conversation: update ? original?.reply.conversation ?? undefined : conversation, analysis, message,
+          option_update: Boolean(update), share_question: COACH_QUESTION_SHARING && !update }),
       }, { timeoutMs: 115_000 });
       if (original) {
         const invalid = original.reply.shop_comparison ? reply.shop_comparison?.status !== "ready" : !reply.recommendation;
@@ -255,6 +256,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
     <div className={styles.chatFooter}>
     <form ref={form} onSubmit={event => { event.preventDefault(); void ask(); }} className={styles.coachForm}>
       <div><textarea ref={input} aria-label={`${COACH_CHAT_NAME}에 보낼 질문`} value={draft.message} rows={1} maxLength={600}
+        aria-describedby={COACH_QUESTION_SHARING ? "coach-question-sharing" : undefined}
         onChange={event => {
           const message = event.target.value;
           setDraft(current => ({ ...current, message }));
@@ -269,6 +271,9 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           <span className={pendingQuestion ? styles.sendSpinner : styles.sendArrow} aria-hidden="true" />
         </button>
       </div>
+      {COACH_QUESTION_SHARING && <p id="coach-question-sharing" className={styles.questionSharing}>
+        보낸 질문은 답변 개선을 위해 운영자에게 공유되며 맥미니에 7일간 보관돼요. 개인정보는 입력하지 마세요.
+      </p>}
       {error && <p className="notice error" role="alert">{error}</p>}
     </form>
     {started && <ScoutQuestionExamples {...examples} initiallyOpen={false} />}

@@ -39,6 +39,8 @@ class ScoutCoachRequest(BaseModel):
     analysis: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
     feed_id: str | None = Field(default=None, pattern=r'^[A-Za-z0-9]{8,32}$')
     message: str = Field(min_length=1, max_length=600)
+    share_question: bool = Field(default=False, strict=True)
+    option_update: bool = Field(default=False, strict=True)
 
 
 class ExperimentCreateRequest(BaseModel):

@@ -179,13 +179,13 @@ def attacker_answer(message: str, profile: dict, previous: dict | None, feed_col
             scope = ('내 팀과 다른 팀컬러' if home and any(key not in home for key in colors)
                      else '내 스쿼드 소속 팀컬러' if home else '인기 팀컬러')
     if not colors:
-        return settings, {'answer': '조건에 맞는 소속 팀컬러를 확인하지 못했어요. 팀 이름을 하나 적어주세요.'}
+        return settings, {'answer': '조건에 맞는 소속 팀컬러를 확인하지 못했어요. 팀 이름을 하나 적어주세요.', '_no_result': True}
     label, stats, traits, basis = focus
     cards, partial = _recommend(colors, teams, position, stats, traits, settings)
     if not cards:
         message = ('지금 확인한 카드 정보에서 추천 후보를 확정하지 못했어요. 잠시 뒤 다시 시도하거나 조건을 조정해 주세요.' if partial else
                    '이 팀컬러와 예산·강화 범위에서는 추천할 카드를 찾지 못했어요. 예산을 늘리거나 팀컬러 범위를 넓혀보세요.')
-        return settings, {'answer': message}
+        return settings, {'answer': message, '_no_result': True}
     return settings, {'answer': '', 'attacker_recommendation': {
         'focus': label, 'basis': basis, 'scope': scope, 'position': position, 'colors': [teams[key] for key in colors],
         'budget_bp': str(settings['budget']), 'grade': settings['grade'], 'max_grade': settings.get('max_grade', settings['grade']),

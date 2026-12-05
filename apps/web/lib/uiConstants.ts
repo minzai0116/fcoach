@@ -1,6 +1,7 @@
 import type { MatchType, ScreenKey } from "../types/analysis";
 
 export const COACH_CHAT_NAME = "COACH톡";
+export const COACH_QUESTION_SHARING = process.env.NEXT_PUBLIC_ENABLE_COACH_QUESTION_FEEDBACK === "1";
 
 export const SCREEN_LABELS: Record<ScreenKey, string> = {
   search: "경기 검색",

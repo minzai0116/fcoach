@@ -15,6 +15,7 @@ from app.services.scout_attacker import attacker_answer, attacker_followup, atta
 from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
 from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
 from app.services.scout_currency import coupon_answer, currency_answer
+from app.services.scout_feedback import Observation
 from app.services.scout_insights import ranker_insight, trend_insight
 from app.services.scout_inference import CoachUnavailable, infer, model_name, remote_enabled
 from app.services.scout_language import normalize_question
@@ -342,23 +343,33 @@ def _empty_recommendation(result: dict, grades: str | None = None) -> str:
 
 
 def answer(feed_id: str | None, context_key: str | None, message: str, conversation_key: str | None = None,
-           analysis_key: str | None = None) -> dict:
+           analysis_key: str | None = None, *, observation: Observation | None = None) -> dict:
+    observation = observation or Observation()
     message, new_topic = split_new_topic(message)
     message = normalize_question(message)
     base = {'model': model_name(), 'timings_ms': {}, 'sources': [], 'conversation': None}
     if coupon := coupon_answer(message):
+        observation.intent = 'shop'
         return {**base, **coupon}
     shop = shop_question(message)
     if shop or (conversation_key and not new_topic and (reports_purchase(message) or shop_target_followup(message))):
         previous_shop = None if new_topic else _load(conversation_key).get('shop')
         if shop or (previous_shop and (reports_purchase(message) or previous_shop.get('target_bp'))):
+            observation.intent = 'shop'
             reply = shop_answer(message, previous=previous_shop) if previous_shop else shop_answer(message)
+            status = (reply.get('shop_comparison') or {}).get('status')
+            if status in ('maintenance', 'unavailable'):
+                observation.outcome = 'error'
+            elif status in ('no_products', 'no_topup'):
+                observation.outcome = 'no_result'
             if shop_context := reply.pop('shop_context', previous_shop):
                 reply['conversation'] = _store({'shop': shop_context})
             return {**base, **reply}
     if currency := currency_answer(message):
+        observation.intent = 'shop'
         return {**base, **currency}
     if announcement := gameplay_announcement(message):
+        observation.intent = 'patch'
         return {**base, **announcement}
     session = None
     if style_request := tactic_style_request(message):
@@ -370,10 +381,13 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             message = f'{formation} {style} 전술 추천'
     training = training_request(message, None)
     if not training and (guide := guide_answer(message)):
+        observation.intent = 'game_guide'
         return {**base, **guide}
     if formation_comparison := compare_formations(message):
+        observation.intent = 'tactics'
         return {**base, 'answer': formation_comparison}
     if _whole_squad_question(message) and not team_color_question(message):
+        observation.intent, observation.outcome = 'attack_compare', 'clarification'
         return {**base, 'answer': '새 팀을 짜려는 질문이군요. 포메이션과 공격진에 쓸 BP를 알려주면 전방 조합을 추천할 수 있어요. 이미 쓰는 팀이라면 공개 피드를 연결하고 보강할 자리를 알려주세요.'}
     if session is None:
         session = {} if new_topic else _load(conversation_key)
@@ -381,12 +395,16 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     previous_attacker = session.get('attacker_settings')
     standalone = _clear_intent(message, 0) if not training else None
     if previous_attacker and standalone is None and re.fullmatch(r'(?:이런|이거|그런|그거)(?:거|것)?(?:도)?(?:해주나|해줘|되나|돼|가능해)(?:요)?', normalized(message)):
+        observation.intent = 'attacker'
         return {**base, 'answer': '플레이스타일 지표로도 공격수를 추천할 수 있어요. 분석한 기록에 맞춰 찾고 싶으면 “내 플레이스타일에 어울리는 공격수”라고 물어보세요.',
                 'conversation': conversation_key}
     if previous_training and (standalone in (None, 'change')) and (
             not training or training.get('clarify_topic') or training['personal'] and not training['position']):
         training = training_request(message, previous_training) or training
     if training:
+        observation.intent = 'training'
+        if training.get('clarify_topic') or not training['position']:
+            observation.outcome = 'clarification'
         snapshot = None
         if training['personal'] and training['position'] and feed_id:
             try:
@@ -414,6 +432,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         standalone is None and attacker_followup(message) or standalone == 'attacker' and personal_request(message))
     if follow_attacker and not linked_candidate:
         clear_intent = 'attacker'
+    observation.intent = clear_intent or 'other'
     analysis_key = analysis_key or (settings or {}).get('analysis_key')
     profile = _load(analysis_key)
     if feed_id and profile.get('feed_id') not in (None, feed_id):
@@ -429,6 +448,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                 return []
 
         conditions, result = attacker_answer(message, profile, previous_attacker if follow_attacker else None, feed_colors)
+        if not result.get('attacker_recommendation'):
+            observation.outcome = 'no_result' if result.pop('_no_result', False) else 'clarification'
         return {**base, **result, 'conversation': _store({'attacker_settings': conditions})}
     plans = review_choices(profile.get('ranker', {}))
     traits = mentioned_traits(message)
@@ -440,6 +461,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         text, tactics = recommend_tactics(feed_id, profile, message)
         if tactics:
             base['conversation'] = _store({'tactic_formation': tactics['formation']})
+        else:
+            observation.outcome = 'clarification'
         if tactics and tactics.get('kind') == 'coach_plan':
             return {**base, 'answer': text, 'coach_tactics': tactics, 'sources': [TACTICS_GUIDE]}
         if tactics and tactics.get('kind') == 'formation_plan':
@@ -464,8 +487,10 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if clear_intent is None and original_comparison and not saved_cards and (refined := refine_comparison(original_comparison, message)):
         clear_intent, message = 'card_compare', refined
     if grade is not None and not (saved_cards and original_comparison):
+        observation.intent, observation.outcome = 'card_compare', 'clarification'
         return {**base, 'answer': '어느 두 카드를 비교할까요? 선수 이름과 시즌을 알려주면 같은 강화 단계로 비교할게요.'}
     if clear_intent is None and ambiguous_followup(message):
+        observation.outcome = 'clarification'
         return {**base, 'conversation': conversation_key if session else None,
                 **({'candidate_context': candidate_context} if candidate_context and not session else {}),
                 'answer': '어떤 대상을 말씀하시나요? 선수 이름, 포지션, 전술처럼 확인할 부분을 짧게 알려주세요.'}
@@ -485,6 +510,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                 raise
             decision, timings = {'intent': 'review'}, {}
     intent = clear_intent or decision['intent']
+    observation.intent = intent
     reply = {**base, 'timings_ms': timings}
     if linked_candidate:
         reply['candidate_context'] = context_key
@@ -493,20 +519,25 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         focus = decision.get('focus')
         comparison = compare_cards(message, profile, feed, focus, confirmed_cards=confirmed_cards)
         cards = comparison.get('card_comparison', {}).get('cards', [])
-        comparison.pop('needs_card_details', None)
+        if comparison.pop('needs_card_details', False):
+            observation.outcome = 'clarification'
         return {**reply, **comparison, 'conversation': _store({'compare_question': message,
                 'compare_cards': [card['sp_id'] for card in cards] or (saved_cards if confirmed_cards else None), 'compare_focus': focus})}
     if intent == 'review':
         handoff = re.search(r'맞춤 코칭(?:의|에서) ‘([^’]+)’(?: 제안이 나온|로 안내한) 이유', message)
         metric = next((plan['metric_id'] for plan in plans if handoff and plan['title'] == handoff[1]), None)
         text, review = build_review(profile, metric or decision.get('review_metric'))
+        if not review:
+            observation.outcome = 'clarification'
         return {**reply, 'answer': text, 'review': review}
     if intent == 'upgrade':
         if feed_id is None:
+            observation.outcome = 'clarification'
             return {**reply, 'answer': '지금 쓰는 팀의 한 자리를 보강하려면 경기 검색에서 공개 피드를 연결해 주세요. 피드를 연결한 뒤 보강할 자리와 구매 예산을 알려주면, 그 자리의 경기 기록과 팀컬러를 기준으로 찾을 수 있어요.'}
         selection, error = upgrade_settings(get_public_feed(feed_id), message, profile, last_upgrade)
         reply['conversation'] = _store({'feed_id': feed_id, 'upgrade_settings': selection})
         if error:
+            observation.outcome = 'clarification'
             return {**reply, 'answer': error}
         settings = {'feed_id': feed_id, 'analysis_key': analysis_key, **selection}
         result = _recommend(settings)
@@ -516,6 +547,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             text = f"{selection['position']} 자리의 {grades} 카드에서 교체 후보 {len(result['candidates'])}명을 찾았어요."
             text += '\n\n' + _explanation(result['candidates'][0], settings, decision['emphasis'])
         else:
+            observation.outcome = 'no_result'
             text = _empty_recommendation(result, grades)
         return {**reply, 'answer': text, 'recommendation': result}
     if intent == 'attack_compare':
@@ -526,15 +558,22 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             conditions, clarification = attack_settings(message, last_attack)
         reply['conversation'] = _store({'attack_settings': conditions})
         if clarification:
+            observation.outcome = 'clarification'
             return {**reply, 'answer': clarification}
         if conditions.get('all_colors') and conditions.get('color_ids') is None:
             search = start_search(**{key: value for key, value in conditions.items() if key != 'all_colors'})
+            if search.get('status') == 'failed':
+                observation.outcome = 'error'
+            elif search.get('status') == 'complete' and not search['result']['lineups']:
+                observation.outcome = 'no_result'
             text = ('요청한 팀을 제외하고 공식 소속 팀컬러에서 찾아볼게요.' if conditions.get('excluded_color_ids')
                     else '공식 소속 팀컬러 전체에서 찾아볼게요.')
             if conditions['formation'] == WING_PAIR_SCOPE:
                 text = f"양쪽 윙 합산 {format_bp(conditions['budget'])} 기준으로 {text}"
             return {**reply, 'answer': text, 'attack_search': search}
         attack = recommend_attack(**conditions)
+        if not attack['lineups']:
+            observation.outcome = 'no_result'
         description = chat_attack_summary(attack)
         if re.search(r'급여.{0,8}(?:\d|이하|한도)', message):
             description = '공격진 조합은 예산으로 검색해요. 급여는 비교 결과에서 참고할 수 있습니다.\n\n' + description
@@ -543,16 +582,21 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**reply, 'answer': '8강 이상 공격수는 강화로 신규 특성 한 개를 추가로 장착할 수 있어요. 11강 이상에서 제공되는 집중 훈련은 별도 혜택입니다.'}
     if intent == 'lineup':
         if feed_id is None:
+            observation.outcome = 'clarification'
             return {**reply, 'answer': '내 스쿼드의 특성이나 팀컬러는 경기 검색에서 공개 피드를 연결하고 분석하면 확인할 수 있어요. 새 공격진은 포메이션과 예산을 알려주면 추천할 수 있어요.'}
         description, sources = describe_lineup(get_public_feed(feed_id), message, traits)
         return {**reply, 'answer': description, 'sources': sources}
     if intent == 'change':
         if not settings:
+            observation.outcome = 'clarification'
             return {**reply, 'answer': '한 자리를 다시 추천하려면 스쿼드 보강에서 후보를 찾고 카드의 “COACH톡에 묻기”를 눌러주세요. 새 공격진을 원하면 포메이션과 예산을 알려주세요.'}
         changed, error = _changed_settings(settings, message, traits)
         if error:
+            observation.outcome = 'clarification'
             return {**reply, 'answer': error}
         result = _recommend(changed)
+        if not result['candidates']:
+            observation.outcome = 'no_result'
         text = (f"교체 후보 {len(result['candidates'])}명을 찾았어요." if result['candidates'] else _empty_recommendation(result))
         return {**reply, 'answer': text,
                 'sources': retrieve_notices({changed['required_trait']}) if changed['required_trait'] else [],
@@ -561,6 +605,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**reply, **patch_answer(message, traits)}
     if intent == 'explain':
         if not candidates:
+            observation.outcome = 'no_result' if settings else 'clarification'
             return {**reply, 'answer': ('현재 조건에 맞는 후보가 없습니다. 예산이나 특성 팀컬러 조건을 바꿔볼 수 있어요.'
                                         if settings else '스쿼드 보강에서 교체 후보를 찾고 카드의 “COACH톡에 묻기”를 누르면 해당 선수의 추천 근거를 확인할 수 있어요.')}
         index = (number or decision['candidate']) if clear_intent == 'explain' else 0
@@ -568,13 +613,17 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             if clear_intent == 'explain' and len(candidates) == 1:
                 index = 1
             elif clear_intent == 'explain':
+                observation.outcome = 'clarification'
                 return {**reply, 'answer': '어떤 후보가 궁금한가요? 선수 이름이나 후보 번호를 알려주세요.'}
             else:
+                observation.outcome = 'clarification'
                 return {**reply, 'answer': '어떤 선수나 스쿼드 구성이 궁금한지 알려주세요. 예를 들어 “1번 후보 추천 이유”나 “현재 공격진의 스피드스터와 팀컬러”를 물어볼 수 있어요.'}
         if index > len(candidates):
+            observation.outcome = 'clarification'
             return {**reply, 'answer': f"현재 후보는 {len(candidates)}명입니다. 화면에 있는 후보 번호로 골라주세요."}
         candidate = candidates[index - 1]
         codes = {t['code'] for t in candidate['relevant_traits']}
         sources = retrieve_notices(codes & traits if traits else codes)[:2]
         return {**reply, 'answer': _explanation(candidate, settings, decision['emphasis']), 'sources': sources}
+    observation.outcome = 'clarification'
     return {**reply, 'answer': '어떤 대상을 물어보시는지 한 번만 더 적어주세요. “수미 훈코 뭐 씀?”, “5,500 FC로 뭐 삼?”, “모먼트 반바 8카 vs 26FSL 반바 10카”처럼 짧게 적어도 돼요.'}
