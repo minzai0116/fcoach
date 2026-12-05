@@ -272,7 +272,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         </button>
       </div>
       {COACH_QUESTION_SHARING && <p id="coach-question-sharing" className={styles.questionSharing}>
-        보낸 질문은 답변 개선을 위해 운영자에게 공유되며 맥미니에 7일간 보관돼요. 개인정보는 입력하지 마세요.
+        보낸 질문은 답변 개선을 위해 운영자에게 공유돼요. 개인정보는 입력하지 마세요.
       </p>}
       {error && <p className="notice error" role="alert">{error}</p>}
     </form>
