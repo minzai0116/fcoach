@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 from app.services.scout_attack_chat import parse_budget, prefers_gold_grades
-from app.services.scout_card_compare import ROLE_SLOTS, named_affiliation, role_for_question
+from app.services.scout_card_compare import ROLE_SLOTS, mentioned_player_aliases, named_affiliation, role_for_question
 from app.services.scout_notices import mentioned_traits, normalized
 from app.services.squad_scout import DEFAULT_MAX_REPLACEMENT_GRADE, MAX_REPLACEMENT_GRADE, METRIC_PRIORITIES
 
@@ -16,6 +16,7 @@ _PREFERENCE = {'드리블': 'dribble', '패스': 'pass', '슈팅': 'shot', '마�
 def upgrade_question(message: str) -> bool:
     text = normalized(message)
     return bool(re.search(r'보강|업글|업그레이드|(?:누구|어느자리|윙|톱|수미|센터백|풀백|키퍼).{0,12}(?:교체|바꿔)', text)
+                or re.search(r'(?:빼고(?:싶|나면)?|대신).{0,16}(?:누(구|가)(?:를)?쓸|뭐쓸|추천)', text)
                 or re.search(r'(?:^|내팀|내스쿼드)내?(?:수미|볼란치|공미|중미|톱|윙|센터백|풀백|키퍼).{0,6}(?:뭐씀|뭐쓸|누구씀|누구쓸)', text)
                 and (text.startswith('내') or parse_budget(message)))
 
@@ -34,7 +35,8 @@ def _target(message: str, starters: list[dict], records: list[dict], previous: d
     exact = re.search(r'(?<![A-Za-z0-9])(?:' + '|'.join(position for slots in ROLE_SLOTS.values() for position in slots) +
                       r')(?![A-Za-z0-9])', message, re.I)
     chosen = [p for p in starters if exact and p['position'] == exact[0].upper()]
-    by_name = [p for p in starters if normalized(p['name']) in text or
+    aliases = mentioned_player_aliases(message)
+    by_name = [p for p in starters if p['name'] in aliases or normalized(p['name']) in text or
                (len(tail := p['name'].split()[-1]) >= 3 and normalized(tail) in text)]
     if len(by_name) == 1:
         return by_name[0]

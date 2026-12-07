@@ -58,5 +58,5 @@ def measure(key, clock=perf_counter):
         timings.record(key, clock() - started, failed)
 
 
-def submit_profiled(pool, function, *args):
-    return pool.submit(copy_context().run, function, *args)
+def submit_profiled(pool, function, *args, **kwargs):
+    return pool.submit(copy_context().run, function, *args, **kwargs)

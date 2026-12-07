@@ -62,7 +62,7 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
             _cache.set_json(_tracking_key(tracking_id), job['id'], ttl_sec=_JOB_TTL)
         profile = market_profile(settings.get('formation', DEFAULT_FORMATION), settings.get('grade', 8),
                                  settings.get('trait_codes'))
-        if profile is not None:
+        if profile is not None and not settings.get('slot_traits'):
             record_interest(profile)
         return job
 

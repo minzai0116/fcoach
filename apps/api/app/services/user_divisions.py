@@ -12,6 +12,9 @@ from app.services.openapi_client import NexonOpenApiClient
 _CACHE = CacheClient()
 _OFFICIAL_RANK_URL = 'https://fconline.nexon.com/datacenter/rank'
 _KST = timezone(timedelta(hours=9))
+_CURRENT_TTL = 300
+_HIGHEST_TTL = 6 * 3600
+_RETRY_TTL = 30
 # 공식 랭킹의 2026 엠블럼 순서. 마스터 등급 때문에 등급 코드의 단순 산술 변환은 맞지 않는다.
 _EMBLEMS = {code: f'https://ssl.nexon.com/s2/game/fo4/obt/rank/large/update_2026/ico_rank{index}.png'
             for index, code in enumerate((800, 900, 1000, 1100, 1200, 1300, 1700, 1800, 1900,
@@ -84,33 +87,56 @@ def _current_tier(client, ouid, names, season_end):
     return _tier(participant.get('division'), names, match_date, source)
 
 
+def _highest_tier(client, ouid, names):
+    data = client._get('/fconline/v1/user/maxdivision', {'ouid': ouid})
+    rows = data if isinstance(data, list) else []
+    item = next((row for row in rows if isinstance(row, dict) and row.get('matchType') == 50), {})
+    return _tier(item.get('division'), names, item.get('achievementDate'), 'maxdivision')
+
+
 def get_user_divisions(ouid):
     today = datetime.now(_KST).date()
     try:
         season_end = _previous_season_end(today)
     except (requests.RequestException, ValueError):
         season_end = None
-    key = f'user_divisions:v3:{today}:{season_end}:{ouid}'
-    if (cached := _CACHE.get_json(key)) is not None:
-        return cached
-    result = {'current': _tier(None, {}, None, 'latest_official_match'),
-              'highest': _tier(None, {}, None, 'maxdivision'), 'fetched_at': utc_now_iso()}
-    try:
-        client = NexonOpenApiClient(timeout_sec=5, retries=1)
-        names = _names(client)
-    except (requests.RequestException, RuntimeError, ValueError, TypeError):
-        return result
+
+    keys = {}
     if season_end is not None and today > season_end:
+        keys['current'] = f'user_divisions:current:v4:{season_end}:{ouid}'
+    keys['highest'] = f'user_divisions:highest:v4:{ouid}'
+    cached = _CACHE.get_many_json(list(keys.values()))
+    missing = {kind: key for kind, key in keys.items() if key not in cached}
+    result = {'current': _tier(None, {}, None, 'latest_official_match'),
+              'highest': _tier(None, {}, None, 'maxdivision')}
+    fetched_at = []
+    for kind, key in keys.items():
+        if key in cached:
+            result[kind] = cached[key]['tier']
+            fetched_at.append(cached[key]['fetched_at'])
+
+    if missing:
         try:
-            result['current'] = _current_tier(client, ouid, names, season_end)
-        except (requests.RequestException, RuntimeError, ValueError, TypeError, AttributeError):
-            pass
-    try:
-        highest = client._get('/fconline/v1/user/maxdivision', {'ouid': ouid})
-        item = next((row for row in highest if isinstance(row, dict) and row.get('matchType') == 50), None) if isinstance(highest, list) else None
-        if item:
-            result['highest'] = _tier(item.get('division'), names, item.get('achievementDate'), 'maxdivision')
-    except (requests.RequestException, RuntimeError, ValueError, TypeError):
-        pass
-    _CACHE.set_json(key, result, ttl_sec=300 if result['current']['name'] and result['highest']['name'] else 30)
-    return result
+            client = NexonOpenApiClient(timeout_sec=5, retries=1)
+            names = _names(client)
+        except (requests.RequestException, RuntimeError, ValueError, TypeError):
+            return result | {'fetched_at': utc_now_iso()}
+
+        entries = {}
+        for kind, key in missing.items():
+            try:
+                if kind == 'current':
+                    result[kind] = _current_tier(client, ouid, names, season_end)
+                else:
+                    result[kind] = _highest_tier(client, ouid, names)
+            except (requests.RequestException, RuntimeError, ValueError, TypeError, AttributeError):
+                pass
+            ttl = _CURRENT_TTL if kind == 'current' else _HIGHEST_TTL
+            if result[kind]['status'] == 'unavailable':
+                ttl = _RETRY_TTL
+            observed_at = utc_now_iso()
+            fetched_at.append(observed_at)
+            entries[key] = ({'tier': result[kind], 'fetched_at': observed_at}, ttl)
+        _CACHE.set_many_json(entries)
+
+    return result | {'fetched_at': max(fetched_at, default=None) or utc_now_iso()}

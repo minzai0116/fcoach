@@ -195,6 +195,19 @@ class ScoutGameGuideTest(TestCase):
                 self.assertIn(phrase, result['answer'])
                 self.assertTrue(any(source in item['url'] for item in result['sources']))
 
+    def test_quick_squad_in_friendlies_reaches_the_official_guide(self):
+        with (patch.object(scout_coach, '_ask_model') as model,
+              patch.object(scout_coach, 'get_public_feed') as feed):
+            result = scout_coach.answer(None, None, '친선에서 퀵스쿼드가 선택이 안 돼. 어떻게 써?')
+            settings = scout_coach.answer(None, None, '퀵 스쿼드에서 훈련코치 변경 가능해?')
+        self.assertTrue(result['game_guide'])
+        for detail in ('이용 가능 모드', '일일 횟수', '팀·개인 전술', '초대 코드'):
+            self.assertIn(detail, result['answer'])
+        self.assertEqual([item['url'].split('=')[-1] for item in result['sources']], ['226', '6023'])
+        self.assertIn('훈련코치는 변경할 수 없어요', settings['answer'])
+        model.assert_not_called()
+        feed.assert_not_called()
+
     def test_existing_card_tactic_ranker_and_patch_questions_keep_their_routes(self):
         for message in ('4-2-2-2 크로스 전술 추천해줘', '티키타카 전술 추천해줘', '수비 역습 막는 전술 추천해줘',
                         '모먼트 반바 금카 vs FSL 반바 10카 중 뭐가 나아?', '최근 패치 내용 알려줘',

@@ -1,7 +1,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from app.services import scout_attack_chat, scout_card_compare, scout_coach, scout_shop, scout_tactics, scout_training, scout_upgrade
+from app.services import scout_attack_chat, scout_attacker, scout_card_compare, scout_coach, scout_shop, scout_tactics, scout_training, scout_upgrade
 
 
 class ScoutLanguageTest(TestCase):
@@ -24,6 +24,7 @@ class ScoutLanguageTest(TestCase):
             for question, expected in (
                 ('레알이랑맨유', [1005, 1018]), ('레알 소시에다드', [40067]),
                 ('레알보다 꼬마', [1017]), ('맨유 말고', [1000, 1016, 1018]),
+                ('알레띠', [1017]),
                 ('비야레알은', None),
             ):
                 with self.subTest(question=question):
@@ -98,11 +99,59 @@ class ScoutLanguageTest(TestCase):
                 ('5만 FC 현질로 생겼는데 뭘 삼?', ('FC', 50_000)),
                 ('21000fc 정도 있는데 어디 쓰는 게 좋아요?', ('FC', 21_000)),
                 ('70000fc 어디 쓰는게 베스트인가요?', ('FC', 70_000)),
+                ('fc12000 개로는 뭐해야하나요', ('FC', 12_000)),
                 ('5만 현질이랑 기존 5500fc는?', None),
                 ('14900 패키지 현질 효율?', None),
             ):
                 with self.subTest(question=question):
                     self.assertEqual(scout_coach.answer(None, None, question)['answer'], str(expected))
+
+    def test_single_class_keeper_reuses_the_role_on_a_class_and_budget_followup(self):
+        metadata = {841: {'image': '/25TOTS.png'}, 864: {'image': '/26TOTS.png'}}
+        catalog = {'colors': [], 'defaults': []}
+        with (patch.object(scout_card_compare, '_season_meta_map', return_value=metadata),
+              patch.object(scout_attacker, 'comparison_colors', return_value=catalog),
+              patch.object(scout_attacker, '_recommend', return_value=([{'sp_id': 864000001}], False)) as recommend,
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer(None, None, '토츠 단일 키퍼 어케하나요?')
+            self.assertIn('시즌을 한 가지', first['answer'])
+            second = scout_coach.answer(None, None, '26토츠 30억 이하', first['conversation'])
+            scope = second['attacker_recommendation']
+        self.assertEqual((scope['position'], scope['season_label'], scope['budget_bp']), ('GK', '26토츠', '3000000000'))
+        self.assertEqual(recommend.call_args.args[0], [0])
+        self.assertEqual(recommend.call_args.args[-1]['season_id'], 864)
+        model.assert_not_called()
+
+    def test_linkup_winger_recommendation_and_bruno_replacement_alias(self):
+        inter = {'id': 1006, 'name': '롬바르디아 FC'}
+        catalog = {'colors': [inter], 'defaults': []}
+        with (patch.object(scout_attacker, 'comparison_colors', return_value=catalog),
+              patch.object(scout_attacker, '_recommend', return_value=([{'sp_id': 1}], False)) as recommend,
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer(None, None, '42211 인테르 우윙 연계좋은넘 누가 있을까요')
+            second = scout_coach.answer(None, None, '50억', first['conversation'])
+        self.assertEqual(second['attacker_recommendation']['position'], 'RW')
+        self.assertEqual(second['attacker_recommendation']['focus'], '패스와 연계')
+        self.assertEqual(recommend.call_args.args[0], [1006])
+        model.assert_not_called()
+        players = [{'name': '브루누 페르난데스', 'position': 'CAM'}, {'name': '주드 벨링엄', 'position': 'CM'}]
+        self.assertTrue(scout_upgrade.upgrade_question('브페빼고싶은데 누구 쓸까요'))
+        self.assertIs(scout_upgrade._target('브페빼고싶은데 누구 쓸까요', players, [], {}), players[0])
+
+    def test_community_rule_questions_use_official_rules(self):
+        with patch.object(scout_coach, '_ask_model') as model:
+            for question, snippet in (
+                ('22챔메냥 직강 8카에서 11카 도전할까?', '10→11강 3%'),
+                ('현역 팀캐미가 선수 바꾸니까 왜 깨지나요?', '교체 후 적용 인원'),
+                ('아이콘 백금인데 신특이 없으면 팀 맞추기 별로인가요?', '훈련코치 특성용'),
+                ('두심 효과가 뭐야?', '민트색'),
+                ('주앙페드루 묵히면 오를까요?', '체결가와 거래량'),
+            ):
+                with self.subTest(question=question):
+                    reply = scout_coach.answer(None, None, question)
+                    self.assertIn(snippet, reply['answer'])
+                    self.assertTrue(reply['sources'])
+            model.assert_not_called()
 
     def test_community_uncapitalized_season_comparison_and_kb_alias(self):
         catalog = {877224232: '니콜로 바렐라', 870224232: '니콜로 바렐라',

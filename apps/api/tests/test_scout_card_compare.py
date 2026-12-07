@@ -72,6 +72,30 @@ class ScoutCardCompareTest(TestCase):
             self.assertEqual(compare._card_refs(message.replace('up음뵈모', '26UP 음뵈모'))[0], refs)
             self.assertEqual(compare.single_card_ref('구 UP 레거시 선수 10카'), (246001001, 10))
 
+    def test_evo_season_aliases_apply_to_other_players_and_grade_followup(self):
+        meta = {
+            881: {'image': '/dr.png', 'name': 'DR (Derby Rivals)'},
+            885: {'image': '/evo_ep.png', 'name': 'EVO-EP (EVO-Energetic Player)'},
+            886: {'image': '/evo_cu.png', 'name': 'EVO-CU (EVO-Champions of Europe)'},
+        }
+        players = {881005479: '카시야스', 886005479: '카시야스', 885000001: '홍길동', 886000001: '홍길동'}
+        with (patch.object(compare, '_season_meta_map', return_value=meta),
+              patch.object(compare.player_name_catalog, 'get', return_value=players)):
+            for left, right in [('dr', 'ecu'), ('derby rivals', 'evo-cu'), ('더비라이벌', '에보씨유')]:
+                self.assertEqual(compare._card_refs(f'{left} 카시야스 11카 vs {right} 카시야스 11카')[0],
+                                 [(881005479, 11), (886005479, 11)])
+            self.assertEqual(compare._card_refs('에보이피 홍길동 8카 vs evo-cu 홍길동 11카')[0], [(885000001, 8), (886000001, 11)])
+            original = '카시야스 dr 시즌과 ecu 시즌 비교'
+            self.assertEqual(compare._card_refs(compare.refine_comparison(original, '11카야'))[0],
+                             [(881005479, 11), (886005479, 11)])
+            with_lineups = ('카시야스 DR 시즌이랑 ecu 시즌이랑 비교하면 뭐가 더 나을까 '
+                            'DR시즌은 ptg쿠쿠레야+23챔 카르바할 11카, ecu 시즌은 dp쿠쿠레야+ecu멘디 11카')
+            self.assertIn('몇 강', compare._card_refs(with_lineups)[1])
+            self.assertEqual(compare._card_refs(compare.refine_comparison(with_lineups, '11카야'))[0],
+                             [(881005479, 11), (886005479, 11)])
+            self.assertEqual(compare._card_refs('dr8카보다 ecu9카가 더 나을까?', 881005479)[0],
+                             [(881005479, 8), (886005479, 9)])
+
     def test_wrong_team_never_gets_a_recommendation_badge(self):
         cards = [
             {'sp_id': i, 'name': str(i), 'salary': 29 + i, 'overall': 140, 'grade': 8, 'season_code': str(i),

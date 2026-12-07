@@ -46,6 +46,39 @@ class UserDivisionTest(unittest.TestCase):
         self.assertIsNone(result['current']['name'])
         self.assertEqual(result['highest']['name'], '챔피언스')
 
+    def test_current_and_highest_expire_independently(self):
+        with patch('app.services.cache.time.time', return_value=1_000) as clock:
+            self._lookup()
+            clock.return_value = 1_000 + profiles._CURRENT_TTL + 1
+            self._lookup()
+            self.assertEqual(self.client.fetch_match_ids.call_count, 2)
+            self.assertEqual(self._highest_requests(), 1)
+
+            clock.return_value = 1_000 + profiles._HIGHEST_TTL - 1
+            self._lookup()
+            self.assertEqual(self.client.fetch_match_ids.call_count, 3)
+            self.assertEqual(self._highest_requests(), 1)
+
+            clock.return_value += 2
+            self._lookup()
+            self.assertEqual(self.client.fetch_match_ids.call_count, 3)
+            self.assertEqual(self._highest_requests(), 2)
+
+    def test_unavailable_current_retries_without_evicting_highest(self):
+        match = self.client.fetch_match_detail.return_value
+        self.client.fetch_match_detail.side_effect = [RuntimeError('Unavailable'), match]
+        with patch('app.services.cache.time.time', return_value=1_000) as clock:
+            self.assertEqual(self._lookup()['current']['status'], 'unavailable')
+            self._lookup()
+            self.assertEqual(self.client.fetch_match_ids.call_count, 1)
+
+            clock.return_value += profiles._RETRY_TTL + 1
+            self.assertEqual(self._lookup()['current']['status'], 'available')
+            self.assertEqual(self._highest_requests(), 1)
+
+    def _highest_requests(self):
+        return sum(call.args[0] == '/fconline/v1/user/maxdivision' for call in self.client._get.call_args_list)
+
     def test_match_on_season_change_day_keeps_tier_unverified(self):
         self.client.fetch_match_detail.return_value['matchDate'] = '2026-10-28T23:00:00'
         self.assertEqual(self._lookup()['current']['status'], 'unavailable')

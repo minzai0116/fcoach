@@ -21,10 +21,41 @@ _ROLE_OPTIONS = {
 }
 
 
+def second_heart_answer(message: str) -> dict | None:
+    text = normalized(message)
+    if (not re.search(r'두심|2개의심장|두개의심장', text) or not re.search(r'효과|체력|스태미너|게이지', text)
+            or re.search(r'패치|너프|버프|스스|스피드스터|추천|달아|장착하면좋|비교|\bvs\b', message, re.I)):
+        return None
+    return {'answer': '2개의 심장을 가진 선수는 스태미너 감소에 따른 능력치 페널티가 제거되고, '
+                      '단기·장기 스태미너 페널티가 줄어요. 내 선수에게 적용 중이면 체력 게이지가 민트색으로 보여요. '
+                      '전력 질주나 경합에서 체력 관리가 고민일 때 비교할 만한 특성이에요.',
+            'sources': retrieve_notices({55})}
+
+
 def trait_addition_question(message: str, traits: set[int]) -> bool:
     text = normalized(message)
     return bool((traits or '특성' in text) and re.search(r'추가|장착|달아|달면|붙여|붙일', text)
                 and re.search(r'추천|어떤|뭘|뭐|좋을|좋아|나을', text) and not re.search(r'\bvs\b', message, re.I))
+
+
+def defensive_trait_advice(message: str) -> dict | None:
+    text = normalized(message)
+    if not re.search(r'특성(?:추천|뭐|어떤|뭘)|(?:추천|뭐|어떤|뭘).{0,5}특성', text) or re.search(
+            r'훈련|팀컬러|팀캐미|팀추천|스쿼드|\d+(?:억|조)|\d+(?:카|강)|금카|\bvs\b', message, re.I):
+        return None
+    fullback = re.search(r'풀백|윙백|\b(?:LB|RB|LWB|RWB)\b', message, re.I)
+    centerback = re.search(r'센터백|센백|\b(?:CB|LCB|RCB)\b', message, re.I)
+    if not (fullback or centerback):
+        return None
+    lines = []
+    if fullback:
+        lines.append('풀백은 오버래핑 뒤 복귀가 잦다면 2개의 심장, 측면에서 공을 가진 상대와 밀고 당기기 경합을 자주 하면 파이터를 먼저 보세요.')
+    if centerback:
+        lines.append('센터백은 박스 근처 몸싸움이나 밀고 당기기 경합이 많다면 파이터, 넓은 공간을 커버하면서 후반 복귀가 자주 끊기면 2개의 심장이 후보예요.')
+    lines.append('어떤 카드에 장착할지 선수 이름과 시즌·강화를 알려주면 고유 특성과 추가 슬롯을 확인해 좁혀드릴게요.')
+    notices = {notice['url']: {key: notice[key] for key in ('title', 'url', 'date')}
+               for notice in retrieve_notices({55, 56})}
+    return {'answer': '\n\n'.join(lines), 'sources': list(notices.values())}
 
 
 def advise_trait(message: str, traits: set[int]) -> dict:

@@ -11,7 +11,7 @@ from app.services.attack_scout import WING_PAIR_SCOPE, chat_attack_summary, reco
 from app.services.attack_search import start_search
 from app.services.cache import CacheClient
 from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades, team_color_question
-from app.services.scout_attacker import attacker_answer, attacker_followup, attacker_request, personal_request
+from app.services.scout_attacker import attacker_answer, attacker_followup, attacker_request, class_followup, personal_request
 from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
 from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
 from app.services.scout_currency import coupon_answer, currency_answer
@@ -22,11 +22,12 @@ from app.services.scout_language import normalize_question
 from app.services.scout_lineup import describe_lineup, lineup_question, parse_formation
 from app.services.scout_notices import gameplay_announcement, mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
 from app.services.scout_game_guide import guide_answer
+from app.services.scout_player_questions import market_watch, market_watch_answer, ovr_answer, ovr_request, season_upgrade_answer, season_upgrade_request
 from app.services.scout_review import build_review, review_choices
-from app.services.scout_shop import shop_answer, shop_question, shop_target_followup
+from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
 from app.services.scout_price import format_bp
-from app.services.scout_traits import advise_trait, trait_addition_question
+from app.services.scout_traits import advise_trait, defensive_trait_advice, second_heart_answer, trait_addition_question
 from app.services.scout_tactics import (
     compare_formations, crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics,
     tactic_question, tactic_style_request,
@@ -352,9 +353,14 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         observation.intent = 'shop'
         return {**base, **coupon}
     shop = shop_question(message)
-    if shop or (conversation_key and not new_topic and (reports_purchase(message) or shop_target_followup(message))):
+    best_followup = conversation_key and not new_topic and shop_best_followup(message)
+    budget_followup = conversation_key and not new_topic and shop_budget_followup(message)
+    if shop or (conversation_key and not new_topic and (reports_purchase(message) or shop_target_followup(message)
+                                                         or best_followup or budget_followup)):
         previous_shop = None if new_topic else _load(conversation_key).get('shop')
-        if shop or (previous_shop and (reports_purchase(message) or previous_shop.get('target_bp'))):
+        if shop or (previous_shop and (reports_purchase(message) or previous_shop.get('target_bp')
+                                       or best_followup and previous_shop.get('budget_best')
+                                       or budget_followup and previous_shop.get('pending_exchange_cost'))):
             observation.intent = 'shop'
             reply = shop_answer(message, previous=previous_shop) if previous_shop else shop_answer(message)
             status = (reply.get('shop_comparison') or {}).get('status')
@@ -362,6 +368,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                 observation.outcome = 'error'
             elif status in ('no_products', 'no_topup'):
                 observation.outcome = 'no_result'
+            elif reply.pop('_needs_budget', False):
+                observation.outcome = 'clarification'
             if shop_context := reply.pop('shop_context', previous_shop):
                 reply['conversation'] = _store({'shop': shop_context})
             return {**base, **reply}
@@ -371,11 +379,28 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if announcement := gameplay_announcement(message):
         observation.intent = 'patch'
         return {**base, **announcement}
-    session = None
+    session = {} if new_topic else _load(conversation_key)
+    if settings := market_watch(message, session.get('market_watch')):
+        return {**base, **market_watch_answer(settings), 'conversation': _store({'market_watch': settings})}
+    if not uses_versus(message) and (settings := ovr_request(message, session.get('ovr_request'))):
+        observation.intent = 'attacker'
+        feed = get_public_feed(feed_id) if feed_id and settings.get('scope') == 'feed' and not settings.get('error') else None
+        result, clarify = ovr_answer(settings, feed)
+        if clarify:
+            observation.outcome = 'clarification'
+        return {**base, **result, 'conversation': _store({'ovr_request': settings})}
+    if season_upgrade_request(message) and not uses_versus(message):
+        observation.intent = 'upgrade'
+        result, clarify = season_upgrade_answer(message)
+        if clarify:
+            observation.outcome = 'clarification'
+        return {**base, **result}
+    if trait_help := second_heart_answer(message) or defensive_trait_advice(message):
+        observation.intent = 'trait_advice'
+        return {**base, **trait_help}
     if style_request := tactic_style_request(message):
         formation, style = style_request
         if not formation and conversation_key and not new_topic:
-            session = _load(conversation_key)
             formation = session.get('tactic_formation')
         if formation:
             message = f'{formation} {style} 전술 추천'
@@ -389,8 +414,6 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if _whole_squad_question(message) and not team_color_question(message):
         observation.intent, observation.outcome = 'attack_compare', 'clarification'
         return {**base, 'answer': '새 팀을 짜려는 질문이군요. 포메이션과 공격진에 쓸 BP를 알려주면 전방 조합을 추천할 수 있어요. 이미 쓰는 팀이라면 공개 피드를 연결하고 보강할 자리를 알려주세요.'}
-    if session is None:
-        session = {} if new_topic else _load(conversation_key)
     previous_training = session.get('training_coach')
     previous_attacker = session.get('attacker_settings')
     standalone = _clear_intent(message, 0) if not training else None
@@ -429,7 +452,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     followup = None if linked_candidate else settings_followup(message, standalone, session, feed_id)
     clear_intent = linked_candidate or followup or standalone
     follow_attacker = previous_attacker is not None and (
-        standalone is None and attacker_followup(message) or standalone == 'attacker' and personal_request(message))
+        standalone is None and (attacker_followup(message) or previous_attacker.get('single_class') and class_followup(message))
+        or standalone == 'attacker' and personal_request(message))
     if follow_attacker and not linked_candidate:
         clear_intent = 'attacker'
     observation.intent = clear_intent or 'other'
@@ -517,12 +541,17 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if intent == 'card_compare':
         feed = get_public_feed(feed_id) if feed_id else None
         focus = decision.get('focus')
-        comparison = compare_cards(message, profile, feed, focus, confirmed_cards=confirmed_cards)
+        previous_player = session.get('compare_player')
+        if not previous_player and saved_cards and len({sp_id % 1_000_000 for sp_id in saved_cards}) == 1:
+            previous_player = saved_cards[0]
+        comparison = compare_cards(message, profile, feed, focus, confirmed_cards=confirmed_cards,
+                                   **({'fallback_sp_id': previous_player} if previous_player and not confirmed_cards else {}))
         cards = comparison.get('card_comparison', {}).get('cards', [])
         if comparison.pop('needs_card_details', False):
             observation.outcome = 'clarification'
         return {**reply, **comparison, 'conversation': _store({'compare_question': message,
-                'compare_cards': [card['sp_id'] for card in cards] or (saved_cards if confirmed_cards else None), 'compare_focus': focus})}
+                'compare_cards': [card['sp_id'] for card in cards] or (saved_cards if confirmed_cards else None), 'compare_focus': focus,
+                **({'compare_player': previous_player} if previous_player and not cards else {})})}
     if intent == 'review':
         handoff = re.search(r'맞춤 코칭(?:의|에서) ‘([^’]+)’(?: 제안이 나온|로 안내한) 이유', message)
         metric = next((plan['metric_id'] for plan in plans if handoff and plan['title'] == handoff[1]), None)
@@ -570,6 +599,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                     else '공식 소속 팀컬러 전체에서 찾아볼게요.')
             if conditions['formation'] == WING_PAIR_SCOPE:
                 text = f"양쪽 윙 합산 {format_bp(conditions['budget'])} 기준으로 {text}"
+            if conditions.get('slot_traits'):
+                text = f"지정한 {len(conditions['slot_traits'])}자리의 특성과 합산 {format_bp(conditions['budget'])} 기준으로 {text}"
             return {**reply, 'answer': text, 'attack_search': search}
         attack = recommend_attack(**conditions)
         if not attack['lineups']:
@@ -624,6 +655,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         candidate = candidates[index - 1]
         codes = {t['code'] for t in candidate['relevant_traits']}
         sources = retrieve_notices(codes & traits if traits else codes)[:2]
-        return {**reply, 'answer': _explanation(candidate, settings, decision['emphasis']), 'sources': sources}
+        return {**reply, 'answer': _explanation(candidate, settings, decision['emphasis']), 'sources': sources,
+                **({'conversation': _store({'compare_player': sp_id})} if (sp_id := candidate.get('sp_id')) else {})}
     observation.outcome = 'clarification'
     return {**reply, 'answer': '어떤 대상을 물어보시는지 한 번만 더 적어주세요. “수미 훈코 뭐 씀?”, “5,500 FC로 뭐 삼?”, “모먼트 반바 8카 vs 26FSL 반바 10카”처럼 짧게 적어도 돼요.'}

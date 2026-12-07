@@ -41,6 +41,7 @@ export type AttackResult = {
   excluded_teams?: string[];
   budget_target_percent?: number;
   wing_min_weak_foot?: number; wing_dual_traits?: boolean; crossing?: boolean; wing_pair_only?: boolean;
+  slot_traits?: Record<string, { codes: number[]; match: "any" | "all" }>;
   squad_budget_bp?: string; estimated_attack_budget?: boolean;
 };
 
@@ -164,15 +165,20 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
   const formation = result.formation ?? FORMATIONS[0];
   const gradeRange = result.max_grade && result.max_grade !== result.grade ? `${result.grade}~${result.max_grade}강` : `${result.grade}강`;
   const budgetTarget = result.budget_target_percent;
+  const slotRules = Object.entries(result.slot_traits ?? {});
+  const positional = slotRules.length > 0;
+  const ruleLabel = (rule: { codes: number[]; match: "any" | "all" }) =>
+    rule.codes.map(code => traits.find(trait => trait.code === code)?.label).join(rule.match === "any" ? " 또는 " : " + ");
   const restrictions = [
     result.wing_min_weak_foot && `양쪽 윙 약발 ${result.wing_min_weak_foot} 이상`,
     result.wing_dual_traits && `양쪽 윙 각각 ${traits.map(trait => trait.label).join("·")} 동시 적용`,
   ].filter(Boolean).join(" · ");
   return <div className={styles.attackResults}>
-    {(!compact || !traits.length || !!restrictions || wingPair) && <div className={styles.heading}>
-      <h5>{wingPair ? "양쪽 윙이 맞는 팀컬러" : "팀컬러별 공격진 추천"}</h5>
-      <p>{wingPair ? "LW·RW 2명" : `${formation} · 공격진 ${count}명`} · {gradeRange} · 합산 예산 {priceText(result.budget_bp)}</p>
+    {(!compact || !traits.length || !!restrictions || wingPair || positional) && <div className={styles.heading}>
+      <h5>{wingPair ? "양쪽 윙이 맞는 팀컬러" : positional ? "포지션별 특성이 맞는 팀컬러" : "팀컬러별 공격진 추천"}</h5>
+      <p>{wingPair ? "LW·RW 2명" : `${formation} · ${positional ? "비교 포지션" : "공격진"} ${count}명`} · {gradeRange} · 합산 예산 {priceText(result.budget_bp)}</p>
     </div>}
+    {positional && <p className={styles.note}>{slotRules.map(([slot, rule]) => `${slot} ${ruleLabel(rule)}`).join(" · ")}</p>}
     {!!restrictions && <p className={styles.note}>{restrictions}</p>}
     {result.squad_budget_bp && <p className={styles.note}>
       구단가치 {priceText(result.squad_budget_bp)} 기준 · {result.estimated_attack_budget && "초기 "}{budgetScope} 예산 {priceText(result.budget_bp)}
@@ -190,7 +196,8 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
       {!!group.rows.length && group.title && <h5 className={styles.attackGroupTitle}>{group.title}</h5>}
       {group.rows.map((lineup, index) => {
       const usedBp = BigInt(lineup.total_bp), budgetBp = BigInt(result.budget_bp);
-      const coverage = result.wing_dual_traits ? `양쪽 윙 두 특성 · 최저 OVR ${lineup.lowest_overall}`
+      const coverage = positional ? `특성 조건 ${slotRules.length}자리 충족 · 최저 OVR ${lineup.lowest_overall}`
+        : result.wing_dual_traits ? `양쪽 윙 두 특성 · 최저 OVR ${lineup.lowest_overall}`
         : traits.length === 2 ? `두 특성 동시 ${lineup.dual}/${count}명`
         : traits.length === 1 ? `${traits[0].label} ${lineup.covered}/${count}명`
           : `등록 포지션 ${lineup.registered_slots}/${count}명 · 최저 OVR ${lineup.lowest_overall}`;
@@ -245,7 +252,9 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
               : player.ranker_appearances && player.ranker_appearances.appearances > 0
                 ? <small>랭커 출전 <strong>{player.ranker_appearances.appearances.toLocaleString("ko-KR")}건</strong></small>
                 : <small>{result.pick_scope?.complete ? "공개 픽률 목록에 없음" : "랭커 집계 확인 불가"}</small>}
-            <AttackPlayerTraits key={`${player.sp_id}:${player.grade}`} player={player} selected={traits} load={initiallyOpen || opened.has(lineupKey)} />
+            <AttackPlayerTraits key={`${player.sp_id}:${player.grade}`} player={player}
+              selected={positional ? traits.filter(trait => result.slot_traits?.[player.slot]?.codes.includes(trait.code)) : traits}
+              load={initiallyOpen || opened.has(lineupKey)} />
             <ScoutCardDetailsButton spId={player.sp_id} grade={player.grade} name={player.name} />
           </li>)}
         </ul>
@@ -255,7 +264,8 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
       </div>
       </details>;
     })}</Fragment>)}
-    {!lineups.length && <p role="status">{restrictions
+    {!lineups.length && <p role="status">{positional ? "포지션별 특성과 합산 예산을 모두 충족하는 조합을 찾지 못했어요."
+      : restrictions
       ? `양쪽 윙 조건과 ${budgetScope} 예산을 모두 충족하는 조합을 찾지 못했어요. 예산이나 특성·약발 조건을 바꿔 다시 찾을 수 있어요.`
       : `조회한 후보에서 예산에 맞는 ${count}인 조합을 찾지 못했습니다.`}</p>}
     {!!lineups.length && <p className={styles.note}>데이터센터 시세 기준이에요. 실제 매물은 이적시장에서 확인할 수 있어요.</p>}

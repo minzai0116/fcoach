@@ -3,12 +3,38 @@ from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 
-from app.services import scout_coach
+from app.services import scout_coach, scout_player_questions
 from app.services.player_datacenter import _profile
 from app.services.scout_notices import mentioned_traits, patch_notices
 
 
 class ScoutCoachTest(unittest.TestCase):
+    def test_market_watch_keeps_budget_for_position_followup(self):
+        with patch.object(scout_coach, '_ask_model') as model:
+            first = scout_coach.answer(None, None, '120억 이하로 코인으로 사놓을만한 선수를 알려줘')
+            second = scout_coach.answer(None, None, '공격수중에', first['conversation'])
+        self.assertIn('120억 BP 이하 공격수', second['answer'])
+        self.assertIn('체결가와 거래량', second['answer'])
+        model.assert_not_called()
+
+    def test_ovr_asks_scope_then_uses_only_confirmed_bonus(self):
+        card = {'sp_id': 881000001, 'name': '예시 공격수', 'season_code': 'DR',
+                'positions': {'ST': 151}, 'grade_prices': {'8': '10000', '11': '50000'}}
+        team = {'name': '레알 마드리드', 'id': 1018}
+        with (patch.object(scout_player_questions, 'named_affiliation', return_value=team),
+              patch.object(scout_player_questions, 'attack_cards', return_value={'cards': [card]}) as search):
+            first = scout_coach.answer(None, None, '특성 팀캐미 포함 오버롤 157이상 공격수 두명 알려줘')
+            self.assertIn('어떤 팀컬러 기준', first['answer'])
+            search.assert_not_called()
+            all_bonuses = scout_coach.answer(None, None, '모든 팀컬러', first['conversation'])
+            self.assertIn('실제 발동 조합', all_bonuses['answer'])
+            second = scout_coach.answer(None, None, '레알 팀컬러', all_bonuses['conversation'])
+            self.assertIn('OVR 보너스', second['answer'])
+            search.assert_not_called()
+            last = scout_coach.answer(None, None, 'OVR +6', second['conversation'])
+            self.assertIn('OVR 163', last['answer'])
+            self.assertEqual(search.call_args.args[0], 1018)
+
     def test_numbered_candidate_reason_is_not_a_new_search(self):
         candidates = [{'ability': {'name': '티보 쿠르투아'}, 'grade': grade, 'relevant_traits': []} for grade in (8, 9)]
         key = scout_coach._store({'settings': {'feed_id': 'feed-1'}, 'result': {'candidates': candidates}})

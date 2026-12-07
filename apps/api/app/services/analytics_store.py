@@ -254,25 +254,19 @@ def record_analytics_event(
     event_name = event_name.strip()[:120]
     if not event_name:
         return
-    _STORE.record(
-        event_name=event_name,
-        distinct_id=distinct_id,
-        session_id=session_id,
-        path=path,
-        screen=screen,
-        referrer=referrer,
-        properties=properties,
-    )
+    event = {
+        "event_name": event_name,
+        "distinct_id": distinct_id,
+        "session_id": session_id,
+        "path": path,
+        "screen": screen,
+        "referrer": referrer,
+        "properties": properties,
+    }
+    if _STORE.record(**event):
+        return
     try:
-        insert_sqlite_analytics_event(
-            event_name=event_name,
-            distinct_id=distinct_id,
-            session_id=session_id,
-            path=path,
-            screen=screen,
-            referrer=referrer,
-            properties=properties,
-        )
+        insert_sqlite_analytics_event(**event)
     except Exception:
         pass
 

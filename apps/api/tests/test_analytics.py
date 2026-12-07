@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from app.analytics_schema import EVENT_USER_NAMES
 from app.db import get_analytics_summary, init_db, insert_analytics_event
-from app.services.analytics_store import RedisAnalyticsStore, _PREFIX, _bucket_key
+from app.services.analytics_store import RedisAnalyticsStore, _PREFIX, _bucket_key, record_analytics_event
 
 
 class MemoryRedis:
@@ -67,6 +67,21 @@ class RedisAnalyticsTest(unittest.TestCase):
         self.clock = patch('app.services.analytics_store.datetime').start()
         self.clock.now.return_value = self.now
         self.addCleanup(patch.stopall)
+
+    def test_successful_redis_write_skips_sqlite(self):
+        with patch('app.services.analytics_store._STORE', self.store), \
+             patch('app.services.analytics_store.insert_sqlite_analytics_event') as sqlite:
+            record_analytics_event(event_name='page_view', distinct_id='browser-a', path='/search')
+        self.assertEqual(self.redis.executions, 1)
+        sqlite.assert_not_called()
+
+    def test_redis_write_failure_falls_back_to_sqlite(self):
+        with patch('app.services.analytics_store._STORE', self.store), \
+             patch.object(self.redis, 'pipeline', side_effect=OSError), \
+             patch('app.services.analytics_store.insert_sqlite_analytics_event') as sqlite:
+            record_analytics_event(event_name=' page_view ', distinct_id='browser-a', path='/search')
+        sqlite.assert_called_once_with(event_name='page_view', distinct_id='browser-a', session_id=None,
+                                       path='/search', screen=None, referrer=None, properties=None)
 
     def record(self, name, user='browser-a', **properties):
         self.assertTrue(self.store.record(event_name=name, distinct_id=user, path='/tracking', properties=properties))

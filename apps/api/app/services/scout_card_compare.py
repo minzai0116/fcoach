@@ -19,11 +19,15 @@ _PRICE_POOL = ThreadPoolExecutor(max_workers=4)
 _VERSUS = re.compile(r'\s*(?:(?<![a-z])(?:versus|vs)(?![a-z])|(?<=[강카])vs)\.?\s*', re.I)
 _SEPARATOR = re.compile(r'(?<=[가-힣a-z0-9])(?:이랑|랑|하고|와|과)\s+|(?<=[강카])(?:이랑|랑)\s*|\s+대\s+', re.I)
 _GRADE = re.compile(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)(?!드)|\+\s*(1[0-3]|[1-9])(?!\d)|(?<!백)([금은])카')
-_CHOOSE = re.compile(r'비교|차이|(?:뭐|머)\s*(?:가|씀|쓰|쓸)|나은|낫나|어떤|추천|누구|고민|골라|택\s*1')
+_CHOOSE = re.compile(r'비교|차이|(?:뭐|머)\s*(?:가|씀|쓰|쓸)|나은|나을|낫나|어떤|추천|누구|고민|골라|택\s*1')
+_BETTER_THAN = re.compile(r'(?<=[강카])\s*보다\s*')
+_LINEUP_SETUP = re.compile(r'\s+(?=[A-Za-z][A-Za-z0-9_-]{1,15}\s*시즌(?:은|이면|이라면)\s+)')
+_CLASS_REFINEMENT = re.compile(r'(?<![A-Za-z0-9])(?:\d{2}\s*(?:FSL|TOTS|TS|토츠)|'
+                               r'EVO[-_ ]?(?:CU|EP)|ECU|EEP|에보(?:씨유|이피))(?![A-Za-z0-9])', re.I)
 _SEASON_LABELS = {'UCL': ('챔스', '챔'), 'TS': ('토츠',), 'TOTS': ('토츠',), 'TOTY': ('토티',)}
 _NUMERIC_GRADE = r'(?:1[0-3]|[1-9])\s*(?:강|카)(?!드)'
 _SEASON_END = rf'(?=$|[^a-z0-9]|{_NUMERIC_GRADE})'
-_SEASON_TOKEN = r'(?:\d{2}(?:토츠|토티|챔스|챔)|[a-z0-9_]{2,12}?)'
+_SEASON_TOKEN = r'(?:\d{2}(?:토츠|토티|챔스|챔)|[a-z0-9_-]{2,12}?)'
 _LISTED_SEASONS = re.compile(
     rf'(?<![a-z0-9])({_SEASON_TOKEN})(?:\s*(?:{_NUMERIC_GRADE}|[금은]카))?'
     rf'\s*([,/])\s*({_SEASON_TOKEN}){_SEASON_END}', re.I
@@ -34,7 +38,9 @@ _PLAYER_ALIASES = {
     '토레스': '페르난도 토레스', '살라': '모하메드 살라', '음바페': '킬리안 음바페',
     '반니': '뤼트 반니스텔로이', '사카': '부카요 사카', '수아레스': '루이스 수아레스',
     '셰우': '안드리 셰우첸코', '리제': '리스 제임스', '바페': '킬리안 음바페',
-    '트릭두': '크리스티아누 호날두',
+    '트릭두': '크리스티아누 호날두', '브페': '브루누 페르난데스', '제비': '에우제비우',
+    '메냥': '마이크 메냥', '흐비차': '크바라츠헬리아', '쥐디거': '안토니오 뤼디거',
+    '쇨로트': 'A. 쇨로트',
 }
 ROLE_SLOTS = {
     'striker': ('ST', 'LS', 'RS', 'CF', 'LF', 'RF'),
@@ -76,7 +82,8 @@ def uses_versus(message: str) -> bool:
 
 def comparison_question(message: str) -> bool:
     return uses_versus(message) or bool(
-        _CHOOSE.search(message) and (_SEPARATOR.search(message) or _listed_season_separator(message) is not None))
+        _CHOOSE.search(message) and (_SEPARATOR.search(message) or _BETTER_THAN.search(message)
+                                     or _listed_season_separator(message) is not None))
 
 
 def role_for_question(message: str) -> str | None:
@@ -87,23 +94,40 @@ def role_for_question(message: str) -> str | None:
 
 
 def _season_codes() -> dict[str, tuple[int, ...]]:
-    seasons = _season_meta_map()
     codes = {}
-    for season, item in seasons.items():
+    names = {}
+    for season, item in _season_meta_map().items():
         code = item['image'].rsplit('/', 1)[-1].split('.', 1)[0].upper()
         if re.fullmatch(r'[A-Z0-9_-]*[A-Z][A-Z0-9_-]*', code):
             codes[code] = (*codes.get(code, ()), season)
+            if title := re.fullmatch(r'[^()]+\(([^()]+)\)', item.get('name', '').strip()):
+                name = title[1].upper()
+                if len(name) >= 5:
+                    names[name] = (*names.get(name, ()), season)
     extras = {'모먼트': codes.get('ICONTM', ()), '귀속모먼트': codes.get('ICONTM_B', ()),
               '교불모먼트': codes.get('ICONTM_B', ()), 'ICON TM': codes.get('ICONTM', ()),
               'FSL': (*codes.get('25FSL', ()), *codes.get('26FSL', ())),
               'UP': codes.get('26UP', ()), '구UP': codes.get('UP', ()), '구 UP': codes.get('UP', ()),
-              'KB': codes.get('26KB', ())}
+              'KB': codes.get('26KB', ()), '더비라이벌': codes.get('DR', ()),
+              '더비 라이벌': codes.get('DR', ()), 'ECU': codes.get('EVO_CU', ()),
+              '에보씨유': codes.get('EVO_CU', ()), '에보 CU': codes.get('EVO_CU', ()),
+              '에보CU': codes.get('EVO_CU', ()), 'EEP': codes.get('EVO_EP', ()),
+              '에보이피': codes.get('EVO_EP', ()), '에보 EP': codes.get('EVO_EP', ()),
+              '에보EP': codes.get('EVO_EP', ()),
+              '에보': (*codes.get('EVO_CU', ()), *codes.get('EVO_EP', ())),
+              '토츠': tuple(season for code, ids in codes.items() if re.fullmatch(r'\d{2}(?:TS|TOTS)', code) for season in ids)}
     for code, ids in codes.items():
+        if '_' in code:
+            extras[code.replace('_', '-')] = ids
+            extras[code.replace('_', ' ')] = ids
+            extras[code.replace('_', '')] = ids
         if match := re.fullmatch(r'(\d{2})(UCL|TS|TOTS|TOTY)', code):
             for alias in _SEASON_LABELS[match[2]]:
                 key = match[1] + alias
                 extras[key] = (*extras.get(key, ()), *ids)
-    return {**codes, **{key: value for key, value in extras.items() if value}}
+        if re.fullmatch(r'\d{2}UP', code):
+            extras[code[:2] + '업'] = ids
+    return {**names, **codes, **{key: value for key, value in extras.items() if value}}
 
 
 def _season_at(text: str, seasons: dict[str, tuple[int, ...]]) -> tuple[str | None, tuple[int, ...]]:
@@ -116,6 +140,16 @@ def _season_at(text: str, seasons: dict[str, tuple[int, ...]]) -> tuple[str | No
     if name in ('모먼트', 'ICONTM', 'ICON TM') and re.search(r'귀속|교불|거래\s*불가', text[:match.end()+12]):
         return name, seasons.get('ICONTM_B', ())
     return name, seasons.get(name, ())
+
+
+def card_class(message: str) -> tuple[str | None, tuple[int, ...]]:
+    return _season_at(message, _season_codes())
+
+
+def mentioned_player_aliases(message: str) -> set[str]:
+    return {name for alias, name in _PLAYER_ALIASES.items()
+            if re.search(r'(?<![가-힣])' + re.escape(alias)
+                         + r'(?=$|[^가-힣]|빼고|대신|(?:은|는|이랑|랑|이|가|을|를|도)(?:$|[^가-힣]))', message)}
 
 
 def _listed_season_separator(message: str, seasons: dict[str, tuple[int, ...]] | None = None) -> int | None:
@@ -135,12 +169,15 @@ def _find_ids(text: str, catalog: dict[int, str]) -> list[int]:
     for token, name in sorted(tokens.items(), key=lambda item: -len(item[0])):
         if len(token) < 2:
             continue
-        hit = re.search(re.escape(token), compact) if len(token) >= 4 else (
-            re.search(r'(?<![A-Za-z가-힣])' + re.escape(token) + r'(?=$|[^A-Za-z가-힣]|(?:를|이|가|은|는|을|도|랑|와|과|보다)(?:\s|$))', text, re.I))
-        if hit and name not in selected:
+        if len(token) >= 4:
+            start = compact.find(token)
+            if start >= 0 and name not in selected:
+                selected.add(name)
+                compact = compact[:start] + ' ' + compact[start + len(token):]
+        elif name not in selected and re.search(
+                r'(?<![A-Za-z가-힣])' + re.escape(token)
+                + r'(?=$|[^A-Za-z가-힣]|(?:를|이|가|은|는|을|도|랑|와|과|보다)(?:\s|$))', text, re.I):
             selected.add(name)
-            if len(token) >= 4:
-                compact = compact[:hit.start()] + ' ' + compact[hit.end():]
     if not selected:
         selected = {name for name in known_names
                     if ' ' in name and len(short := name.rsplit(' ', 1)[1]) >= 2
@@ -181,8 +218,18 @@ def _card_grade(text: str) -> int | None:
     return None
 
 
-def _card_refs(message: str) -> tuple[list[tuple[int, int]], str | None]:
-    segments = (_VERSUS if uses_versus(message) else _SEPARATOR).split(message, maxsplit=1)
+def _comparison_setup(message: str) -> tuple[str, str]:
+    for match in _LINEUP_SETUP.finditer(message):
+        first = message[:match.start()]
+        if re.search(r'비교|더\s*나을|낫나|어느\s*쪽|뭐가\s*좋', first):
+            return first, message[match.end():]
+    return message, ''
+
+
+def _card_refs(message: str, fallback_sp_id: int | None = None) -> tuple[list[tuple[int, int]], str | None]:
+    message, _ = _comparison_setup(message)
+    separator = _VERSUS if uses_versus(message) else _BETTER_THAN if _BETTER_THAN.search(message) else _SEPARATOR
+    segments = separator.split(message, maxsplit=1)
     seasons = _season_codes()
     if len(segments) != 2 and (index := _listed_season_separator(message, seasons)) is not None:
         segments = [message[:index], message[index + 1:]]
@@ -210,15 +257,24 @@ def _card_refs(message: str) -> tuple[list[tuple[int, int]], str | None]:
             return [], '두 카드의 시즌을 각각 알려주세요. 예를 들어 “모먼트”나 “26FSL”처럼 적어주세요.'
         narrowed = {sp_id: name for sp_id, name in catalog.items() if sp_id // 1_000_000 in season_ids}
         names = re.sub(re.escape(label), ' ', part, count=1, flags=re.I)
-        ids = _find_ids(_GRADE.sub(' ', names), narrowed)
+        player_text = _GRADE.sub(' ', names)
+        ids = _find_ids(player_text, narrowed)
+        if not ids:
+            explicit = {catalog[sp_id] for sp_id in _find_ids(player_text, catalog)}
+            if len(explicit) == 1:
+                return [], (f'공식 카드 목록에서 {label} 시즌 {next(iter(explicit))} 카드를 확인하지 못했어요. '
+                            '시즌 표기를 확인하거나 비교할 다른 시즌을 알려주세요.')
         if not ids:
             ids = _find_ids(_GRADE.sub(' ', message), narrowed)
+        if not ids and fallback_sp_id and not _find_ids(_GRADE.sub(' ', message), catalog):
+            ids = [sp_id for sp_id in narrowed if sp_id % 1_000_000 == fallback_sp_id % 1_000_000]
         if not ids:
             return [], f'{label} 시즌에서 해당 선수를 특정하지 못했어요. 선수 이름을 한 번 더 적어주세요.'
         if len(ids) > 1:
             names = list(dict.fromkeys(narrowed[sp_id] for sp_id in ids))
             if len({sp_id // 1_000_000 for sp_id in ids}) > 1 and len(names) == 1:
-                return [], f'{names[0]}의 {label} 카드가 여러 시즌에 있어요. 25FSL·26FSL처럼 구체적인 시즌명을 적어주세요.'
+                example = {'에보': 'EVO-CU·EVO-EP', '토츠': '25토츠·26토츠'}.get(label, '25FSL·26FSL')
+                return [], f'{names[0]}의 {label} 카드가 여러 시즌에 있어요. {example}처럼 구체적인 시즌명을 적어주세요.'
             return [], f'{label} 시즌에서 후보가 여러 명이에요 ({", ".join(names[:4])}). 비교할 선수의 전체 이름을 알려주세요.'
         if specified is None:
             other, _ = _season_at(segments[1], seasons)
@@ -234,7 +290,7 @@ def _card_refs(message: str) -> tuple[list[tuple[int, int]], str | None]:
     return refs, note
 
 
-def single_card_ref(message: str) -> tuple[int, int] | None:
+def single_card_ref(message: str, *, default_grade: int | None = None) -> tuple[int, int] | None:
     seasons = _season_codes()
     season, season_ids = _season_at(message, seasons)
     if not season_ids:
@@ -243,26 +299,35 @@ def single_card_ref(message: str) -> tuple[int, int] | None:
     names = re.sub(re.escape(season), ' ', message, count=1, flags=re.I)
     ids = _find_ids(_GRADE.sub(' ', names),
                     {sp_id: name for sp_id, name in catalog.items() if sp_id // 1_000_000 in season_ids})
-    grade = _card_grade(message)
+    grade = _card_grade(message) or default_grade
     return (ids[0], grade) if len(ids) == 1 and grade is not None else None
 
 
 def refine_comparison(original: str, message: str) -> str | None:
-    season = re.search(r'(?<!\d)(25|26)\s*FSL', message, re.I)
+    primary, setup = _comparison_setup(original)
+    season = _CLASS_REFINEMENT.search(message)
     grade = _GRADE.search(message)
     if not season and not grade:
         return None
-    remainder = re.sub(r'(?<!\d)(?:25|26)\s*FSL', '', message, flags=re.I)
+    remainder = _CLASS_REFINEMENT.sub('', message)
     remainder = normalized(_GRADE.sub('', remainder))
-    if not re.fullmatch(r'(?:그럼|그러면)?(?:(?:이야|이에요|으로|로|입니다|이요|요))?', remainder):
+    if not re.fullmatch(r'(?:그럼|그러면)?(?:둘다)?(?:이야|야|이에요|으로|로|입니다|이요|요)?', remainder):
         return None
     if season:
-        original = re.sub(r'(?<![A-Za-z0-9])FSL' + _SEASON_END, season[1] + 'FSL', original, flags=re.I)
-    if grade and _card_grade(grade[0]) in (11, 12, 13) and '백금' in original:
-        original = re.sub(rf'백금(?:카)?(?!카|\s*{_NUMERIC_GRADE})', grade[0], original)
-    elif grade and not _GRADE.search(original):
-        original = f'{original} {grade[0]}'
-    return original
+        label = season[0]
+        if label[0].isdigit():
+            generic = 'FSL' if label.upper().endswith('FSL') else '토츠'
+        else:
+            generic = '에보'
+        primary, count = re.subn(r'(?<![A-Za-z0-9])' + generic + _SEASON_END,
+                                 label, primary, count=1, flags=re.I)
+        if not count and not grade:
+            return None
+    if grade and _card_grade(grade[0]) in (11, 12, 13) and '백금' in primary:
+        primary = re.sub(rf'백금(?:카)?(?!카|\s*{_NUMERIC_GRADE})', grade[0], primary)
+    elif grade and not _GRADE.search(primary):
+        primary = f'{primary} {grade[0]}'
+    return f'{primary} {setup}' if setup else primary
 
 
 def shared_grade_followup(message: str) -> int | None:
@@ -295,7 +360,7 @@ def _focus(message: str, role: str, model_focus: str | None) -> tuple[str, str]:
             and not re.search(r'크로스보다|크로스보단|침투보다|침투보단', text)):
         return 'cross_and_runs', '질문에서 크로스 마무리와 침투를 함께 요청했어요.'
     explicit = (('pace', r'침투|뒷공간|속가'), ('headers', r'헤딩|헤더|공중볼'), ('cross', r'크로스'),
-                ('finish', r'마무리|골결'), ('control', r'드리블|볼운반'), ('pass', r'빌드업|패스'),
+                ('finish', r'마무리|골결'), ('control', r'드리블|볼운반|체감'), ('pass', r'빌드업|패스|연계'),
                 ('defence', r'태클|몸싸움|수비'), ('value', r'가성비|저렴|가격우선'), ('salary', r'급여우선|낮은급여'))
     for key, pattern in explicit:
         if re.search(pattern, text):
@@ -512,9 +577,9 @@ def _duo_summary(partner: str, metrics: list[dict], names: tuple[str, str], feed
 
 
 def compare_cards(message: str, profile: dict, feed: dict | None, model_focus: str | None = None,
-                  confirmed_cards: list[tuple[int, int]] | None = None) -> dict:
+                  confirmed_cards: list[tuple[int, int]] | None = None, *, fallback_sp_id: int | None = None) -> dict:
     partner, comparison_message = _partner_reference(message)
-    refs, note = (confirmed_cards, None) if confirmed_cards else _card_refs(comparison_message)
+    refs, note = (confirmed_cards, None) if confirmed_cards else _card_refs(comparison_message, fallback_sp_id)
     if not refs:
         return {'answer': note, 'sources': [], 'needs_card_details': True}
     if refs[0] == refs[1]:
@@ -591,6 +656,8 @@ def compare_cards(message: str, profile: dict, feed: dict | None, model_focus: s
         reasons.append('현역 특성 팀컬러의 실제 적용은 팀컬러 이름과 나머지 선발 구성이 필요해요. 표에서 확인한 자격은 표시된 팀컬러 기준입니다.')
     if note:
         reasons.append(note)
+    if _comparison_setup(comparison_message)[1]:
+        reasons.append('이 표의 시세와 급여는 비교한 두 카드 기준이에요. 함께 적어준 다른 포지션의 카드는 별도로 비교할 수 있어요.')
 
     display_cards = [{key: card[key] for key in ('sp_id', 'name', 'salary', 'overall', 'grade', 'season_code', 'bp', 'summary', 'profile', 'gold_traits', 'attributes', 'positions')}
                      for card in cards]

@@ -258,8 +258,9 @@ def _attack_text(node, tag: str, class_name: str) -> str:
     return node.xpath(f'normalize-space(.//{tag}[@class="{class_name}"])')
 
 
-def _attack_card_key(color: int, grade: int, positions: tuple[str, ...], trait: int | None) -> str:
-    return f'attack-scout:cards:v5:{color}:{grade}:{",".join(positions)}:{trait}'
+def _attack_card_key(color: int, grade: int, positions: tuple[str, ...], trait: int | None, season: int | None = None) -> str:
+    key = f'attack-scout:cards:v5:{color}:{grade}:{",".join(positions)}:{trait}'
+    return f'{key}:class:{season}' if season is not None else key
 
 
 def _pack_attack_page(page: dict) -> str:
@@ -318,7 +319,8 @@ def _write_attack_cache_batch(entries):
 
 
 @contextmanager
-def attack_card_batch(keys: list[tuple[int, int, tuple[str, ...], int | None]], *, prepared=None):
+def attack_card_batch(keys: list[tuple[int, int, tuple[str, ...], int | None] |
+                                 tuple[int, int, tuple[str, ...], int | None, int]], *, prepared=None):
     if prepared is None and not _cache.redis_enabled:
         yield
         return
@@ -335,8 +337,8 @@ def attack_card_batch(keys: list[tuple[int, int, tuple[str, ...], int | None]], 
             _attack_batch.reset(token)
 
 
-def attack_cards(color: int, grade: int, positions: tuple[str, ...], required_trait: int | None) -> dict:
-    key = _attack_card_key(color, grade, positions, required_trait)
+def attack_cards(color: int, grade: int, positions: tuple[str, ...], required_trait: int | None, season: int | None = None) -> dict:
+    key = _attack_card_key(color, grade, positions, required_trait, season)
     with _attack_load_lock:
         pending = _attack_loads.get(key)
         if pending is None:
@@ -347,7 +349,10 @@ def attack_cards(color: int, grade: int, positions: tuple[str, ...], required_tr
         batch = _attack_batch.get()
         result = _unpack_attack_page(batch.cached.get(key) if batch is not None else _cache.get_json(key))
         if result is None:
-            result = _fetch_attack_cards(color, grade, positions, required_trait)
+            query = (color, grade, positions, required_trait)
+            if season is not None:
+                query = (*query, season)
+            result = _fetch_attack_cards(*query)
             if batch is None:
                 _cache.set_json(key, _pack_attack_page(result), ttl_sec=_ATTACK_CACHE_TTL)
             else:
@@ -362,11 +367,12 @@ def attack_cards(color: int, grade: int, positions: tuple[str, ...], required_tr
             _attack_loads.pop(key)
 
 
-def _fetch_attack_cards(color: int, grade: int, positions: tuple[str, ...], required_trait: int | None) -> dict:
+def _fetch_attack_cards(color: int, grade: int, positions: tuple[str, ...], required_trait: int | None, season: int | None = None) -> dict:
     filters = ','.join(str(POSITIONS.index(position)) for position in positions)
     markup = _markup('/datacenter/PlayerList', {
         'n4PageNo': 1, 'n1Strong': grade, 'n1Grow': 0, 'n1TeamColor': 0, 'strPosition': f',{filters},',
         'teamcolorid': color,
+        **({'strSeason': f',{season},'} if season is not None else {}),
         **({'strTrait1': labels()['traits'][str(required_trait)]} if required_trait is not None else {}),
     })
     return _parse_attack_cards(markup, grade, positions)

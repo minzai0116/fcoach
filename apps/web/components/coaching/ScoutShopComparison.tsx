@@ -39,8 +39,8 @@ type PachinkoStrategy = {
 type ExchangeBox = {
   name: string; cost: number; quantity: number; limit: number | null; expected_bp: string | null; incomplete: boolean;
   mean_budget: number; budget_unit: "KRW" | "CASH" | "FC"; reach_pct?: number;
-  budget_50?: number; budget_90?: number;
-  coin_bonus_quote?: { reach_pct?: number; budget_50: number; budget_90: number };
+  budget_50?: number; budget_90?: number; expected_first_bp?: string;
+  coin_bonus_quote?: { reach_pct?: number; budget_50: number; budget_90: number; expected_first_bp?: string };
   nearby?: { extra_won: number; total_won: number; reach_pct: number; expected_box_gain_bp: string | null };
 };
 type Special = {
@@ -96,6 +96,7 @@ export type ShopComparison = {
   membership?: { tier: MembershipTier; available: boolean; url: string;
     used?: { fc: number; price: number; url: string }[] };
   exchange_only?: boolean;
+  exchange_target?: number;
   scope?: "pachinko";
   pachinko_settings?: PachinkoSettings;
   target?: ShopTarget;
@@ -599,6 +600,31 @@ export function ScoutShopComparison({ data, onMembershipChange, onCartSubmit, on
   const title = data.exchange_only ? "교환 상자 비교" : charged
     ? data.budget_unit === "CASH" ? `${budget} 넥슨캐시 예산 비교` : `${budget}원 예산 비교`
     : `보유 ${budget} ${unit} 비교`;
+  if (data.exchange_target) {
+    const event = data.special?.find(row => row.kind === "pachinko");
+    return <section className={styles.shopComparison} aria-label="프리미엄 코인 교환 확률">
+      <div className={styles.shopHeading}><h3>{title} · 코인 {data.exchange_target}개 상자</h3>
+        <span>{checkedAt.format(new Date(data.checked_at))} 확인</span></div>
+      {event?.exchange_boxes?.map(box => {
+        const coin = box.coin_bonus_quote;
+        const expected = coin ? coin.expected_first_bp : box.expected_first_bp;
+        return <article key={box.name} className={styles.shopBest}>
+          <h4>{box.name}</h4>
+          <dl className={styles.shopBestMetrics}>
+            <div><dt>{coin ? "보너스도 코인으로 받을 때 교환 확률" : "내 예산에서 첫 교환 확률"}</dt>
+              <dd>{percentText(coin?.reach_pct ?? box.reach_pct)}</dd></div>
+            <div><dt>교환한 상자 1개 기대 BP</dt><dd>{expectedText({ ...box, estimated: true })}</dd></div>
+          </dl>
+          {expected !== undefined && <p>교환 확률을 반영한 첫 교환 기대 BP <b>{priceText(expected)}</b> · 상자 보상만 계산</p>}
+          {coin && <p>7회 보너스를 아이템으로 받으면 교환 확률 <b>{percentText(box.reach_pct)}</b>
+            {box.expected_first_bp !== undefined && <> · 첫 교환 기대 BP <b>{priceText(box.expected_first_bp)}</b></>}</p>}
+          {box.incomplete && <p>가치를 확인한 보상 기준</p>}
+        </article>;
+      })}
+      {event && <ExchangeBoxes event={event} />}
+      {event && <p><a href={event.url} target="_blank" rel="noreferrer">넥슨 공식 교환소 ↗</a></p>}
+    </section>;
+  }
   const pachinko = data.scope === "pachinko" ? data.special?.find(event => event.kind === "pachinko") : undefined;
   const categories = [
     { label: data.ingame?.expected ? "웹샵 패키지" : "일반 패키지", kind: "retail", plan: data.expected, url: "" },

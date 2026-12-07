@@ -621,13 +621,16 @@ def _best_items(rewards, pool) -> dict[str, float]:
 def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW', target_bp: int | None = None,
               purchase_frontier: list | None = None, floor_name: str = _SSS_B, fixed_lower_grades: bool = False,
               excluded: str = '붕어빵 틀은 제외했어요.', modes: tuple[str, ...] = ('normal', 'special', 'mixed'),
-              compare_bonus: bool = False, reset: str = 'full', festa_progress: int | None = None) -> dict | None:
+              compare_bonus: bool = False, reset: str = 'full', festa_progress: int | None = None,
+              exchange_cost: int | None = None) -> dict | None:
     try:
         variants = []
         exchange_boxes = []
         for reward in state['ChangeItemInfo']:
             name, coin, item_count = reward['name'], reward['coin'], reward['itemcnt']
             if coin <= 0 or '쿠폰' in name:
+                continue
+            if exchange_cost is not None and (coin != exchange_cost or '상자' not in name):
                 continue
             item = rewards.item(name)
             cap = reward['limit'] or None
@@ -652,10 +655,10 @@ def _sss_plan(state: dict, allowance: int | None, rewards, *, topups=(), cash_bu
         if compare_bonus and quotes:
             coin_quotes = exchange_quotes(exchange_boxes, bonus_hits, costs, allowance, topups, cash_budget, cash_unit=cash_unit)
             for item, coin in zip(quotes, coin_quotes):
-                item['coin_bonus_quote'] = {key: coin[key] for key in ('reach_pct', 'budget_50', 'budget_90') if key in coin}
+                item['coin_bonus_quote'] = {key: coin[key] for key in ('reach_pct', 'budget_50', 'budget_90', 'expected_first_bp') if key in coin}
             exchange_info['exchange_note'] += ' 스페셜 참여권만 사고, 기본 S 보너스를 아이템 또는 코인 3개로 받을 때를 비교했어요.'
         exchange_info['exchange_boxes'] = quotes
-    if allowance is None:
+    if allowance is None or exchange_cost is not None:
         return exchange_info
     wallet = FestaWallet(allowance, festa_progress) if festa_progress is not None else None
     limit = wallet.gross_limit() if wallet else allowance
@@ -804,12 +807,14 @@ def special_rewards(events: list) -> set[str]:
 def special_shop_plans(events: list, allowance: int | None, rewards, *, topups=(), cash_budget=None, cash_unit='KRW',
                        target_bp: int | None = None, purchase_frontiers: dict | None = None,
                        pachinko_modes: tuple[str, ...] = (),
-                       pachinko_festa: int | None = None) -> list[dict]:
+                       pachinko_festa: int | None = None, exchange_cost: int | None = None) -> list[dict]:
     results = []
     for kind, label, url, state, plan in events:
         extra = {'purchase_frontier': purchase_frontiers.setdefault(kind, [])} if purchase_frontiers is not None else {}
         if kind == 'pachinko' and pachinko_modes:
             extra['modes'] = pachinko_modes
+        if exchange_cost is not None and kind == 'pachinko':
+            extra['exchange_cost'] = exchange_cost
         if url == RUDOLPH_URL:
             extra['festa_progress'] = pachinko_festa
         if not state:

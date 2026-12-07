@@ -58,6 +58,8 @@ def exchange_quotes(boxes: list[ExchangeBox], hits: dict[int, tuple[float, ...]]
         if draws_at_budget is not None:
             current = min(1.0, cdf[min(draws_at_budget, len(cdf) - 1)])
             quote['reach_pct'] = round(current * 100, 2)
+            if box.expected_bp is not None:
+                quote['expected_first_bp'] = str(round(current * box.quantity * box.expected_bp))
         # An additional spending scenario is only shown near the requested cash budget.
         if unit == 'KRW' and budget is not None and 0 < threshold - budget <= 50_000:
             odds = min(1.0, cdf[min(bisect_right(budgets, threshold) - 1, len(cdf) - 1)])

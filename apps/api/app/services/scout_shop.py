@@ -59,6 +59,10 @@ _IN_GAME_SHOP = re.compile(r'(?:인\s*게임|게임\s*내).{0,16}(?:상점|샵|�
 _KEY_TARGET = re.compile(r'열쇠\s*(?:상자|상점|교환)|드로우\s*상자|열쇠\s*\d+\s*개')
 _RUDOLPH = re.compile(r'루돌프(?:의)?\s*(?:비밀\s*(?:상점|샵)|빠칭코|상자)|(?:황금|은빛)\s*리본\s*상자')
 _COIN_TARGET = re.compile(r'빠칭코|프리미엄\s*코인|붕어빵\s*상자')
+_COIN_BOX = re.compile(r'(?<!\d)([1-9]\d{0,2})\s*(?:개\s*(?:짜리\s*)?|코인\s*)(?:루돌프\s*)?상자')
+_BEST_SPEND = re.compile(r'(?:가장|제일|최대한)\s*많이\s*(?:벌|버는|얻|뽑)|최고\s*(?:기댓?값|기대\s*BP)|기댓?값.{0,6}(?:가장|제일|최대)', re.I)
+_BEST_FOLLOWUP = re.compile(r'(?:그럼|그래서|그러면)?(?:뭐가|어떤게)?(?:제일|가장)?'
+                            r'(?:추천하는게뭐|추천하는건뭐|좋은게뭐|추천해줘|효율좋아|좋아|나아)(?:야|요|임|지)?$')
 _PACHINKO_MODE_NAMES = {'일반': 'normal', '스페셜': 'special', '혼합': 'mixed'}
 _PACHINKO_MODE = r'(?:일반|스페셜|혼합)'
 _PACHINKO_MODE_COMPARISON = re.compile(
@@ -80,7 +84,7 @@ _IMPLIED_WON = re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)\s*만(?=\s*(?:현질|(?:�
 _BUY = re.compile(
     r'사(?:는|면|야|지|려고|도|고|야할|[ ?!]|$)|구매|샀어|살까|살\s*수|쓸까|패키지|충전|결제|효율|기댓값|기대\s*bp|'
     r'어디(?:에|다)?\s*(?:쓰|쓸|사용)|'
-    r'(?:뭐|머)가\s*(?:(?:제일|젤|가장|더)\s*)?좋|상품\s*추천|(?:뭐|머)\s*(?:삼|살|지름)|지르(?:면|려고|는데)', re.I
+    r'(?:뭐|머)가\s*(?:(?:제일|젤|가장|더)\s*)?좋|상품\s*추천|(?:뭐|머)\s*(?:삼|살|지름|해야|할까|하면)|지르(?:면|려고|는데)', re.I
 )
 _BP_CARD = re.compile(r'BP\s*카드\s*(.+?)(?:\s*BP)?$', re.I)
 _BP_NUMBER = re.compile(r'(\d+(?:\.\d+)?)\s*(경|조|억|만|천)?')
@@ -145,11 +149,21 @@ def shop_target_followup(message: str) -> int | None:
 def shop_question(message: str) -> bool:
     text = message.replace(',', '').strip(' ?!.,')
     return bool(reinvestment.requested(text) or black_festa.mentioned(text) or _SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
-                or _RUDOLPH.search(text)
+                or _RUDOLPH.search(text) or _COIN_BOX.search(text)
                 or _target_bp(text) or (_TARGET_SPENDING.search(text) and (_TARGET_NOTATION.search(text) or re.search(r'\d\s*[경조억]', text)))
-                or (_WON.search(text) or _BALANCE.search(text)) and _BUY.search(text)
+                or (_WON.search(text) or _BALANCE.search(text)) and (_BUY.search(text) or _BEST_SPEND.search(text))
                 or _membership_request(text) or _MEMBERSHIP.search(text) and _MEMBERSHIP_CHANGE.search(text)
                 or _BALANCE.fullmatch(text))
+
+
+def shop_best_followup(message: str) -> bool:
+    compact = re.sub(r'[^가-힣a-z0-9]', '', message.lower())
+    return bool(_BEST_FOLLOWUP.fullmatch(compact))
+
+
+def shop_budget_followup(message: str) -> bool:
+    text = re.sub(r'\s*(?:으로|로|이야|야|요|있어)\s*[?!]*$', '', message.replace(',', '').strip())
+    return bool(_BALANCE.fullmatch(text) or _WON.fullmatch(text))
 
 
 def _budget_won(message: str) -> int | None:
@@ -738,9 +752,13 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     previous = previous or {}
     question, reports = split_purchase_reports(message)
     now = datetime.now(KST)
-    rudolph = bool(_RUDOLPH.search(question))
-    wants_pachinko = rudolph or bool(_COIN_TARGET.search(question))
     wants_keys = bool(_KEY_TARGET.search(question))
+    coin_box = _COIN_BOX.search(question) if not wants_keys else None
+    exchange_cost = int(coin_box[1]) if coin_box else None
+    if not exchange_cost and shop_budget_followup(question):
+        exchange_cost = previous.get('pending_exchange_cost')
+    rudolph = bool(_RUDOLPH.search(question))
+    wants_pachinko = rudolph or bool(_COIN_TARGET.search(question)) or exchange_cost is not None
     wants_packages = bool(re.search(r'패키지|인게임|게임\s*내\s*상점', question))
     pachinko_modes = _requested_pachinko_modes(question) if wants_pachinko else ()
     asks_festa = black_festa.mentioned(question)
@@ -765,6 +783,20 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     if cart_mode:
         parsed = ('KRW', _MAX_WON)
         target = None
+    if not parsed and not cart_mode and not target and not reports and shop_best_followup(question):
+        if best := previous.get('budget_best'):
+            amount = f"{best['spent']:,} {best['unit']}" if best['unit'] not in ('KRW', 'CASH') else (
+                f"{best['paid_won']:,}{'원' if best['unit'] == 'KRW' else '캐시'}")
+            return {'answer': f"앞서 비교한 구매 구성 중 {best['label']}의 기댓값이 가장 높았어요. "
+                              f"예상 사용액 {amount} · 기대 BP 약 {format_bp(int(best['expected_bp']))}. {best['basis']}",
+                    'sources': sources}
+    if not parsed and not target and exchange_cost:
+        parsed = previous.get('budget')
+        if not parsed:
+            return {'answer': f'프리미엄 코인 {exchange_cost}개가 필요한 상자의 교환 확률을 보려면 '
+                              f'보유 FC나 결제 예산을 알려주세요. “20,000 FC로 {exchange_cost}개 상자 가능?”처럼 물어볼 수 있어요.',
+                    'sources': sources, '_needs_budget': True,
+                    'shop_context': {**previous, 'pending_exchange_cost': exchange_cost}}
     target_shops = ()
     if wants_pachinko and not wants_packages:
         target_shops = ('keys', 'pachinko') if wants_keys else ('pachinko',)
@@ -830,6 +862,8 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                     'sources': sources}
         return {'answer': '예산의 금액과 단위를 한 가지 알려주세요. “5,500 FC로 뭐 살까?”, “10만 MP로 뭐 살까?”, “3만 원이면 뭐 사?”처럼 적을 수 있어요.', 'sources': sources}
     unit, budget = parsed
+    if exchange_cost and unit not in ('FC', 'KRW', 'CASH'):
+        return {'answer': '이 상자의 교환 확률은 FC 또는 현금 예산으로 확인할 수 있어요. 예산을 알려주세요.', 'sources': sources}
     month = now.strftime('%Y-%m')
     prior_membership = previous.get('membership_purchases', {}) if previous.get('membership_month') == month else {}
     prior_counts = {**previous.get('purchases', {}), **prior_membership}
@@ -846,6 +880,8 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         request_context['pachinko_modes'] = pachinko_modes
     if rudolph:
         request_context['rudolph'] = True
+    if exchange_cost:
+        request_context['exchange_cost'] = exchange_cost
     if target_shops == ('pachinko',):
         request_context['ticket_rebate'] = ticket_rebate
     session = {'shop_context': {**request_context, 'purchases': previous.get('purchases', {}), 'membership': tier,
@@ -940,9 +976,9 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
             sources.append({'title': '넥슨 FC·MC 사용 안내', 'url': PERIOD_GUIDE})
         return {**session, 'answer': info, 'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': partial}}
     states = published.get('events')
-    events = (available_special_shops(now, limit, published=states, kinds=target_shops,
+    events = (available_special_shops(now, float('inf') if exchange_cost else limit, published=states, kinds=target_shops,
                                       rudolph_only=rudolph and pachinko_only) if currency == 'FC' else [])
-    if rudolph and pachinko_only and currency == 'FC' and not any(event[3] for event in events) and limit >= 990:
+    if not exchange_cost and rudolph and pachinko_only and currency == 'FC' and not any(event[3] for event in events) and limit >= 990:
         return {**session, **_rudolph_box_answer(now, question)}
     pachinko_festa = None
     if pachinko_only and any(event[2] == RUDOLPH_URL and event[3] for event in events):
@@ -954,6 +990,21 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                                        'festa_available': festa_active, 'progress': prior_festa}
     rewards, missing_odds = _reward_catalog(published, now, load_index=bool(candidates or pc_candidates or any(event[3] for event in events)))
     partial = partial or missing_odds
+    if exchange_cost:
+        rewards.prepare({item['name'] for kind, _, _, state, _ in events if kind == 'pachinko' and state
+                         for item in (state.get('ChangeItemInfo') or ())
+                         if item.get('coin') == exchange_cost and '상자' in item.get('name', '')})
+        special = special_shop_plans(events, limit, rewards, topups=cash_rates, cash_budget=budget if cash_rates else None,
+                                     cash_unit=unit, exchange_cost=exchange_cost)
+        for event in special:
+            matches = [box for box in event['exchange_boxes'] if box['cost'] == exchange_cost]
+            if matches:
+                sources.append({'title': event['label'], 'url': event['url']})
+                return {**session, 'answer': '', 'sources': sources, 'shop_comparison': {
+                    **result, 'status': 'ready', 'partial': partial, 'exchange_target': exchange_cost,
+                    'special': [{**event, 'plan': None, 'exchange_boxes': matches}]}}
+        return {**session, 'answer': f'현재 예산과 공식 교환 정보를 기준으로 코인 {exchange_cost}개 상자의 교환 확률을 확인하지 못했어요.',
+                'sources': sources, 'shop_comparison': {**result, 'status': 'no_products', 'partial': True}}
     names = {name for p in candidates + pc_candidates for name, _ in (p['components'] or [(p['name'], 1)])}
     rewards.prepare(names | special_rewards(events))
     rated = [(p, _sum_rewards([(qty, rewards.item(name)) for name, qty in p['components']])
@@ -988,6 +1039,14 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                       if currency == 'FC' else [])
     if best := _budget_recommendation(expected, pc_expected, special, checkout_plans, funding, unit):
         result['recommendation'] = best
+        checkout = best.get('checkout') or {}
+        checkout_names = ['패키지'] if checkout.get('steps') or checkout.get('pc_items') else []
+        checkout_names.extend('열쇠 상점' if step['kind'] == 'keys' else '빠칭코' for step in checkout.get('ticket_steps', ()))
+        label = best.get('label') or ' + '.join(checkout_names) or '계산된 구매 구성'
+        session['shop_context']['budget_best'] = {
+            **{key: best[key] for key in ('spent', 'paid_won', 'expected_bp')}, 'unit': unit, 'label': label,
+            'basis': '확인한 보상 기준이며 실제 획득 BP는 달라질 수 있어요.',
+        }
         if best.get('checkout', {}).get('reused_fc'):
             result['festa_progress'] = festa_progress
             sources.append({'title': black_festa.TITLE, 'url': black_festa.URL})

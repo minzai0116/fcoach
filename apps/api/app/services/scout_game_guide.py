@@ -15,7 +15,10 @@ _TRAINING_SLOT = ('넥슨 11~13강 훈련코치 추가 특성 안내', f'{_NEXON
 _TRAINING_TUTORIAL = ('넥슨 훈련코치 튜토리얼', f'{_NEXON}/news/guide/view?n4articlesn=156')
 _FOCUSED_TRAINING = ('넥슨 강화 단계별 집중 훈련 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=5511')
 _HANDBOOK = ('넥슨 신규·복귀 구단주 종합 가이드', f'{_NEXON}/news/guide/view?n4articlesn=245')
+_QUICK_SQUAD = ('넥슨 퀵 스쿼드 이용 가이드', f'{_NEXON}/news/guide/view?n4ArticleSN=226')
+_KICK_OFF = ('넥슨 킥오프 모드 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=6023')
 _TEAM_COLOR = ('넥슨 데이터센터 팀컬러별 발동 조건', f'{_NEXON}/datacenter/teamcolor')
+_ACTIVE_COLOR = ('넥슨 현역 팀컬러 운영 기준', f'{_NEXON}/news/notice/view?n4ArticleSN=6327')
 _ENHANCE = ('넥슨 강화 부스트 도우미 안내', f'{_NEXON}/news/guide/view?n4articlesn=21')
 _ENHANCE_ODDS = ('넥슨 강화 성공·복구 확률 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=5106')
 _TRANSFER_FEE = ('넥슨 이적시장 수수료 할인 쿠폰 안내', f'{_NEXON}/news/guide/view?n4articlesn=95')
@@ -111,11 +114,42 @@ def guide_answer(message: str) -> dict | None:
     text = normalized(message)
     action = _ACTION.search(text)
     question = _TRIGGERS.search(text) or '?' in message
+    if '직접강화' in text:
+        levels = [int(grade) for grade in re.findall(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)', message)]
+        odds = ''
+        if len(levels) >= 2 and 1 <= levels[0] < levels[-1] <= 13:
+            rates = ' · '.join(f'{level - 1}→{level}강 {_FULL_GAUGE_ODDS[level - 2]}%'
+                               for level in range(levels[0] + 1, levels[-1] + 1))
+            odds = f'부스트 100%에서 단계별 1회 성공률은 {rates}예요.\n\n'
+        return _answer(odds + '직접 강화와 완제품 매수를 비교할 때는 재료비와 실패 후 재도전 비용, 목표 강화 카드의 기준가를 함께 보세요. '
+                       '보유 카드를 팔아 교체할 생각이라면 판매 수수료를 뺀 실수령 BP도 비교에 넣어야 해요. '
+                       '확인할 카드의 시즌과 현재·목표 강화가 있으면 기준을 좁힐 수 있어요.', _ENHANCE_ODDS, _ENHANCE)
+    if re.search(r'관계팀컬러|현역(?:특성)?팀컬러', text) and not re.search(r'(?<![a-z])vs(?![a-z])', message, re.I) and re.search(
+            r'왜|깨|조건|인원|몇명|못받|안받|안뜨|안되|적용|발동', text):
+        return _answer('현역 특성 팀컬러는 시즌별 적용 선수 목록과 발동 인원이 있어요. 같은 구단 소속이라도 '
+                       '해당 연도의 현역 목록에 들어 있는지 확인해야 해요. 선수를 바꾼 뒤 보너스가 빠졌다면 '
+                       '바꾼 두 선수의 자격과 교체 후 적용 인원을 비교해 보세요. 필요한 인원은 확인할 팀컬러의 공식 항목에서 볼 수 있어요. '
+                       '팀컬러 이름과 교체 전후 선수를 알려주면 어느 조건을 볼지 짚어드릴게요.', _TEAM_COLOR, _ACTIVE_COLOR)
+    if '백금' in text and '신규특성' in text and re.search(r'아이콘|팀|금카|몇개|개수|슬롯', text) and not re.search(
+            r'(?<![a-z])vs(?![a-z])|훈련코치|언제|패치', message, re.I):
+        return _answer('금카(8강)부터 신규 특성 슬롯 한 칸이 열려요. 필요한 신규 특성 두 개를 동시에 쓰려면 카드에 '
+                       '적어도 하나가 고유 특성으로 붙어 있어야 해요. 백금(11~13강)에서 열리는 추가 슬롯은 훈련코치 특성용이에요. '
+                       '팀을 짤 때는 포지션별로 필요한 고유 특성·급여·능력치·시세를 함께 비교해 보세요.',
+                       _FOCUSED_TRAINING, _TRAINING_SLOT)
     if '집중훈련' in text and not re.search(r'패치|업데이트|정기점검|\bvs\b', message, re.I):
         description = '집중 훈련은 선택한 세부 능력치를 각각 2씩 올려요. 최대 5개까지 고를 수 있고, 11강부터는 최대 6개예요.'
         if re.search(r'키퍼|골키퍼|(?<![a-z])gk(?![a-z])', text):
             description += '\n\n선방이 고민이면 GK 반응속도와 다이빙부터 비교해 보세요. 키퍼를 자주 전진시켜 공을 먼저 잡는 플레이라면 속력과 가속력도 후보로 볼 만해요.'
         return _answer(description, _FOCUSED_TRAINING)
+    if '퀵스쿼드' in text and not re.search(r'패치|업데이트|정기점검', text) and (
+            question or re.search(r'사용|변경|안돼|안되|어케|쓰는법|쓰나요|가능', text)):
+        return _answer(
+            '친선에서도 퀵 스쿼드를 쓸 수 있어요. 경기 모드를 먼저 고르고, 그 모드에서 사용 가능한 퀵 스쿼드를 선택하세요. '
+            '선택이 안 되면 스쿼드별 이용 가능 모드, 사용 기간, 일일 횟수를 먼저 확인해 보세요.\n\n'
+            '퀵 스쿼드에서는 포메이션과 선수 위치, 제공된 선수의 획득 특성을 바꿀 수 있어요. 팀·개인 전술과 훈련코치는 변경할 수 없어요. '
+            '친구와 특정 국가대표 팀을 써 보고 싶다면 킥오프 모드에서 초대 코드로 1대1을 할 수 있어요.',
+            _QUICK_SQUAD, _KICK_OFF,
+        )
     training = _matching_topics(text, _TRAINING_INDEX)
     if re.search(r'훈련(?:코치|특성)|코치특성', text):
         if re.search(r'1[1-3](?:강|카)|백금', text) and re.search(r'추가|슬롯|몇|중복|장착', text):

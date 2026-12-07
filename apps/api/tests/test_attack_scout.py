@@ -20,6 +20,44 @@ class AttackScoutTest(unittest.TestCase):
         self.pick_rates = self.enterContext(patch.object(scout, 'attack_ranker_pick_rates', return_value=(None, {})))
         self.pick_counts = self.enterContext(patch.object(scout, 'attack_ranker_counts', return_value={}))
 
+    def test_chat_applies_position_trait_alternatives_and_includes_both_center_backs(self):
+        message = ('42211 공격진 LM,RM 스피드스터 or 2개의심장 특성 보유 / '
+                   'ST,CAM 크로스포처 or 아크로바틱 보유 / CB 2명 파이터 보유중인 110억 팀 추천')
+        teams = [{'id': 1, 'name': '비교 팀'}, {'id': 2, 'name': '센터백 1명'}]
+        names = {
+            'LM': (1, 63), 'RM': (2, 55), 'CAM': (3, 50), 'ST': (4, 51),
+            'LCB': (5, 56), 'RCB': (6, 56),
+        }
+        records = [(card(881_000_000 + i, 10**9, 27, **{'CB' if slot.endswith('CB') else slot: 137}), trait)
+                   for slot, (i, trait) in names.items()]
+
+        def fetch(team, grade, positions, trait):
+            rows = [player for player, intrinsic in records
+                    if (team == 1 or player['sp_id'] != 881_000_006) and set(positions) & player['positions'].keys()
+                    and (trait is None or trait == intrinsic)]
+            return {'cards': rows, 'limit_reached': False}
+
+        with (patch.object(scout_attack_chat, 'comparison_colors', return_value={'colors': teams, 'defaults': [1, 2]}),
+              patch.object(scout_coach, 'start_search', return_value={'id': 'wide'}) as search,
+              patch.object(scout, 'comparison_colors', return_value={'colors': teams, 'defaults': [1, 2]}),
+              patch.object(scout, 'attack_cards', side_effect=fetch)):
+            scout_coach.answer(None, None, message)
+            settings = search.call_args.kwargs
+            self.assertEqual(settings['slot_traits']['LM'], {'codes': [63, 55], 'match': 'any'})
+            self.assertEqual(settings['slot_traits']['RCB'], {'codes': [56], 'match': 'any'})
+            search_result = scout.recommend_attack(**{**settings, 'color_ids': [1, 2]})
+        lineup, = search_result['lineups']
+        self.assertEqual((lineup['id'], search_result['slot_count'], lineup['dual']), (1, 6, 0))
+        for player in lineup['players']:
+            self.assertEqual(player['intrinsic_traits'], [names[player['slot']][1]])
+            self.assertIsNone(player['additional_trait'])
+
+    def test_both_traits_need_inherent_trait_and_a_single_attachment(self):
+        base = card(881000001, 10**9, 26, LB=138)
+        rule = {'traits': (52, 65), 'requirement': 'all'}
+        self.assertIsNone(scout._option(base, 'LB', 8, None, frozenset(), scout.DEFENCE_SLOTS, **rule))
+        self.assertEqual(scout._option(base, 'LB', 8, None, frozenset({65}), scout.DEFENCE_SLOTS, **rule).additional, 52)
+
     def test_casual_winger_team_questions_use_two_slots_and_keep_both_traits(self):
         colors = {'colors': [{'id': 1, 'name': '비교 팀'}], 'defaults': [1]}
         with (patch.object(scout_attack_chat, 'comparison_colors', return_value=colors),

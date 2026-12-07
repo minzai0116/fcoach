@@ -21,6 +21,40 @@ def product(pid, name, price, *, currency='FC', fc=None, limit=None):
 
 
 class ScoutShopTest(TestCase):
+    def test_coin_threshold_focuses_one_box_and_keeps_budget_context(self):
+        now = datetime(2026, 12, 7, tzinfo=shop.KST)
+        state = {'ChangeItemInfo': [{'name': '목표 상자', 'coin': 45, 'itemcnt': 1, 'limit': 3},
+                                    {'name': '다른 상자', 'coin': 20, 'itemcnt': 1, 'limit': 2}]}
+        rewards = SimpleNamespace(index={}, prepare=lambda names: None, item=lambda name: shop.Reward(expected=Decimal(100_000_000)))
+        with (patch.object(shop, 'datetime', wraps=datetime) as clock,
+              patch.object(shop, 'active_products', return_value=([], False, now.isoformat())),
+              patch.object(shop, '_published_sources', return_value={'events': {special.RUDOLPH_URL: state}}),
+              patch.object(shop, '_reward_catalog', return_value=(rewards, False))):
+            clock.now.return_value = now
+            first = shop.shop_answer('45개 상자 교환이 가능할까?')
+            self.assertTrue(first['_needs_budget'])
+            result = shop.shop_answer('20000FC로', previous=first['shop_context'])['shop_comparison']
+            self.assertEqual(result['exchange_target'], 45)
+            event, = result['special']
+            self.assertIsNone(event['plan'])
+            box, = event['exchange_boxes']
+            self.assertEqual(box['expected_bp'], '100000000')
+            coin = box['coin_bonus_quote']
+            self.assertGreaterEqual(coin['reach_pct'], box['reach_pct'])
+            self.assertAlmostEqual(int(coin['expected_first_bp']), coin['reach_pct'] * 1_000_000, delta=5_000)
+
+    def test_budget_best_question_uses_saved_highest_plan(self):
+        self.assertTrue(shop.shop_question('35851fc로 가장 많이 벌 수 있는게 뭔데?'))
+        self.assertTrue(shop.shop_best_followup('그래서 제일 추천하는게 뭐야?'))
+        with patch.object(shop, 'active_products') as products:
+            reply = shop.shop_answer('그래서 제일 추천하는게 뭐야?', previous={'budget_best': {
+                'label': '루돌프의 비밀 상점', 'spent': 19600, 'unit': 'FC', 'paid_won': 0,
+                'expected_bp': '2380000000', 'basis': '확인한 보상 기준이에요.',
+            }})
+        self.assertIn('루돌프의 비밀 상점', reply['answer'])
+        self.assertIn('19,600 FC', reply['answer'])
+        products.assert_not_called()
+
     def setUp(self):
         self.pc_catalog = self.enterContext(patch.object(shop, 'ingame_catalog', return_value={}))
 
