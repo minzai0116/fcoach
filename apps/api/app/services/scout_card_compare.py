@@ -162,6 +162,7 @@ def _listed_season_separator(message: str, seasons: dict[str, tuple[int, ...]] |
 
 def _find_ids(text: str, catalog: dict[int, str]) -> list[int]:
     compact = normalized(text)
+    folded = text.casefold().replace('i\u0307', 'i').replace('ı', 'i')
     known_names = set(catalog.values())
     tokens = {normalized(name): name for name in known_names}
     tokens.update({normalized(alias): full for alias, full in _PLAYER_ALIASES.items() if full in known_names})
@@ -174,13 +175,13 @@ def _find_ids(text: str, catalog: dict[int, str]) -> list[int]:
             if start >= 0 and name not in selected:
                 selected.add(name)
                 compact = compact[:start] + ' ' + compact[start + len(token):]
-        elif name not in selected and re.search(
+        elif name not in selected and token in folded and re.search(
                 r'(?<![A-Za-z가-힣])' + re.escape(token)
                 + r'(?=$|[^A-Za-z가-힣]|(?:를|이|가|은|는|을|도|랑|와|과|보다)(?:\s|$))', text, re.I):
             selected.add(name)
     if not selected:
         selected = {name for name in known_names
-                    if ' ' in name and len(short := name.rsplit(' ', 1)[1]) >= 2
+                    if ' ' in name and len(short := name.rsplit(' ', 1)[1]) >= 2 and short in text
                     and re.search(r'(?<![가-힣])' + re.escape(short)
                                   + r'(?:이랑|랑|와|과|보다|이|가|은|는|을|를|도)?(?![가-힣])', text)}
     return [sp_id for sp_id, name in catalog.items() if name in selected]

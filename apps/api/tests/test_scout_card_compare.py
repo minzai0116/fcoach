@@ -60,6 +60,17 @@ class ScoutCardCompareTest(TestCase):
             refined = compare.refine_comparison('FSL 호돈 vs UC 카카', '26FSL 10강')
             self.assertEqual(compare._card_refs(refined)[0], [(868037576, 10), (877138449, 10)])
 
+    def test_name_lookup_only_checks_boundaries_for_possible_matches(self):
+        rows = {i: '선수 이름' + str(i) for i in range(500)}
+        rows.update({501: '이케르 카시야스', 502: '박지성'})
+        with patch.object(compare.re, 'search', wraps=compare.re.search) as search:
+            self.assertEqual(compare._find_ids('카시야스로 비교', rows), [])
+            search.assert_called_once()
+            search.reset_mock()
+            self.assertEqual(compare._find_ids('카시야스를 비교', rows), [501])
+            search.assert_called_once()
+            self.assertEqual(compare._find_ids('박지성을 비교', rows), [502])
+
     def test_up_resolves_to_26up_even_when_the_older_up_season_exists(self):
         meta = {246: {'image': '/UP.png'}, 878: {'image': '/26UP.png'}, 868: {'image': '/26FSL.png'}}
         rows = {868230025: '보비 찰턴', 878243014: '브라이언 음뵈모', 246001001: '레거시 선수'}
