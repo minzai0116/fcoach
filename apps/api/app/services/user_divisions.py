@@ -1,4 +1,4 @@
-"""이번 시즌 공식경기 티어와 역대 최고 티어를 조회한다."""
+"""이번 시즌 최근 공식경기 당시 티어와 역대 최고 티어를 조회한다."""
 import re
 from datetime import date, datetime, timedelta, timezone
 

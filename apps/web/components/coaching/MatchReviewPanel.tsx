@@ -16,12 +16,12 @@ const metricText = (value: MatchMetricValue, unit: string) => value.value === nu
 
 function DivisionCard({ side, label }: { side: MatchReviewSide; label: string }) {
   const { current, highest } = side.profile ?? {};
-  const currentDate = tierDateLabel(current?.as_of);
-  const highestDate = tierDateLabel(highest?.as_of, true);
+  const currentDate = tierDateLabel(current?.as_of, "time");
+  const highestDate = tierDateLabel(highest?.as_of, "year");
   return <article className="match-rank-card">{label && <span>{label}</span>}<h5>{side.nickname}</h5>
     {side.profile?.current_nickname && side.profile.current_nickname !== side.nickname && <p>현재 감독명 · {side.profile.current_nickname}</p>}
     <dl>
-      <div><dt>현재 시즌 1대1 등급</dt><dd>{currentTierLabel(current)}{current?.name && currentDate && <small>{currentDate} 경기 기준</small>}</dd></div>
+      <div><dt>이번 시즌 최근 1대1 경기 티어</dt><dd>{currentTierLabel(current)}{current?.name && currentDate && <small>{currentDate} 경기 기준</small>}</dd></div>
       <div><dt>역대 최고 1대1 등급</dt><dd>{highest?.name ?? "정보 없음"}{highest?.name && highestDate && <small>{highestDate} 달성</small>}</dd></div>
     </dl>
   </article>;
