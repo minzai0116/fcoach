@@ -108,6 +108,8 @@ _CURRENCY_GUIDE = {
 
 
 def _evo_market_answer(text: str, now: datetime) -> dict | None:
+    if re.search(r'1차evo|1차에보|evocu|evoep|evo24ep|에보씨유|에보이피|에보cu|에보ep', text):
+        return None
     evo = re.search(r'evo|에보|진화', text)
     wave_two = re.search(r'2차|25hr|25fsl', text)
     instant_buy = re.search(r'즉구|즉시구매', text)
