@@ -16,6 +16,9 @@ COACH_GUIDE = f'{NEXON}/news/guide/view?n4articlesn=156'
 COIN_GUIDE = f'{EVENTS}/agent/reward/261029CSTU'
 TOKEN_GUIDE = f'{EVENTS}/261029/s/EVOClassRewards'
 EVO_SCHEDULE = f'{NEXON}/news/notice/view?n4ArticleSN=6385'
+_EVO_WAVE_TWO = ('넥슨 2차 EVO 운영 변경 공지', f'{NEXON}/news/notice/view?n4ArticleSN=6421')
+_EVO_NEW_CLASSES = ('넥슨 신규 EVO 클래스 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6418')
+_EVO_INSTANT_BUY = ('넥슨 12월 10일 즉시 구매 운영 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6427')
 CURRENCY_ALIASES = {
     'fc': 'FC', '에프씨': 'FC', '에프시': 'FC', 'mc': 'MC', '엠씨': 'MC', '엠시': 'MC',
     'mp': 'MP', '마일리지': 'MP', 'bp': 'BP', '비피': 'BP', 'cp': 'CP', '씨피': 'CP',
@@ -104,14 +107,50 @@ _CURRENCY_GUIDE = {
 }
 
 
+def _evo_market_answer(text: str, now: datetime) -> dict | None:
+    evo = re.search(r'evo|에보|진화', text)
+    wave_two = re.search(r'2차|25hr|25fsl', text)
+    instant_buy = re.search(r'즉구|즉시구매', text)
+    if instant_buy and (evo or '고정' in text or re.search(r'8시|0배|재고|100개', text)):
+        if not (_date('2026-12-10T13:00') <= now < _date('2026-12-17') or '12월10일' in text):
+            return None
+        return _reply(
+            '이번 즉시 구매는 2차 EVO 재료인 25HR·25FSL 11강 대상이에요. '
+            '12월 10일 점검 후 처음 적용된 가격으로 12월 16일 오후 11시 59분까지 운영한다고 안내됐어요.\n\n'
+            '• 매일 오후 8시에 매물별 서버 공용 수량 100개가 다시 채워져요. '
+            '가격은 그대로지만 수량이 소진되면 구매할 수 없어요.\n'
+            '• 같은 매물은 운영 기간 중 1회만 살 수 있고, 구매 후 3일 동안 재판매가 제한돼요. '
+            '화면의 기준가 0배는 고정가 운영에 따른 표시이며, 결제할 BP는 확인 화면에 표시돼요.',
+            _EVO_INSTANT_BUY,
+        )
+    if not evo or not (_date('2026-12-10T13:00') <= now < _date('2027-01-01') or '2026년' in text):
+        return None
+    excluded = re.search(r'아자르|마이콘|굴리트', text) and re.search(r'출시|제외|진화|왜|나오|교환|가능|되나|되냐|안되', text)
+    if excluded:
+        return _reply('에덴 아자르·마이콘(25HR)과 루드 굴리트(25FSL)는 12월 10일 2차 EVO 출시와 진화 대상에서 제외됐어요. '
+                      '명단 공개 후 해당 재료를 구매하거나 강화했다면 넥슨 후속 공지에서 BP 보상 등 적용 조건을 확인할 수 있어요.',
+                      _EVO_WAVE_TWO)
+    if wave_two and re.search(r'거래|판매|귀속|교불|워크퍼밋|반환|진화|교환|특성', text):
+        return _reply('2차 EVO는 대상 25HR·25FSL 8강 이상과 DNA 토큰으로 진화할 수 있어요. '
+                      '직접 진화한 카드는 거래 제한 상태로 이용하고, 재료 선수와 DNA 토큰으로 반환할 수 있어요. '
+                      '워크 퍼밋으로 거래 가능 상태로 바꾸는 방식은 2차 EVO에서 제외됐어요. '
+                      '거래 가능한 EVO 카드는 별도 이벤트 등으로 공급된다고 안내됐어요.',
+                      _EVO_WAVE_TWO, _EVO_NEW_CLASSES)
+    return None
+
+
 def currency_answer(message: str, *, now: datetime | None = None) -> dict | None:
     text = normalized(message)
+    now = now or datetime.now(KST)
+    if not re.search(r'\bvs\b|비교', message, re.I) and (evo := _evo_market_answer(text, now)):
+        return evo
     if (re.search(r'evo|에보|dna토큰', text)
+            and not re.search(r'2차|25hr|25fsl', text)
             and re.search(r'교환|반환|토큰|워크퍼밋', text)
             and re.search(r'언제|기간|기한|마감|끝나|종료|며칠|까지|일정', text)
-            and ('2026년' in text or _date('2026-11-24') <= (now or datetime.now(KST)) < _date('2027-01-01'))):
+            and ('2026년' in text or _date('2026-11-24') <= now < _date('2027-01-01'))):
         return _reply(
-            '공식 공지에서 EVO 선수 교환·반환 마감은 2026년 12월 10일 정기점검 전으로 앞당겨졌어요. '
+            '1차 EVO(24EP·CU) 선수 교환·반환 마감은 2026년 12월 10일 정기점검 전으로 앞당겨졌어요. '
             'DNA 토큰 획득과 EVO 워크 퍼밋 판매도 같은 시점까지예요. '
             '이미 얻은 토큰으로 DNA 토큰 상점을 이용하는 기한은 12월 17일 정기점검 전이에요.',
             ('넥슨 EVO 선수 교환·반환 일정 변경 공지', EVO_SCHEDULE),

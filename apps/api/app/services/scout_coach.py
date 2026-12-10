@@ -27,7 +27,8 @@ from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
 from app.services.scout_price import format_bp
-from app.services.scout_traits import advise_trait, defensive_trait_advice, second_heart_answer, trait_addition_question
+from app.services.scout_traits import (advise_trait, defensive_trait_advice, defensive_trait_comparison,
+                                       second_heart_answer, trait_addition_question)
 from app.services.scout_tactics import (
     compare_formations, crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics,
     tactic_question, tactic_style_request,
@@ -395,7 +396,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         if clarify:
             observation.outcome = 'clarification'
         return {**base, **result}
-    if trait_help := second_heart_answer(message) or defensive_trait_advice(message):
+    if trait_help := (second_heart_answer(message) or defensive_trait_comparison(message)
+                      or defensive_trait_advice(message)):
         observation.intent = 'trait_advice'
         return {**base, **trait_help}
     if style_request := tactic_style_request(message):

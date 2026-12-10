@@ -4,7 +4,7 @@ import re
 
 from app.services.player_datacenter import COACH_HELPER_URL, acquired_trait_usage, card_ability
 from app.services.scout_card_compare import ROLE_SLOTS, role_for_question, single_card_ref
-from app.services.scout_notices import normalized, retrieve_notices, trait_name
+from app.services.scout_notices import mentioned_traits, normalized, retrieve_notices, trait_name
 
 
 _USE = {
@@ -36,6 +36,23 @@ def trait_addition_question(message: str, traits: set[int]) -> bool:
     text = normalized(message)
     return bool((traits or '특성' in text) and re.search(r'추가|장착|달아|달면|붙여|붙일', text)
                 and re.search(r'추천|어떤|뭘|뭐|좋을|좋아|나을', text) and not re.search(r'\bvs\b', message, re.I))
+
+
+def defensive_trait_comparison(message: str) -> dict | None:
+    if '프레데터' not in message or not re.search(r'비교|고정|vs|뭐가|나아|차이', normalized(message)):
+        return None
+    if not {53, 56, 67} <= mentioned_traits(message):
+        return None
+    return {
+        'answer': '프레데터를 공통으로 두면, 두 번째 특성은 공을 뺏는 방식에 맞춰 고르면 돼요.\n\n'
+                  '• 프파(프레데터 + 파이터) · 상대와 붙어 밀고 당기는 경합으로 공을 뺏는 편이면 파이터가 어울려요.\n'
+                  '• 프와(프레데터 + 와일드 태클러) · 상대 옆이나 뒤에서 스탠딩 태클을 자주 시도하면 와일드 태클러가 어울려요.\n\n'
+                  '12월 10일 PC 패치에서는 두 조합에 공통인 프레데터가 조정됐어요. '
+                  '패스트 자키 방향 전환 때 밀림이 줄었고, 슬로우 자키 뒤 전력 질주의 가속 효과가 커졌어요. '
+                  '두 특성을 같이 쓰려면 선수 카드의 고유 특성과 추가 장착 슬롯을 확인하세요.',
+        'sources': [*retrieve_notices({56, 67}), {'title': '넥슨 신규 특성 안내',
+                     'url': 'https://fconline.nexon.com/news/notice/view?n4ArticleSN=5440'}],
+    }
 
 
 def defensive_trait_advice(message: str) -> dict | None:

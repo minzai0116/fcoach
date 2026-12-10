@@ -17,11 +17,13 @@ _FOCUSED_TRAINING = ('넥슨 강화 단계별 집중 훈련 안내', f'{_NEXON}/
 _HANDBOOK = ('넥슨 신규·복귀 구단주 종합 가이드', f'{_NEXON}/news/guide/view?n4articlesn=245')
 _QUICK_SQUAD = ('넥슨 퀵 스쿼드 이용 가이드', f'{_NEXON}/news/guide/view?n4ArticleSN=226')
 _KICK_OFF = ('넥슨 킥오프 모드 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=6023')
+_DECEMBER_UPDATE = ('넥슨 12월 10일 정기점검 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=6419')
 _TEAM_COLOR = ('넥슨 데이터센터 팀컬러별 발동 조건', f'{_NEXON}/datacenter/teamcolor')
 _ACTIVE_COLOR = ('넥슨 현역 팀컬러 운영 기준', f'{_NEXON}/news/notice/view?n4ArticleSN=6327')
 _ENHANCE = ('넥슨 강화 부스트 도우미 안내', f'{_NEXON}/news/guide/view?n4articlesn=21')
 _ENHANCE_ODDS = ('넥슨 강화 성공·복구 확률 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=5106')
 _TRANSFER_FEE = ('넥슨 이적시장 수수료 할인 쿠폰 안내', f'{_NEXON}/news/guide/view?n4articlesn=95')
+_MATCH_MODES = ('넥슨 공식 경기 모드 구분', 'https://open.api.nexon.com/static/fconline/meta/matchtype.json')
 _MARKET_ORDERS = ('넥슨 이적시장 기준가·거래 주문 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=5307')
 
 # 별칭과 설명은 공식 조건표 및 가이드의 항목 단위로 관리한다.
@@ -114,6 +116,19 @@ def guide_answer(message: str) -> dict | None:
     text = normalized(message)
     action = _ACTION.search(text)
     question = _TRIGGERS.search(text) or '?' in message
+    if re.search(r'모바일출석|pc출석|출석체크|출석여정', text) and re.search(r'모바일|pc|프리롬|출석여정', text):
+        return _answer('FC 온라인 M의 [출석 체크] 메뉴에 들어가면 모바일 접속, PC에서 로그인하고 프리롬에 들어가면 PC 접속으로 인정돼요. '
+                       '접속 기록 반영에는 최대 약 30분이 걸릴 수 있어요. 둘 다 달성했다면 모바일 보상부터 받으세요. '
+                       '미션은 매일 0시에 초기화되고 당일 보상은 그날 받아야 해요. 빠진 날이 있어도 출석 여정 단계는 유지돼요.',
+                       _DECEMBER_UPDATE)
+    if re.search(r'킥오프|빠른경기', text) and re.search(r'어디|왜|사라|없어|이름|바뀌|미션|친구', text) and '퀵스쿼드' not in text:
+        return _answer('12월 10일부터 기존 킥오프 모드의 이름이 빠른 경기로 바뀌었어요. 대표팀 화면의 [추천 모드]에서 빠른 경기를 찾을 수 있어요. '
+                       '이름이 바뀌면서 관련 미션명·보상도 일부 변경됐고, 점검 전 완료한 관련 미션도 다시 진행해 보상을 받을 수 있어요.',
+                       _DECEMBER_UPDATE)
+    if '이벤트' in text and '친선' in text and re.search(r'공식경기|공경', text):
+        return _answer('이벤트 미션에 공식경기 1vs1이 지정돼 있다면 공식 친선경기는 별도 모드라 그 조건을 충족하지 않아요. '
+                       '친선 인정 여부는 이벤트별로 다를 수 있으니, 참여한 이벤트의 미션별 인정 경기 모드를 확인하세요.',
+                       _MATCH_MODES)
     if '직접강화' in text:
         levels = [int(grade) for grade in re.findall(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)', message)]
         odds = ''
@@ -147,7 +162,7 @@ def guide_answer(message: str) -> dict | None:
             '친선에서도 퀵 스쿼드를 쓸 수 있어요. 경기 모드를 먼저 고르고, 그 모드에서 사용 가능한 퀵 스쿼드를 선택하세요. '
             '선택이 안 되면 스쿼드별 이용 가능 모드, 사용 기간, 일일 횟수를 먼저 확인해 보세요.\n\n'
             '퀵 스쿼드에서는 포메이션과 선수 위치, 제공된 선수의 획득 특성을 바꿀 수 있어요. 팀·개인 전술과 훈련코치는 변경할 수 없어요. '
-            '친구와 특정 국가대표 팀을 써 보고 싶다면 킥오프 모드에서 초대 코드로 1대1을 할 수 있어요.',
+            '친구와 특정 국가대표 팀을 써 보고 싶다면 빠른 경기(기존 킥오프)에서 초대 코드로 1대1을 할 수 있어요.',
             _QUICK_SQUAD, _KICK_OFF,
         )
     training = _matching_topics(text, _TRAINING_INDEX)

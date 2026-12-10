@@ -21,7 +21,7 @@ def trait_name(code: int) -> str:
     return labels()['traits'][str(code)]
 
 
-ALIASES = {'두심': 55, '두개의심장': 55, '스스': 63, '크포': 51}
+ALIASES = {'두심': 55, '두개의심장': 55, '스스': 63, '크포': 51, '공중볼장악': 60}
 TRAIT_NAMES = {**{normalized(trait_name(code)): code for code in GOLD_TRAIT_CODES}, **ALIASES}
 
 
@@ -30,10 +30,22 @@ def mentioned_traits(message: str) -> set[int]:
     return {code for alias, code in TRAIT_NAMES.items() if alias in text}
 
 
+DECEMBER = ('26년 12월 게임 플레이 밸런스 조정', '2026-12-10', 6412)
+_DECEMBER_MAINTENANCE = 6419
+_DECEMBER_DAY = date.fromisoformat(DECEMBER[1])
+_DECEMBER_TRAITS = (60, 54, 67)
+_PASS_UPDATE = (
+    '일반 땅볼 패스(S)와 드리븐 땅볼 패스(Z+S)에 입력 방향을 더 크게 반영해요. '
+    '일반 패스는 낮은 게이지에서 먼 선수가 선택되는 경우를 줄이고, 같은 게이지에서는 Z+S가 조금 더 먼 선수를 선택해요. '
+    '패스 리시버 결정 옵션 7~9에서는 패스 동작이 시작된 뒤 받는 선수를 정해요.'
+)
 SEPTEMBER = ('26년 9월 게임 플레이 밸런스 조정', '2026-09-30', 6286)
 JULY = ('26년 7월 게임 플레이 밸런스 조정', '2026-07-09', 6110)
 JUNE = ('26년 6월 게임 플레이 밸런스 조정', '2026-06-11', 6056)
 PASSAGES = {
+    60: (DECEMBER, 'PC에서 상대가 크로스 게이지를 채울 때 GK가 더 일찍 움직이고, GK 포지셔닝에 따른 가속 효과도 커졌어요.'),
+    54: (DECEMBER, 'PC에서 체이서 발동 시 가속 효과가 상향됐어요. 공지에는 수치가 공개되지 않았어요.'),
+    67: (DECEMBER, 'PC에서 패스트 자키 중 방향을 바꿀 때 밀림이 줄었어요. 패스트 자키 이동 속도는 유지됐고, 슬로우 자키 직후 전력 질주의 가속 효과가 커졌어요.'),
     55: (SEPTEMBER, '스태미너 소모에 따른 능력치 페널티를 제거하고 단기·장기 스태미너 페널티를 줄였습니다.'),
     63: (SEPTEMBER, '컨트롤드 스프린트(Z 드리블)도 발동 터치로 인정됩니다. 3회 터치 조건은 유지되고 발동 후 가속 효과가 강화됐습니다.'),
     50: (SEPTEMBER, '아크로바틱 피니셔의 발동 조건을 완화했습니다. 수비수 근접 상황에서 제한 없이 발동하던 수준까지는 완화하지 않았습니다.'),
@@ -58,6 +70,12 @@ _ANALYSIS_ROOM_SUMMARIES = {
     6372: '전력분석실에서 중앙 집중 등 플레이 스타일 4종이 돌아왔고, 속전속결 등 4종이 제외됐어요.',
 }
 _MAINTENANCE_SUMMARIES = {
+    _DECEMBER_MAINTENANCE: (
+        'PC의 땅볼 패스(S·Z+S)에서 입력 방향이 더 크게 반영되고, 패스 리시버 결정 옵션 7~9의 동작이 수정됐어요.',
+        'PC의 GK 공중볼 장악·체이서·프레데터가 조정됐고, 프리롬에서 신규 특성 발동 아이콘을 볼 수 있어요.',
+        'EVO-25HR·EVO-25FSL이 추가됐어요. 2차 EVO의 진화·거래 조건은 후속 공지에서 변경됐어요.',
+        'FC 온라인 M 출석 체크가 추가됐고, 선수 키우기 시즌 3가 시작됐어요. 기존 킥오프 모드의 이름은 빠른 경기로 바뀌었어요.',
+    ),
     6407: (
         '스쿼드 메이커 챌린지에 크리에이터 스쿼드 쓱싹이 추가됐어요.',
         '스페셜 접속 6차 보상 지급이 시작됐어요.',
@@ -110,7 +128,7 @@ def _notice_url(article_id: int) -> str:
     return f'{_BASE}/news/notice/view?n4ArticleSN={article_id}'
 
 
-def _maintenance_date(title: str, today: date) -> date | None:
+def _maintenance_date(title: str, today: date, *, article_id: int | None = None) -> date | None:
     match = _MAINTENANCE_DATE.search(title)
     if not match or re.search(r'지연 안내|사전 안내|취소|미진행', title):
         return None
@@ -119,7 +137,9 @@ def _maintenance_date(title: str, today: date) -> date | None:
         scheduled = date(today.year, month, day)
         if scheduled > today + timedelta(days=180):
             scheduled = scheduled.replace(year=today.year - 1)
-        if scheduled < today or (scheduled == today and re.search(r'완료|조기\s*오픈', title)):
+        # 6419는 제목과 별도로 넥슨의 12/10 수정 완료 공지(2729)에서 반영을 확인했다.
+        confirmed = (article_id == _DECEMBER_MAINTENANCE and scheduled == _DECEMBER_DAY)
+        if scheduled < today or (scheduled == today and (confirmed or re.search(r'완료|조기\s*오픈', title))):
             return scheduled
     except ValueError:
         pass
@@ -187,7 +207,7 @@ def fetch_recent_updates(*, require_latest: bool = False) -> list[dict]:
     scheduled = [
         {**notice, 'date': applied.isoformat()}
         for notice in _notice_list('정기점검')
-        if (applied := _maintenance_date(notice['title'], today))
+        if (applied := _maintenance_date(notice['title'], today, article_id=notice['article_id']))
     ]
     candidates = sorted(scheduled, key=lambda notice: notice['date'], reverse=True)[:_RECENT_LIMIT]
     with ThreadPoolExecutor(max_workers=_RECENT_LIMIT) as pool:
@@ -208,7 +228,7 @@ def publish_updates(payload: object) -> None:
         title = entry.get('title')
         if not isinstance(title, str) or len(title) > 240:
             raise ValueError('Invalid notice title.')
-        applied = _maintenance_date(title, today)
+        applied = _maintenance_date(title, today, article_id=entry['article_id'])
         if applied is None or applied.isoformat() != entry.get('date'):
             raise ValueError('Invalid maintenance date.')
         for field, limit in (('topics', 32), ('summary', 4)):
@@ -251,13 +271,33 @@ def gameplay_announcement(message: str, *, today: date | None = None) -> dict | 
     day = _requested_day(message)
     if day is not None and day != (12, 10):
         return None
-    receiver_question = (_PASS_RECEIVER.search(text) and _PATCH_ACTION.search(text)
+    if ('두심' in text or '2개의심장' in text) and re.search(r'민트|게이지색|체력바', text) and '감독모드' in text and (
+            today or datetime.now(ZoneInfo('Asia/Seoul')).date()) >= _DECEMBER_DAY:
+        return {'answer': '12월 10일에 감독모드의 2개의 심장 게이지 색상 오류가 수정됐어요. '
+                          '넥슨에 따르면 특성 효과는 정상 적용됐고, 체력 게이지의 민트색 표시에서 오류가 있었어요.',
+                'sources': [{'title': '넥슨 12월 10일 수정 완료 안내', 'url': _notice_url(2729)}]}
+    if short_trait := re.fullmatch(r'(?:요즘|이번|오늘)?(체이서|프레데터|(?:gk)?공중볼장악)'
+                                   r'(?:은|는|이|가)?(?:어때|좋아|쓸만해|써볼만해|뭐야)(?:요)?', text):
+        if (today or datetime.now(ZoneInfo('Asia/Seoul')).date()) >= _DECEMBER_DAY:
+            code = TRAIT_NAMES[short_trait[1]]
+            notices = retrieve_notices({code})
+            effect = ' 체이서는 공을 잃은 직후 자기 골문 쪽으로 질주해 수비에 복귀할 때 활용하는 특성이에요.' if code == 54 else ''
+            if effect:
+                notices.append({'title': '넥슨 신규 특성 안내', 'url': _notice_url(5440)})
+            return {'answer': f'12월 10일 PC 변경 · {trait_name(code)}\n{PASSAGES[code][1]}{effect}', 'sources': notices}
+    receiver_question = (_PASS_RECEIVER.search(text) and (day or _PATCH_ACTION.search(text)
+                         or re.search(r'뭐가|어떻|어때|왜|바뀌|달라|됐|되었', text))
                          and not re.search(r'내(?:경기|패스)|경기기록', text))
     december_patch = _GAMEPLAY.search(message) and ('12월' in text or day == (12, 10))
     if not (receiver_question or december_patch):
         return None
     today = today or datetime.now(ZoneInfo('Asia/Seoul')).date()
-    if today > date(2026, 12, 10) or (year is None and today < date(2026, 11, 30)):
+    if today >= _DECEMBER_DAY:
+        if receiver_question and (year is not None or day or (today.year, today.month) == (2026, 12)):
+            return {'answer': '12월 10일 PC 패스 리시버 개선\n\n' + _PASS_UPDATE,
+                    'sources': [{'title': DECEMBER[0], 'url': _notice_url(DECEMBER[2])}]}
+        return None
+    if year is None and today < date(2026, 11, 30):
         return None
     return {
         'answer': (
@@ -308,7 +348,10 @@ def patch_answer(message: str, codes: set[int]) -> dict:
                 'sources': [{'title': 'FC온라인 공식 공지', 'url': _LIST_URL}]}
     notice = updates[0]
     summary = _MAINTENANCE_SUMMARIES.get(notice.get('article_id'), notice['summary'])
-    if gameplay:
+    if gameplay and notice.get('article_id') == _DECEMBER_MAINTENANCE:
+        summary = [_PASS_UPDATE, *(f'{trait_name(code)} · {PASSAGES[code][1]}' for code in _DECEMBER_TRAITS)]
+        notice = {**notice, 'title': DECEMBER[0], 'url': _notice_url(DECEMBER[2])}
+    elif gameplay:
         summary = ([line for line in summary if _GAMEPLAY.search(line) or 'ZDD' in line]
                    or [topic for topic in notice['topics'] if _GAMEPLAY.search(topic)][:4])
     applied = date.fromisoformat(notice['date'])
@@ -322,12 +365,16 @@ def patch_answer(message: str, codes: set[int]) -> dict:
 
 def patch_notices(message: str, codes: set[int]) -> list[dict]:
     period = _PERIOD.search(message)
+    notices = retrieve_notices(codes or (set(PASSAGES) if period else set()))
     if period:
         year, month = period.groups()
         year = f'{int(year) + 2000 if len(year) == 2 else int(year):04d}' if year else None
-        return [notice for notice in retrieve_notices(codes or set(PASSAGES))
-                if notice['date'][5:7] == f'{int(month):02d}' and (year is None or notice['date'][:4] == year)]
-    return retrieve_notices(codes)
+        notices = [notice for notice in notices
+                   if notice['date'][5:7] == f'{int(month):02d}' and (year is None or notice['date'][:4] == year)]
+    if requested_day := _requested_day(message):
+        month, day = requested_day
+        notices = [notice for notice in notices if notice['date'][5:] == f'{month:02d}-{day:02d}']
+    return notices
 
 
 def retrieve_notices(codes: set[int]) -> list[dict]:

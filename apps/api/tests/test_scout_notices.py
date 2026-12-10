@@ -41,6 +41,50 @@ class ScoutNoticeTests(TestCase):
         self.assertEqual(scout_notices._maintenance_date('(조기 오픈) 1/7(목) 정기점검', today), today)
         self.assertIsNone(scout_notices._maintenance_date('12/31(목) 정기점검 업데이트 지연 안내', today))
 
+    def test_december_10_uses_independently_confirmed_completion_and_full_gameplay_summary(self):
+        title = '(14번 추가) 12/10(목) 정기점검 (오전 2시 30분 ~ 오후 1시)'
+        day = date(2026, 12, 10)
+        self.assertIsNone(scout_notices._maintenance_date(title, day))
+        self.assertEqual(scout_notices._maintenance_date(title, day, article_id=6419), day)
+        self.assertIsNone(scout_notices._maintenance_date(title, date(2026, 12, 9), article_id=6419))
+        notice = {'article_id': 6419, 'title': title, 'date': day.isoformat(),
+                  'url': scout_notices._notice_url(6419), 'topics': ['게임 플레이 개선'], 'summary': []}
+        with patch.object(scout_notices, '_recent_updates', return_value=[notice]):
+            reply = scout_notices.patch_answer('12월 10일 게임플레이 패치', set())
+        for term in ('옵션 7~9', '체이서', '프레데터', 'GK 공중볼 장악'):
+            self.assertIn(term, reply['answer'])
+        self.assertTrue(reply['sources'][0]['url'].endswith('6412'))
+        self.assertTrue(scout_notices.patch_notices('12/10 체이서 패치', {54}))
+        self.assertFalse(scout_notices.patch_notices('12/3 체이서 패치', {54}))
+
+    def test_community_phrasing_uses_verified_december_rules(self):
+        day = date(2026, 12, 10)
+        now = scout_currency._date('2026-12-10T15:30')
+        with (patch.object(scout_coach, 'gameplay_announcement',
+                           side_effect=lambda message: scout_notices.gameplay_announcement(message, today=day)),
+              patch.object(scout_coach, 'currency_answer',
+                           side_effect=lambda message: scout_currency.currency_answer(message, now=now)),
+              patch.object(scout_coach, '_ask_model') as model):
+            for prompt, phrase, source in (
+                ('패스 삑사리 패치됨?', '옵션 7~9', '6412'),
+                ('체이서 어때요?', '가속 효과가 상향', '6412'),
+                ('프파 vs 프와', '스탠딩 태클', '6412'),
+                ('즉구 고정이면 오늘 8시에도 이 가격임?', '100개', '6427'),
+                ('2차 에보 워크퍼밋으로 거래 돼?', '거래 제한', '6421'),
+                ('fsl 굴리트 에보로 진화 안됨?', '진화 대상에서 제외', '6421'),
+                ('모바일 출석이랑 PC 출석 뭐부터 받음?', '모바일 보상부터', '6419'),
+                ('킥오프 어디감?', '빠른 경기', '6419'),
+                ('이벤트 공식경기 1vs1 친선경기도 가능 아님?', '별도 모드', 'matchtype.json'),
+                ('감독모드 두심 민트색 게이지 안 나오는 거 고쳐짐?', '특성 효과는 정상', '2729'),
+            ):
+                with self.subTest(prompt=prompt):
+                    reply = scout_coach.answer(None, None, prompt)
+                    self.assertIn(phrase, reply['answer'])
+                    self.assertTrue(any(item['url'].endswith(source) for item in reply['sources']))
+            model.assert_not_called()
+        ended = scout_currency.currency_answer('즉구 가격 고정임?', now=scout_currency._date('2026-12-17'))
+        self.assertIsNone(ended)
+
     def test_recent_patch_skips_maintenance_without_game_updates(self):
         page = BeautifulSoup('''<div class="content_body"><table>
             <tr><td>업데이트 콘텐츠</td><td>PC</td><td>모바일</td><td>상세 내용</td></tr>
