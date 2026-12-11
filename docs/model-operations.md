@@ -38,7 +38,8 @@ Cloudflare의 전용 [전달 Worker](../scripts/coach_feedback_worker.mjs)는 `C
 | 웹샵 상품·수수료 쿠폰 | [웹샵 갱신](../scripts/refresh_scout_shop.py)을 15분마다 실행합니다. 공식 쿠폰 공지는 해당 작업에서 한 시간 간격으로 확인합니다. | `/internal/scout-shop/snapshot` 발행 성공과 웹샵 답변의 기준 시각을 비교합니다. |
 | 패치·정기점검 공지 | 맥미니의 `com.fcoach.production-patch-notices` 작업이 매주 금요일 오전 10시(KST)에 [정기점검 공지 갱신](../scripts/refresh_scout_patches.py)을 실행합니다. 스크립트의 `--url`에는 운영 API의 `/internal/scout-patches/snapshot` 주소를, `--key-file`에는 공식 웹샵 발행과 같은 키 파일을 지정합니다. | 발행 로그의 최신 점검일을 COACH톡 답변 및 공식 출처와 비교합니다. 저장된 자료가 없으면 공식 공지를 조회하고 15분간 캐시합니다. |
 | 랭커 평균 | [랭커 발행](../apps/api/scripts/publish_ranker_benchmark.py)을 매일 새벽 4시에 실행하고 실패 시 시간 단위로 재시도합니다. 당일 이미 성공했으면 건너뜁니다. | `/internal/rankers/snapshot` 발행 성공, 랭커 비교의 표본과 갱신 시각을 봅니다. |
-| 공격진 시세 | [시세 갱신](../scripts/refresh_attack_market.py)이 분 단위로 대상 조건이 있는지 확인합니다. 서버가 최근 요청이 있었던 조건을 배정하면 해당 조건의 시세를 조회해 발행합니다. | `/internal/attack-market` 발행 로그와 운영 검색의 `timings_ms`를 확인합니다. 발행량과 시세 사용 기한은 [시세 스냅샷 코드](../apps/api/app/services/attack_market.py)를 따릅니다. |
+| 공격진 시세 | 맥미니에서 [시세 갱신](../scripts/refresh_attack_market.py)을 1시간마다 실행합니다. 최근 많이 조회된 조건을 배정받으면 전체 소속 팀컬러 시세를 동시 최대 32건으로 조회해 발행합니다. 스냅샷의 유효기간은 조회 시작부터 2시간입니다. 유효한 자료가 없는 조건은 실시간으로 처리하고 개별 조회 자료를 5분간 재사용합니다. | 발행 로그의 팀컬러 수, 답변의 시세 확인 시각, `io_metrics.nexon_cards`와 `timings_ms`를 확인합니다. [시세 스냅샷 코드](../apps/api/app/services/attack_market.py) |
+| 카드 능력치·고유 특성 | 같은 작업이 조회한 카드 중 최대 96장씩 1강 능력치·고유 특성을 맥미니 SQLite에 저장하고 운영 Redis로 발행합니다. 이전 실행에서 대기한 카드도 이어서 처리합니다. | 발행 로그의 `card_catalog` 집계와 카드 상세의 강화별 능력치를 확인합니다. 사전 저장 자료는 한국시간 목요일 0시를 기준으로 만료됩니다. |
 
 발행용 값은 갱신 작업의 키 파일과 운영 API에 보관합니다. API는 각 작업에 대응하는 `HABIT_LAB_SHOP_PUBLISH_KEY`, `HABIT_LAB_RANKER_PUBLISH_KEY`, `HABIT_LAB_ATTACK_MARKET_PUBLISH_KEY`로 발행을 검증한 뒤 Redis를 갱신합니다.
 
