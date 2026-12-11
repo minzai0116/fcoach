@@ -46,8 +46,8 @@ export type AttackResult = {
 };
 
 export type AttackSearch = { id: string; status: "searching" | "complete" | "failed"; checked: number; total: number | null;
-  error?: string; result?: AttackResult };
-export type AttackProgress = Pick<AttackSearch, "status" | "checked" | "total">;
+  eta_seconds?: number; error?: string; result?: AttackResult };
+export type AttackProgress = Pick<AttackSearch, "status" | "checked" | "total" | "eta_seconds">;
 
 const searchPollInterval = 3000;
 const waitForSearchPoll = () => new Promise(resolve => setTimeout(resolve, searchPollInterval));
@@ -76,28 +76,41 @@ export async function waitForAttackSearch(initial: AttackSearch, update: (search
   return search.result;
 }
 
-export function AttackSearchProgress({ search, allColors = true }: { search?: AttackProgress; allColors?: boolean }) {
-  const [elapsed, setElapsed] = useState(0);
+export function AttackSearchProgress({ search, allColors = true, startedAt }: {
+  search?: AttackProgress; allColors?: boolean; startedAt?: number;
+}) {
+  const [mountedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(mountedAt);
   useEffect(() => {
-    const started = Date.now();
-    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+  const elapsed = Math.max(0, Math.floor((now - (startedAt ?? mountedAt)) / 1000));
   const total = search?.total;
   const checked = search?.checked ?? 0;
   const checking = !!total && checked < total;
+  const percent = checking ? Math.floor(100 * checked / total) : 0;
   const label = checking ? `팀컬러 확인 ${checked}/${total}곳`
     : total ? "조합 마무리 · 랭커 기록 확인 중"
-      : allColors ? "전체 팀컬러 조회 중" : "인기 팀컬러 조회 중";
-
+      : allColors ? "팀컬러와 시세 불러오는 중" : "인기 팀컬러 조회 중";
+  let remaining = "";
+  if (checking && search.eta_seconds !== undefined) {
+    const low = Math.floor(search.eta_seconds * 0.75 / 5) * 5;
+    const high = Math.max(5, Math.ceil((search.eta_seconds * 1.25 + 3) / 5) * 5);
+    remaining = low > 0 ? `현재 속도로 약 ${low}~${high}초 남았어요.` : `현재 속도로 약 ${high}초 이내로 예상돼요.`;
+  } else if (allColors && (!total || checking)) {
+    remaining = "실시간 시세를 확인하면 30초 이상 걸릴 수 있어요.";
+  }
   return <div className={styles.attackProgress}>
     <div className={styles.attackProgressHeading}>
       <strong role="status">{label}</strong>
-      <span aria-hidden="true">{elapsed}초 경과</span>
+      <span>{checking ? `${percent}% · ` : ""}{elapsed}초 경과</span>
     </div>
-    {checking ? <progress aria-label="팀컬러 검색 진행률" max={total} value={checked} />
-      : <div className={styles.attackProgressTrack} aria-hidden="true"><span /></div>}
-    {allColors && !total && <small>전체 조회는 30초 이상 걸릴 수 있어요.</small>}
+    {checking && checked > 0 ? <div className={styles.attackProgressTrack} role="progressbar" aria-label="팀컬러 검색 진행률"
+      aria-valuenow={checked} aria-valuemax={total} aria-valuetext={`${checked}/${total}곳 확인`}>
+      <div className={styles.attackProgressFill} style={{ width: `${percent}%` }} />
+    </div> : <div className={styles.attackProgressTrack} aria-hidden="true"><span /></div>}
+    {remaining && <small>{remaining}</small>}
   </div>;
 }
 

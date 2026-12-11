@@ -503,12 +503,15 @@
   animation: attackProgressSweep 1.35s ease-in-out infinite alternate;
 }
 @keyframes attackProgressSweep { to { transform: translateX(164%); } }
-@media (prefers-reduced-motion: reduce) { .attackProgressTrack span { animation: none; } }
-
-.attackProgress progress {
-  width: 100%;
-  height: 10px;
-  accent-color: #185ab0;
+.attackProgressFill {
+  height: 100%;
+  border-radius: inherit;
+  background: #185ab0;
+  transition: width .35s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .attackProgressTrack span { animation: none; }
+  .attackProgressFill { transition: none; }
 }
 
 .attackGroupTitle {

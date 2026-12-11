@@ -90,6 +90,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
   const [answerUpdate, setAnswerUpdate] = useState<AnswerUpdate>();
   const [conversation, setConversation] = useState<string>();
   const [attackProgress, setAttackProgress] = useState<AttackProgress>();
+  const [attackStartedAt, setAttackStartedAt] = useState<number>();
   const [replacement, setReplacement] = useState<{ initial?: string; context?: string }>();
   const activeContext = replacement && replacement.initial === selection?.context ? replacement.context : selection?.context;
 
@@ -120,7 +121,10 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
     const tracker = new AbortController();
     const teamQuestion = /팀\s*(?:컬러|[캐케]미|추천|어디|있)|구단\s*가치|공격진|전체\s*팀/i.test(message);
     const trackingId = !update && teamQuestion ? globalThis.crypto?.randomUUID?.().replaceAll("-", "") : undefined;
-    if (trackingId) void trackAttackSearch(trackingId, setAttackProgress, tracker.signal);
+    if (trackingId) {
+      setAttackStartedAt(Date.now());
+      void trackAttackSearch(trackingId, setAttackProgress, tracker.signal);
+    }
     try {
       const reply = await requestApi<Reply>("/scout-coach", {
         method: "POST",
@@ -160,6 +164,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
       setBusy(false);
       setPendingQuestion("");
       setAttackProgress(undefined);
+      setAttackStartedAt(undefined);
     }
   }
 
@@ -215,7 +220,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
               {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && turn.reply.answer && <p>{turn.reply.answer}</p>}
               {turn.reply.attack && <AttackLineupResults result={turn.reply.attack} compact />}
               {turn.reply.attacker_recommendation && <ScoutAttackerRecommendation result={turn.reply.attacker_recommendation} />}
-              {turn.reply.attack_search && turn === newest && attackProgress && <AttackSearchProgress search={attackProgress} />}
+              {turn.reply.attack_search && turn === newest && !pendingQuestion && attackProgress && <AttackSearchProgress search={attackProgress} startedAt={attackStartedAt} />}
               {turn.reply.tactics && <ScoutTactics data={turn.reply.tactics} />}
               {turn.reply.formation_tactics && <FormationTactics plan={turn.reply.formation_tactics} />}
               {turn.reply.coach_tactics && <FormationTactics plan={turn.reply.coach_tactics} />}
@@ -255,7 +260,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         <p className={styles.question}>{pendingQuestion}</p>
         <div className={styles.answerLine}>
           <span className={styles.coachAvatar} aria-hidden="true">✦</span>
-          {attackProgress ? <div className={styles.reply}><AttackSearchProgress search={attackProgress} /></div>
+          {attackStartedAt ? <div className={styles.reply}><AttackSearchProgress search={attackProgress} startedAt={attackStartedAt} /></div>
             : <p className={styles.pendingReply} role="status"><span aria-hidden="true" /> 답변을 준비하고 있어요</p>}
         </div>
       </div>}

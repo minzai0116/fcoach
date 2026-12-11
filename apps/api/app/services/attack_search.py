@@ -77,6 +77,7 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     search_id = uuid4().hex
     view = {'id': search_id, 'status': 'searching', 'checked': 0, 'total': None}
     last_update = 0.0
+    scan_started = 0.0
 
     def update(*, ttl_sec=_JOB_TTL, **fields):
         nonlocal last_update
@@ -85,9 +86,16 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
         _cache.set_json(_key(search_id), {**view, 'updated': time()}, ttl_sec=ttl_sec)
 
     def progress(checked, total):
-        first = view['total'] is None
+        nonlocal scan_started
+        now = monotonic()
+        if checked == 0:
+            scan_started = now
         view.update(checked=checked, total=total)
-        if first or checked == total or monotonic() - last_update >= 2:
+        if 24 <= checked < total and now - scan_started >= 3:
+            view['eta_seconds'] = round((now - scan_started) * (total - checked) / checked)
+        else:
+            view.pop('eta_seconds', None)
+        if checked in (0, total) or now - last_update >= 2:
             update()
 
     def run():

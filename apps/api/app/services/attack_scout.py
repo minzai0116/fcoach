@@ -549,9 +549,16 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     if progress:
         progress(0, len(ids))
     profile = market_profile(formation, grade, traits) if wide and allow_market_snapshot and not rules else None
-    market = read_snapshot(profile, list(index)) if profile else None
-    if market is None and profile and profile.traits:
-        market = read_snapshot(profile.base(), list(index))
+    market = None
+    market_profile_used = None
+    if profile:
+        with measure('market_snapshot_read'):
+            market = read_snapshot(profile, list(index))
+            if market is None and profile.traits:
+                profile = profile.base()
+                market = read_snapshot(profile, list(index))
+        if market:
+            market_profile_used = profile.key
     prepared = market[0] if market else None
     with attack_card_batch([(color_id, grade, roles, trait) for color_id in ids for roles, trait in (*base_keys, *trait_keys)],
                            prepared=prepared):
@@ -644,7 +651,7 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     timings = {'catalog': round((catalog_ready - started) * 1000),
                'combinations': round((combinations_ready - catalog_ready) * 1000),
                'ranker_and_traits': round((perf_counter() - combinations_ready) * 1000)}
-    return {'timings_ms': timings, **({'market_expires_at': market[1]} if market else {}),
+    return {'timings_ms': timings, **({'market_expires_at': market[1], 'market_profile': market_profile_used} if market else {}),
             'lineups': lineups, 'value_lineups': value_lineups, 'checked': checked, 'grade': grade, 'max_grade': max_grade, 'focus': focus,
             'traits': [{'code': trait, 'label': labels()['traits'][str(trait)]} for trait in traits],
             'preferred_trait': preferred, 'pick_scope': pick_scope, 'budget_bp': str(budget),

@@ -197,6 +197,31 @@ class AttackScoutTest(unittest.TestCase):
                 self.assertEqual(result['status'], 'complete')
                 run.assert_called_once()
 
+    def test_progress_estimates_remaining_time_only_after_observing_a_scan(self):
+        cache = attack_search.CacheClient()
+        elapsed = 100.0
+
+        def clock():
+            return elapsed
+
+        def recommend(*, progress, **kwargs):
+            nonlocal elapsed
+            progress(0, 303)
+            self.assertNotIn('eta_seconds', attack_search.get_tracked_search('estimate'))
+            elapsed += 12
+            progress(101, 303)
+            self.assertEqual(attack_search.get_tracked_search('estimate')['eta_seconds'], 24)
+            elapsed += 18
+            progress(303, 303)
+            self.assertNotIn('eta_seconds', attack_search.get_tracked_search('estimate'))
+            return {'lineups': []}
+
+        with (patch.dict(os.environ, {'VERCEL': '1', 'HABIT_LAB_REQUIRE_SHARED_COACH_STATE': '0'}),
+              patch.object(attack_search, '_cache', cache),
+              patch.object(attack_search, 'monotonic', side_effect=clock),
+              patch.object(attack_search, 'recommend_attack', side_effect=recommend)):
+            self.assertEqual(attack_search.start_search(tracking_id='estimate', budget=100)['status'], 'complete')
+
     def test_card_detail_supplies_gold_and_regular_intrinsic_traits(self):
         page = player_datacenter.BeautifulSoup('''
           <div class="skill_wrap">

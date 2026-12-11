@@ -22,6 +22,17 @@ class AttackMarketTest(unittest.TestCase):
         with patch.object(market, '_cache', cache):
             self.assertEqual(market.claim_refresh()['profile'], '4-2-2-2:8:')
 
+    def test_hourly_claim_keeps_a_full_hot_profile_when_it_can_replace_more_queries(self):
+        rows = [['4-2-2-2:8:55,63', '3', '4-2-2-2:8:52,65', '2']]
+        cache = Mock()
+        cache.run_script.side_effect = [rows, 1]
+        with patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=7201):
+            claim = market.claim_refresh()
+        self.assertEqual(claim['profile'], '4-2-2-2:8:55,63')
+        keys = cache.run_script.call_args_list[0].args[1]
+        self.assertIn(market._bucket((7201 - 3600) // market._BUCKET_SECONDS), keys)
+        self.assertIn(market._DAILY_LIMIT, cache.run_script.call_args.args)
+
     def test_snapshot_reuses_exact_pages_only_for_the_complete_fresh_catalog(self):
         profile = market.market_profile('4-2-2-2', 8, [65, 52])
         self.assertEqual(profile.key, '4-2-2-2:8:52,65')

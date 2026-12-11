@@ -553,7 +553,7 @@ def attack_scout_progress(request: Request, response: Response,
     response.headers['Cache-Control'] = 'no-store'
     if tracking:
         search = get_tracked_search(search_id)
-        return {'status': search['status'], 'checked': search['checked'], 'total': search['total']} if search else {'status': 'pending'}
+        return {field: search[field] for field in ('status', 'checked', 'total', 'eta_seconds') if field in search} if search else {'status': 'pending'}
     if (search := get_search(search_id)) is not None:
         return search
     raise HTTPException(status_code=404, detail='검색이 만료되었습니다. 다시 시작해주세요.')

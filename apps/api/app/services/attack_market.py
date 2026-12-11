@@ -24,7 +24,8 @@ _INTERVAL = 165
 _DAILY_LIMIT = 16
 _DAILY_READ_BYTES = 80_000_000
 _BUCKET_SECONDS = 300
-_HISTORY_BUCKETS = 6
+# Include the entire interval between hourly Mac runs, even across bucket boundaries.
+_HISTORY_BUCKETS = 13
 _MIN_INTEREST = 2
 _PREFIX = 'attack-market:v1:'
 _PENDING = _PREFIX + 'pending'
@@ -148,9 +149,11 @@ def claim_refresh() -> dict | None:
     for base, count in shared.items():
         if count >= _MIN_INTEREST and (strongest[base] < _MIN_INTEREST or count - strongest[base] >= _MIN_INTEREST):
             scores[base] = count
-    key, count = scores.most_common(1)[0]
-    if count < _MIN_INTEREST:
+    eligible = [(key, count) for key, count in scores.items() if count >= _MIN_INTEREST]
+    if not eligible:
         return None
+    # A full snapshot covers the base page and each trait page of a matching search.
+    key, _ = max(eligible, key=lambda entry: entry[1] * (1 + len(parse_profile(entry[0]).traits)))
     token = uuid4().hex
     ticket = f'{key}|{now}|{token}'
     if _cache.run_script(_CLAIM, [_COOLDOWN, day_key, _PENDING], _DAILY_LIMIT, _INTERVAL, json.dumps(ticket)) != 1:
