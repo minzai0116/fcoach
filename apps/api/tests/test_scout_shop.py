@@ -43,6 +43,42 @@ class ScoutShopTest(TestCase):
             self.assertGreaterEqual(coin['reach_pct'], box['reach_pct'])
             self.assertAlmostEqual(int(coin['expected_first_bp']), coin['reach_pct'] * 1_000_000, delta=5_000)
 
+    def test_special_a_compares_direct_box_with_the_incremental_value_of_two_coins(self):
+        now = datetime(2026, 12, 11, tzinfo=shop.KST)
+        a_box = '[스페셜A][DR 9강 기회] 상자'
+        state = {
+            'SSS_ItemsList_2': [{'name': a_box, 'grade': 'A', 'cnt': 1}],
+            'ChangeItemInfo': [{'name': '1코인 BP 카드', 'coin': 1, 'itemcnt': 1, 'limit': 0},
+                               {'name': '20코인 상자', 'coin': 20, 'itemcnt': 1, 'limit': 2}],
+        }
+        values = {a_box: 190_000_000, '1코인 BP 카드': 75_000_000, '20코인 상자': 2_000_000_000}
+        rewards = SimpleNamespace(index={}, prepare=lambda names: None,
+                                  item=lambda name: shop.Reward(expected=Decimal(values[name])))
+        with (patch.object(shop, 'datetime', wraps=datetime) as clock,
+              patch.object(shop, '_published_sources', return_value={'events': {special.RUDOLPH_URL: state}}),
+              patch.object(shop, '_reward_catalog', return_value=(rewards, False)),
+              patch.object(scout_coach, 'compare_cards') as cards):
+            clock.now.return_value = now
+            answer = scout_coach.answer(None, None, '스페셜게임 A보상 코인이랑 상자중에 뭐가 더 기대값이 높아?')
+            self.assertIn(f'{a_box} 쪽이 기대 BP가 높아요', answer['answer'])
+            self.assertIn('1억 5천만 BP', answer['answer'])
+            answer = scout_coach.answer(None, None, '보유 코인 18개. 스페셜게임 DR 9강 기회상자랑 코인2개중에 뭐가 기대값이 더높아?')
+            self.assertIn('코인 2개 쪽이 기대 BP가 높아요', answer['answer'])
+            self.assertIn('6억 5천만 BP', answer['answer'])
+            cards.assert_not_called()
+
+    def test_conversational_bp_targets_and_fc_gain_questions(self):
+        self.assertTrue(shop.shop_question('90억bp가 필요하면?'))
+        self.assertTrue(shop.shop_question('5만FC면 얼마정도 뜰까'))
+        self.assertEqual(shop.shop_target_followup('그럼 90억bp가 필요하면?'), 9_000_000_000)
+        session = scout_coach._store({'shop': {'budget': ('FC', 20_000), 'target_shops': ('pachinko',)}})
+        with (patch.object(shop, 'active_products', return_value=([], False, '2026-12-11')),
+              patch.object(shop, 'available_special_shops', return_value=[])):
+            reply = scout_coach.answer(None, None, '그럼 90억bp가 필요하면?', session)
+        settings = scout_coach._load(reply['conversation'])['shop']
+        self.assertEqual(settings['target_bp'], 9_000_000_000)
+        self.assertEqual(tuple(settings['target_shops']), ('pachinko',))
+
     def test_budget_best_question_uses_saved_highest_plan(self):
         self.assertTrue(shop.shop_question('35851fc로 가장 많이 벌 수 있는게 뭔데?'))
         self.assertTrue(shop.shop_best_followup('그래서 제일 추천하는게 뭐야?'))

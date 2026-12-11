@@ -47,12 +47,12 @@ export type AttackResult = {
 
 export type AttackSearch = { id: string; status: "searching" | "complete" | "failed"; checked: number; total: number | null;
   error?: string; result?: AttackResult };
-type AttackProgress = Pick<AttackSearch, "status" | "checked" | "total">;
+export type AttackProgress = Pick<AttackSearch, "status" | "checked" | "total">;
 
 const searchPollInterval = 3000;
 const waitForSearchPoll = () => new Promise(resolve => setTimeout(resolve, searchPollInterval));
 
-async function trackAttackSearch(id: string, update: (search: AttackProgress) => void, signal: AbortSignal) {
+export async function trackAttackSearch(id: string, update: (search: AttackProgress) => void, signal: AbortSignal) {
   while (!signal.aborted) {
     await waitForSearchPoll();
     if (signal.aborted) return;

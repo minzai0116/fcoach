@@ -26,6 +26,7 @@ RUDOLPH_BOXES = ('황금 리본 상자', '은빛 리본 상자', '[선수팩 80%
 _TOKEN = '_dpvmTldhsfkdls_xhfptm'
 _BOARD_SIZE = 49
 _SSS_SIZES, _SSS_COINS = (1, 2, 6, 10, 30), (15, 5, 3, 2, 1)
+PACHINKO_COINS = dict(zip(('SSS', 'SS', 'S', 'A', 'B'), _SSS_COINS))
 _BONUS_COINS = (_SSS_COINS[2], _SSS_COINS[1], _SSS_COINS[0])  # S, SS, SSS
 _KEY_TRIALS = 16_000
 _KEY_BOOST = (2, 3, 2, 3, 2, 3, 2, 5)
@@ -143,6 +144,20 @@ def _exchange_table(limit: int, choices: list[tuple[int, float, int | None]]) ->
             for balance in balances:
                 values[balance] = max(values[balance], value + values[balance - cost])
     return values
+
+
+def pachinko_coin_gain(coins: int, balance: int, exchanges: list[dict], rewards) -> float | None:
+    choices = []
+    for row in exchanges:
+        cost = row['coin']
+        if not 0 < cost <= balance + coins or '쿠폰' in row['name']:
+            continue
+        item = rewards.item(row['name'])
+        if item.expected is None or item.partial:
+            return None
+        choices.append((cost, float(item.expected) * row['itemcnt'], row['limit'] or None))
+    values = _exchange_table(balance + coins, choices)
+    return values[-1] - values[balance]
 
 
 def _key_counts(boxes: int, distribution: list[tuple[int, float]], gauge: int,

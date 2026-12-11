@@ -36,7 +36,8 @@ from app.services.scout_shop_sources import (
     active_products, item_key, membership_topups, probability_groups, probability_index, shop_product_url,
 )
 from app.services.scout_shop_special import (
-    RUDOLPH_BOXES, RUDOLPH_LABEL, RUDOLPH_URL, available_special_shops, special_rewards, special_shop_plans,
+    PACHINKO_COINS, RUDOLPH_BOXES, RUDOLPH_LABEL, RUDOLPH_URL, available_special_shops, pachinko_coin_gain,
+    special_rewards, special_shop_plans,
 )
 
 
@@ -59,6 +60,16 @@ _IN_GAME_SHOP = re.compile(r'(?:인\s*게임|게임\s*내).{0,16}(?:상점|샵|�
 _KEY_TARGET = re.compile(r'열쇠\s*(?:상자|상점|교환)|드로우\s*상자|열쇠\s*\d+\s*개')
 _RUDOLPH = re.compile(r'루돌프(?:의)?\s*(?:비밀\s*(?:상점|샵)|빠칭코|상자)|(?:황금|은빛)\s*리본\s*상자')
 _COIN_TARGET = re.compile(r'빠칭코|프리미엄\s*코인|붕어빵\s*상자')
+_SPECIAL_REWARD = re.compile(r'빠칭코|루돌프|스페셜\s*(?:게임|SSS|SS|S|A|B)', re.I)
+_REWARD_GRADE = re.compile(r'(?<![a-z])(?:SSS|SS|S|A|B)(?=\s*(?:등급|보상|\]|[, ?. !]|$))', re.I)
+_REWARD_CHOICE = re.compile(
+    r'(?:상자|아이템|보상).{0,12}(?:이랑|랑|와|하고|대|vs)\s*(?:프리미엄\s*)?코인|'
+    r'코인(?:\s*\d+\s*개)?\s*(?:이랑|랑|하고|과|와|대|아니면|중|vs)', re.I
+)
+_HELD_PACHINKO_COINS = re.compile(
+    r'(?:보유(?:한)?|지금|현재|이미)\s*(?:프리미엄\s*)?코인\s*(\d{1,4})\s*개|'
+    r'(?:프리미엄\s*)?코인\s*(\d{1,4})\s*개\s*(?:있|보유)'
+)
 _COIN_BOX = re.compile(r'(?<!\d)([1-9]\d{0,2})\s*(?:개\s*(?:짜리\s*)?|코인\s*)(?:루돌프\s*)?상자')
 _BEST_SPEND = re.compile(r'(?:가장|제일|최대한)\s*많이\s*(?:벌|버는|얻|뽑)|최고\s*(?:기댓?값|기대\s*BP)|기댓?값.{0,6}(?:가장|제일|최대)', re.I)
 _BEST_FOLLOWUP = re.compile(r'(?:그럼|그래서|그러면)?(?:뭐가|어떤게)?(?:제일|가장)?'
@@ -83,7 +94,7 @@ _WON = re.compile(
 _IMPLIED_WON = re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)\s*만(?=\s*(?:현질|(?:으로|정도|까지)?\s*(?:쓸|지를|지르|충전|결제|$)))')
 _BUY = re.compile(
     r'사(?:는|면|야|지|려고|도|고|야할|[ ?!]|$)|구매|샀어|살까|살\s*수|쓸까|패키지|충전|결제|효율|기댓값|기대\s*bp|'
-    r'어디(?:에|다)?\s*(?:쓰|쓸|사용)|'
+    r'어디(?:에|다)?\s*(?:쓰|쓸|사용)|얼마(?:나|\s*정도)?\s*(?:뜨|뜰|나와|나올|벌)|'
     r'(?:뭐|머)가\s*(?:(?:제일|젤|가장|더)\s*)?좋|상품\s*추천|(?:뭐|머)\s*(?:삼|살|지름|해야|할까|하면)|지르(?:면|려고|는데)', re.I
 )
 _BP_CARD = re.compile(r'BP\s*카드\s*(.+?)(?:\s*BP)?$', re.I)
@@ -92,9 +103,12 @@ _BP_TERM = r'\d+(?:\.\d+)?\s*(?:(?:[천백십]\s*)?[경조억만]|천)'
 _TARGET_AMOUNT = rf'(?:{_BP_TERM}\s*){{0,5}}(?:{_BP_TERM}|\d+(?:\.\d+)?)'
 _TARGET_NOTATION = re.compile(rf'(?<![a-z0-9.])(?:bp|비피)\s*[가를은는]?\s*({_TARGET_AMOUNT})|(?<![0-9.])({_TARGET_AMOUNT})\s*(?:bp(?![a-z])|비피)', re.I)
 _TARGET_LARGE = re.compile(rf'(?<![0-9.])({_TARGET_AMOUNT})(?![0-9.])')
-_TARGET_FOLLOWUP = re.compile(rf'(?:그럼\s*|그러면\s*|목표\s*)?(?:bp\s*)?({_TARGET_AMOUNT})\s*(?:bp|비피)?(?:\s*(?:은|는|이면|이라면|으로|로|필요해|필요한데|필요하면))?\s*[?!.]*', re.I)
+_TARGET_FOLLOWUP = re.compile(
+    rf'(?:그럼\s*|그러면\s*|목표\s*)?(?:(?:bp|비피)\s*)?({_TARGET_AMOUNT})\s*(?:bp|비피)?'
+    r'(?:\s*[이가은는])?(?:\s*(?:이면|이라면|으로|로|필요해|필요한데|필요하면))?\s*[?!.]*', re.I
+)
 _TARGET_SPENDING = re.compile(r'현질|과금|(?:현금|캐시|넥슨캐시)\s*(?:얼마|충전|결제)|얼마(?:나)?\s*(?:더\s*)?(?:질러|지르|써|쓰|결제|충전)')
-_TARGET_NEEDED = re.compile(r'\s*(?:이|가|는|은|정도)?\s*(?:필요(?:해요?|한데|하다|함|합니다)?|모으고\s*싶어요?)\s*[?!.]*\s*$')
+_TARGET_NEEDED = re.compile(r'\s*(?:이|가|는|은|정도)?\s*(?:필요(?:해요?|한데|하다|함|합니다|하면|하다면)?|모으고\s*싶어요?)\s*[?!.]*\s*$')
 _BP_UNITS = {'경': 10**16, '조': 10**12, '억': 10**8, '만': 10**4, '천': 1000, None: 1}
 _CARD_NAME = re.compile(r'(?:(?P<season>[A-Z0-9_]+)\s+)?(?P<name>.+?)\s+(?P<grade>[1-9]|1[0-3])\s*강', re.I)
 _TOLERANCE = Decimal('0.00000001')
@@ -148,7 +162,7 @@ def shop_target_followup(message: str) -> int | None:
 
 def shop_question(message: str) -> bool:
     text = message.replace(',', '').strip(' ?!.,')
-    return bool(reinvestment.requested(text) or black_festa.mentioned(text) or _SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
+    return bool(_pachinko_reward_request(text) or reinvestment.requested(text) or black_festa.mentioned(text) or _SPENDING.search(text) or _IN_GAME_SHOP.search(text) or _KEY_TARGET.search(text) or _COIN_TARGET.search(text)
                 or _RUDOLPH.search(text) or _COIN_BOX.search(text)
                 or _target_bp(text) or (_TARGET_SPENDING.search(text) and (_TARGET_NOTATION.search(text) or re.search(r'\d\s*[경조억]', text)))
                 or (_WON.search(text) or _BALANCE.search(text)) and (_BUY.search(text) or _BEST_SPEND.search(text))
@@ -740,6 +754,70 @@ def _rudolph_box_answer(now: datetime, question: str) -> dict:
             'sources': sources}
 
 
+def _pachinko_reward_request(question: str) -> bool:
+    return bool(_SPECIAL_REWARD.search(question) and _REWARD_CHOICE.search(question)
+                and re.search(r'보상|상자|아이템', question)
+                and re.search(r'기댓?값|기대\s*bp|비교|뭐|뭘|어느|받을까', question, re.I))
+
+
+def _pachinko_reward_answer(now: datetime, question: str) -> dict:
+    published = _published_sources()
+    events = available_special_shops(now, float('inf'), published=published.get('events'), kinds=('pachinko',))
+    event = next((entry for entry in events if entry[3]), None)
+    if event is None:
+        return {'answer': '현재 스페셜 게임의 공식 보상표를 확인할 수 없어요.',
+                'sources': [{'title': RUDOLPH_LABEL, 'url': RUDOLPH_URL}]}
+    _, label, url, state, _ = event
+    sources = [{'title': label, 'url': url}]
+    rows = state.get('SSS_ItemsList_2') or []
+    grade_match = _REWARD_GRADE.search(question)
+    compact = item_key(question)
+    boxes = [row for row in rows if '상자' in row['name']
+             and item_key(row['name']).split('][')[-1].replace('[', '').replace(']', '') in compact]
+    if grade_match:
+        grade = grade_match[0].upper()
+    elif boxes and len({row['grade'] for row in boxes}) == 1:
+        grade = boxes[0]['grade']
+    else:
+        return {'answer': '스페셜 게임에서 뜬 보상의 등급이나 상자명을 알려주세요. 예를 들어 “A 보상 상자랑 코인 비교”라고 물어볼 수 있어요.',
+                'sources': sources, '_needs_budget': True}
+    choices = [row for row in rows if row['grade'] == grade]
+    items = [row for row in choices if row in boxes or ('상자' in question and '상자' in row['name'])] or choices
+    coins = PACHINKO_COINS[grade]
+    held = _HELD_PACHINKO_COINS.search(question)
+    balance = int(held[1] or held[2]) if held else 0
+    exchanges = state.get('ChangeItemInfo') or []
+    rewards, _ = _reward_catalog(published, now, load_index=True)
+    rewards.prepare({row['name'] for row in items} | {row['name'] for row in exchanges
+                    if 0 < row['coin'] <= balance + coins and '쿠폰' not in row['name']})
+    gain = pachinko_coin_gain(coins, balance, exchanges, rewards) if exchanges else None
+    lines = [f'{label} 스페셜 {grade} 보상']
+    comparison = []
+    for row in items:
+        reward = rewards.item(row['name'])
+        name = row['name']
+        if reward.expected is not None and not reward.partial:
+            value = reward.expected * row['cnt']
+            comparison.append((name, value))
+            lines.append(f'• {name} · 기대 약 {format_bp(int(round(value, -5)))}')
+        else:
+            lines.append(f'• {name} · 보상 일부의 시세 또는 확률이 확인되지 않았어요.')
+        if item_url := rewards.index.get(item_key(name)):
+            sources.append({'title': f'{name} 공식 확률', 'url': item_url})
+    if gain is not None:
+        lines.append(f'• 프리미엄 코인 {coins}개 · 보유 {balance:,}개에서 즉시 교환할 때 추가 기대 약 {format_bp(int(round(gain, -5)))}')
+        if comparison and len(comparison) == len(items):
+            best_item, value = max(comparison, key=lambda item: item[1])
+            recommendation = best_item if value > gain else f'코인 {coins}개' if value < gain else None
+            lines.append(f'지금 교환하는 기준으로는 {recommendation} 쪽이 기대 BP가 높아요.' if recommendation
+                         else '지금 교환하는 기준으로는 두 선택의 기대 BP가 같아요.')
+    else:
+        lines.append(f'프리미엄 코인 {coins}개를 받을 수 있어요. 현재 자료로는 즉시 교환 가치를 확정하기 어려워요.')
+    lines.append('선수팩은 판매 수수료 차감 전 기준가예요. 교환 한도는 남아 있다고 가정했어요. '
+                 '코인을 모으는 중이라면 보유량에 따라 결과가 달라져요.')
+    return {'answer': '\n\n'.join(lines), 'sources': sources}
+
+
 def _requested_pachinko_modes(question: str) -> tuple[str, ...]:
     comparison = _PACHINKO_MODE_COMPARISON.search(question)
     names = re.findall(_PACHINKO_MODE, comparison[0]) if comparison else (
@@ -752,6 +830,8 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     previous = previous or {}
     question, reports = split_purchase_reports(message)
     now = datetime.now(KST)
+    if _pachinko_reward_request(question):
+        return _pachinko_reward_answer(now, question)
     wants_keys = bool(_KEY_TARGET.search(question))
     coin_box = _COIN_BOX.search(question) if not wants_keys else None
     exchange_cost = int(coin_box[1]) if coin_box else None
@@ -801,10 +881,9 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
     if wants_pachinko and not wants_packages:
         target_shops = ('keys', 'pachinko') if wants_keys else ('pachinko',)
     if not parsed:
-        followup = None
+        followup = shop_target_followup(question) if previous.get('target_bp') or previous.get('budget') else None
+        target = target or followup
         if previous.get('target_bp'):
-            followup = shop_target_followup(question)
-            target = target or followup
             if not target and (reports or membership or membership_change or progress_update):
                 target = previous['target_bp']
                 followup = target

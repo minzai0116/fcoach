@@ -40,7 +40,7 @@ _PLAYER_ALIASES = {
     '셰우': '안드리 셰우첸코', '리제': '리스 제임스', '바페': '킬리안 음바페',
     '트릭두': '크리스티아누 호날두', '브페': '브루누 페르난데스', '제비': '에우제비우',
     '메냥': '마이크 메냥', '흐비차': '크바라츠헬리아', '쥐디거': '안토니오 뤼디거',
-    '쇨로트': 'A. 쇨로트',
+    '쇨로트': 'A. 쇨로트', '베켄': '프란츠 베켄바워',
 }
 ROLE_SLOTS = {
     'striker': ('ST', 'LS', 'RS', 'CF', 'LF', 'RF'),
@@ -250,8 +250,8 @@ def _card_refs(message: str, fallback_sp_id: int | None = None) -> tuple[list[tu
     if any('백금' in part and grade is None for part, grade in zip(segments, grades)):
         return [], '백금 카드는 11~13강 중 몇 강으로 비교할까요?'
     specified = next((grade for grade in grades if grade), None)
+    reference_grade = specified or 8
     refs = []
-    assumed = []
     for i, part in enumerate(segments):
         label, season_ids = _season_at(part, seasons)
         if not season_ids:
@@ -277,17 +277,15 @@ def _card_refs(message: str, fallback_sp_id: int | None = None) -> tuple[list[tu
                 example = {'에보': 'EVO-CU·EVO-EP', '토츠': '25토츠·26토츠'}.get(label, '25FSL·26FSL')
                 return [], f'{names[0]}의 {label} 카드가 여러 시즌에 있어요. {example}처럼 구체적인 시즌명을 적어주세요.'
             return [], f'{label} 시즌에서 후보가 여러 명이에요 ({", ".join(names[:4])}). 비교할 선수의 전체 이름을 알려주세요.'
-        if specified is None:
-            other, _ = _season_at(segments[1], seasons)
-            if other:
-                return [], f'{label}·{other} 각각 몇 강으로 비교할까요? 같은 강화라면 “10카”처럼 이어서 알려주세요.'
-            return [], '두 카드의 강화 단계가 모두 빠져 있어요. 시즌과 강화 단계를 알려주세요.'
-        refs.append((ids[0], grades[i] or specified))
-        if grades[i] is None:
-            assumed.append(narrowed[ids[0]])
+        refs.append((ids[0], grades[i] or reference_grade))
     if refs[0] == refs[1]:
         return [], '두 항목이 같은 시즌·강화 카드예요. 비교할 다른 시즌이나 강화 단계를 알려주세요.'
-    note = f'한쪽만 적은 {specified}강을 두 카드에 같은 기준으로 적용했어요.' if assumed else None
+    if specified is None:
+        note = '강화 단계를 적지 않아 두 카드를 같은 8강 기준으로 비교했어요. “둘 다 11강”처럼 이어서 바꿀 수 있어요.'
+    elif None in grades:
+        note = f'한쪽만 적은 {specified}강을 두 카드에 같은 기준으로 적용했어요.'
+    else:
+        note = None
     return refs, note
 
 
@@ -331,10 +329,11 @@ def refine_comparison(original: str, message: str) -> str | None:
     return f'{primary} {setup}' if setup else primary
 
 
-def shared_grade_followup(message: str) -> int | None:
+def shared_grade_followup(message: str, *, has_comparison: bool = False) -> int | None:
+    subjects = r'(?:둘다|둘모두|두카드(?:모두)?|두선수(?:모두)?)'
     grade = re.fullmatch(
-        r'(?:그럼|그러면|그렇다면|이번엔)?(?:둘다|둘모두|두카드(?:모두)?|두선수(?:모두)?)'
-        r'([금은]카|(?:1[0-3]|[1-9])(?:강|카))(?:이면|면|이라면|일때|은|는|으로(?:올리면|(?:다시)?(?:비교|추천)해줘)?)?',
+        r'(?:그럼|그러면|그렇다면|이번엔)?' + subjects + ('?' if has_comparison else '')
+        + r'([금은]카|(?:1[0-3]|[1-9])(?:강|카))(?:이야|야|이에요|이요|요|이면|면|이라면|일때|은|는|으로(?:올리면|(?:다시)?(?:비교|추천)해줘)?)?',
         normalized(message),
     )
     if not grade:

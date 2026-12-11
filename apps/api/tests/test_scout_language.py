@@ -161,8 +161,9 @@ class ScoutLanguageTest(TestCase):
         with (patch.object(scout_card_compare, '_season_meta_map', return_value=metadata),
               patch.object(scout_card_compare.player_name_catalog, 'get', return_value=catalog),
               patch.object(scout_coach, '_ask_model') as model):
-            initial = scout_coach.answer(None, None, '바렐라 uc랑 spt차이큰가요?')
-            self.assertIn('UC·SPT 각각 몇 강', initial['answer'])
+            refs, note = scout_card_compare._card_refs('바렐라 uc랑 spt차이큰가요?')
+            self.assertEqual(refs, [(877224232, 8), (870224232, 8)])
+            self.assertIn('같은 8강 기준', note)
             self.assertEqual(scout_card_compare._card_refs('바렐라 uc 10카랑 spt 11카 차이')[0],
                              [(877224232, 10), (870224232, 11)])
             self.assertEqual(scout_card_compare.single_card_ref('kb주민규10카'), (879196449, 10))
@@ -217,15 +218,16 @@ class ScoutLanguageTest(TestCase):
             compare.assert_not_called()
             model.assert_not_called()
 
-    def test_community_season_list_resolves_a_shared_player_and_asks_for_grade(self):
+    def test_community_season_list_resolves_a_shared_player_and_uses_reference_grade(self):
         catalog = {777000001: '디에고 포를란', 778000001: '디에고 포를란'}
         metadata = {777: {'image': '/WG.png'}, 778: {'image': '/DR.png'}}
         question = '포를란 대장시즌 wg,dr 뭐가 나음?'
         with (patch.object(scout_card_compare, '_season_meta_map', return_value=metadata),
               patch.object(scout_card_compare.player_name_catalog, 'get', return_value=catalog),
               patch.object(scout_coach, '_ask_model') as model):
-            reply = scout_coach.answer(None, None, question)
-            self.assertIn('WG·DR 각각 몇 강으로 비교할까요?', reply['answer'])
+            refs, note = scout_card_compare._card_refs(question)
+            self.assertEqual(refs, [(777000001, 8), (778000001, 8)])
+            self.assertIn('같은 8강 기준', note)
             refined = scout_card_compare.refine_comparison(question, '10카')
             self.assertEqual(scout_card_compare._card_refs(refined)[0], [(777000001, 10), (778000001, 10)])
             self.assertFalse(scout_card_compare.comparison_question('CAM, CM 중에 뭐 씀?'))

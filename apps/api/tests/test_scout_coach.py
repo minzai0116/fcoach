@@ -76,10 +76,12 @@ class ScoutCoachTest(unittest.TestCase):
         with (patch.object(scout_coach, '_ask_model', return_value=({'intent': 'card_compare', 'focus': 'finish'}, {})) as model,
               patch.object(scout_coach, 'compare_cards', return_value=comparison) as compare):
             first = scout_coach.answer(None, None, question)
-            scout_coach.answer(None, None, '그럼 둘 다 10강이면?', first['conversation'])
-        self.assertEqual(compare.call_args.args[0], question)
-        self.assertIsNone(compare.call_args.args[3])
-        self.assertEqual(compare.call_args.kwargs['confirmed_cards'], [(868037576, 10), (877138449, 10)])
+            for followup, grade in (('둘다 9카', 9), ('11강', 11), ('그럼 둘 다 10강이면?', 10)):
+                with self.subTest(followup=followup):
+                    scout_coach.answer(None, None, followup, first['conversation'])
+                    self.assertEqual(compare.call_args.args[0], question)
+                    self.assertIsNone(compare.call_args.args[3])
+                    self.assertEqual(compare.call_args.kwargs['confirmed_cards'], [(868037576, grade), (877138449, grade)])
         model.assert_not_called()
 
     def test_new_topic_clears_card_context_and_orphaned_grade_asks_which_cards(self):

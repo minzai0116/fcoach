@@ -101,7 +101,9 @@ class ScoutCardCompareTest(TestCase):
                              [(881005479, 11), (886005479, 11)])
             with_lineups = ('카시야스 DR 시즌이랑 ecu 시즌이랑 비교하면 뭐가 더 나을까 '
                             'DR시즌은 ptg쿠쿠레야+23챔 카르바할 11카, ecu 시즌은 dp쿠쿠레야+ecu멘디 11카')
-            self.assertIn('몇 강', compare._card_refs(with_lineups)[1])
+            refs, note = compare._card_refs(with_lineups)
+            self.assertEqual(refs, [(881005479, 8), (886005479, 8)])
+            self.assertIn('같은 8강 기준', note)
             self.assertEqual(compare._card_refs(compare.refine_comparison(with_lineups, '11카야'))[0],
                              [(881005479, 11), (886005479, 11)])
             self.assertEqual(compare._card_refs('dr8카보다 ecu9카가 더 나을까?', 881005479)[0],

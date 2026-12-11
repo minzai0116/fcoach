@@ -52,6 +52,21 @@ class AttackScoutTest(unittest.TestCase):
             self.assertEqual(player['intrinsic_traits'], [names[player['slot']][1]])
             self.assertIsNone(player['additional_trait'])
 
+    def test_total_squad_value_trait_question_uses_all_team_colors_and_reports_progress(self):
+        colors = {'colors': [{'id': 1, 'name': '비교 팀'}], 'defaults': [1]}
+        tracking = '1' * 32
+        with (patch.object(scout_attack_chat, 'comparison_colors', return_value=colors),
+              patch.object(scout_coach, 'start_search', return_value={'id': 'wide', 'status': 'searching'}) as search,
+              patch.object(scout_coach, '_ask_model') as model):
+            reply = scout_coach.answer(None, None, '구단가치400억이면 두심스스를 쓴다면 어디가 효율이 제일좋아?',
+                                       tracking_id=tracking)
+        self.assertIn('공식 소속 팀컬러 전체', reply['answer'])
+        self.assertEqual(search.call_args.kwargs['tracking_id'], tracking)
+        self.assertEqual(search.call_args.kwargs['squad_budget'], 40_000_000_000)
+        self.assertEqual(search.call_args.kwargs['budget'], 16_000_000_000)
+        self.assertEqual(search.call_args.kwargs['trait_codes'], [55, 63])
+        model.assert_not_called()
+
     def test_both_traits_need_inherent_trait_and_a_single_attachment(self):
         base = card(881000001, 10**9, 26, LB=138)
         rule = {'traits': (52, 65), 'requirement': 'all'}

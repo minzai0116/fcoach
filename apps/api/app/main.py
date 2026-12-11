@@ -763,7 +763,8 @@ def _scout_coach(request: Request, req: ScoutCoachRequest, feed_id: str | None, 
 
 def _coach_answer(req: ScoutCoachRequest, feed_id: str | None, message: str, observation: Observation) -> dict:
     try:
-        return scout_coach.answer(feed_id, req.context, message, req.conversation, req.analysis, observation=observation)
+        return scout_coach.answer(feed_id, req.context, message, req.conversation, req.analysis,
+                                  observation=observation, tracking_id=req.tracking_id)
     except AttackSearchBusy as error:
         raise HTTPException(status_code=429, detail=str(error)) from error
     except SquadFeedError as error:

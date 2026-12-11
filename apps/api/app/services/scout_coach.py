@@ -345,7 +345,8 @@ def _empty_recommendation(result: dict, grades: str | None = None) -> str:
 
 
 def answer(feed_id: str | None, context_key: str | None, message: str, conversation_key: str | None = None,
-           analysis_key: str | None = None, *, observation: Observation | None = None) -> dict:
+           analysis_key: str | None = None, *, observation: Observation | None = None,
+           tracking_id: str | None = None) -> dict:
     observation = observation or Observation()
     message, new_topic = split_new_topic(message)
     message = normalize_question(message)
@@ -356,10 +357,12 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     shop = shop_question(message)
     best_followup = conversation_key and not new_topic and shop_best_followup(message)
     budget_followup = conversation_key and not new_topic and shop_budget_followup(message)
-    if shop or (conversation_key and not new_topic and (reports_purchase(message) or shop_target_followup(message)
+    target_followup = conversation_key and not new_topic and shop_target_followup(message)
+    if shop or (conversation_key and not new_topic and (reports_purchase(message) or target_followup
                                                          or best_followup or budget_followup)):
         previous_shop = None if new_topic else _load(conversation_key).get('shop')
         if shop or (previous_shop and (reports_purchase(message) or previous_shop.get('target_bp')
+                                       or previous_shop.get('budget') and target_followup
                                        or best_followup and previous_shop.get('budget_best')
                                        or budget_followup and previous_shop.get('pending_exchange_cost'))):
             observation.intent = 'shop'
@@ -511,7 +514,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     last_upgrade = session.get('upgrade_settings') if followup == 'upgrade' else None
     original_comparison = session.get('compare_question')
     saved_cards = session.get('compare_cards')
-    grade = shared_grade_followup(message) if not clear_intent else None
+    grade = shared_grade_followup(message, has_comparison=bool(saved_cards)) if not clear_intent else None
     if clear_intent is None and original_comparison and not saved_cards and (refined := refine_comparison(original_comparison, message)):
         clear_intent, message = 'card_compare', refined
     if grade is not None and not (saved_cards and original_comparison):
@@ -594,7 +597,10 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             observation.outcome = 'clarification'
             return {**reply, 'answer': clarification}
         if conditions.get('all_colors') and conditions.get('color_ids') is None:
-            search = start_search(**{key: value for key, value in conditions.items() if key != 'all_colors'})
+            search_options = {key: value for key, value in conditions.items() if key != 'all_colors'}
+            if tracking_id:
+                search_options['tracking_id'] = tracking_id
+            search = start_search(**search_options)
             if search.get('status') == 'failed':
                 observation.outcome = 'error'
             elif search.get('status') == 'complete' and not search['result']['lineups']:

@@ -54,7 +54,9 @@ def team_color_question(message: str) -> bool:
     text = normalized(message)
     team = re.search(r'(?:팀컬러|팀캐미|팀케미).{0,14}(?:추천|골라|어디|뭐가좋|어디가좋|괜찮)', text)
     positional = _TEAM_CHOICE.search(text) and _POSITION_GROUP.search(message) and _TRAIT_MENTION.search(text)
-    return bool((team or _wing_team_question(text) or positional)
+    budget_traits = (_TOTAL_BUDGET.search(message) and _TRAIT_MENTION.search(text)
+                     and re.search(r'어디|어떤팀|팀추천|팀으로|맞[춰쳐]줘', text))
+    return bool((team or _wing_team_question(text) or positional or budget_traits)
                 and not re.search(r'특성팀컬러|강화팀컬러|훈련코치|유지|변경허용|적용조건', text))
 
 

@@ -6,7 +6,7 @@ import { revealSection } from "../../lib/revealSection";
 import { COACH_CHAT_NAME, COACH_QUESTION_SHARING } from "../../lib/uiConstants";
 import { trendChangePresentation } from "../../lib/comparisonInsights";
 import type { ComparableMetric } from "../../types/comparison";
-import { AttackLineupResults, AttackSearchProgress, waitForAttackSearch, type AttackResult, type AttackSearch } from "./AttackLineupScout";
+import { AttackLineupResults, AttackSearchProgress, trackAttackSearch, waitForAttackSearch, type AttackProgress, type AttackResult, type AttackSearch } from "./AttackLineupScout";
 import { canRelaxFeatureColor, CandidateCards, RecommendationScope, type Recommendation } from "./SquadScoutPanel";
 import { ScoutCardComparison, type CardComparisonResult } from "./ScoutCardComparison";
 import { ScoutAttackerRecommendation, type AttackerRecommendation } from "./ScoutAttackerRecommendation";
@@ -89,7 +89,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
   const [error, setError] = useState("");
   const [answerUpdate, setAnswerUpdate] = useState<AnswerUpdate>();
   const [conversation, setConversation] = useState<string>();
-  const [attackProgress, setAttackProgress] = useState<AttackSearch>();
+  const [attackProgress, setAttackProgress] = useState<AttackProgress>();
   const [replacement, setReplacement] = useState<{ initial?: string; context?: string }>();
   const activeContext = replacement && replacement.initial === selection?.context ? replacement.context : selection?.context;
 
@@ -117,13 +117,18 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
       setError("");
     }
     setBusy(true);
+    const tracker = new AbortController();
+    const teamQuestion = /팀\s*(?:컬러|[캐케]미|추천|어디|있)|구단\s*가치|공격진|전체\s*팀/i.test(message);
+    const trackingId = !update && teamQuestion ? globalThis.crypto?.randomUUID?.().replaceAll("-", "") : undefined;
+    if (trackingId) void trackAttackSearch(trackingId, setAttackProgress, tracker.signal);
     try {
       const reply = await requestApi<Reply>("/scout-coach", {
         method: "POST",
         body: JSON.stringify({ context: request?.context ?? (update ? undefined : draft.context ?? activeContext), feed_id: feedId,
           conversation: update ? original?.reply.conversation ?? undefined : conversation, analysis, message,
-          option_update: Boolean(update), share_question: COACH_QUESTION_SHARING && !update }),
+          option_update: Boolean(update), share_question: COACH_QUESTION_SHARING && !update, tracking_id: trackingId }),
       }, { timeoutMs: 115_000 });
+      tracker.abort();
       if (original) {
         const invalid = original.reply.shop_comparison ? reply.shop_comparison?.status !== "ready" : !reply.recommendation;
         if (invalid) throw new Error(reply.answer || "조건을 적용하지 못했어요. 잠시 후 다시 시도해 주세요.");
@@ -151,6 +156,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
       if (update) setAnswerUpdate({ ...update, error: message });
       else setError(message);
     } finally {
+      tracker.abort();
       setBusy(false);
       setPendingQuestion("");
       setAttackProgress(undefined);
@@ -209,7 +215,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
               {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && turn.reply.answer && <p>{turn.reply.answer}</p>}
               {turn.reply.attack && <AttackLineupResults result={turn.reply.attack} compact />}
               {turn.reply.attacker_recommendation && <ScoutAttackerRecommendation result={turn.reply.attacker_recommendation} />}
-              {turn.reply.attack_search && attackProgress?.id === turn.reply.attack_search.id && <AttackSearchProgress search={attackProgress} />}
+              {turn.reply.attack_search && turn === newest && attackProgress && <AttackSearchProgress search={attackProgress} />}
               {turn.reply.tactics && <ScoutTactics data={turn.reply.tactics} />}
               {turn.reply.formation_tactics && <FormationTactics plan={turn.reply.formation_tactics} />}
               {turn.reply.coach_tactics && <FormationTactics plan={turn.reply.coach_tactics} />}
@@ -249,7 +255,8 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         <p className={styles.question}>{pendingQuestion}</p>
         <div className={styles.answerLine}>
           <span className={styles.coachAvatar} aria-hidden="true">✦</span>
-          <p className={styles.pendingReply} role="status"><span aria-hidden="true" /> 답변을 준비하고 있어요</p>
+          {attackProgress ? <div className={styles.reply}><AttackSearchProgress search={attackProgress} /></div>
+            : <p className={styles.pendingReply} role="status"><span aria-hidden="true" /> 답변을 준비하고 있어요</p>}
         </div>
       </div>}
     </div>}
