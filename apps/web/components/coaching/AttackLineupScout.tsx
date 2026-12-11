@@ -42,7 +42,7 @@ export type AttackResult = {
   budget_target_percent?: number;
   wing_min_weak_foot?: number; wing_dual_traits?: boolean; crossing?: boolean; wing_pair_only?: boolean;
   slot_traits?: Record<string, { codes: number[]; match: "any" | "all" }>;
-  squad_budget_bp?: string; estimated_attack_budget?: boolean;
+  squad_budget_bp?: string; estimated_attack_budget?: boolean; price_checked_at?: string;
 };
 
 export type AttackSearch = { id: string; status: "searching" | "complete" | "failed"; checked: number; total: number | null;
@@ -161,6 +161,10 @@ function AttackPlayerTraits({ player, selected, load }: { player: Player; select
   </div>;
 }
 
+const priceCheckedTime = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "numeric", minute: "2-digit",
+});
+
 export function AttackLineupResults({ result, compact = false }: { result: AttackResult; compact?: boolean }) {
   const { lineups, checked } = result;
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
@@ -191,6 +195,9 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
       <h5>{wingPair ? "양쪽 윙이 맞는 팀컬러" : positional ? "포지션별 특성이 맞는 팀컬러" : "팀컬러별 공격진 추천"}</h5>
       <p>{wingPair ? "LW·RW 2명" : `${formation} · ${positional ? "비교 포지션" : "공격진"} ${count}명`} · {gradeRange} · 합산 예산 {priceText(result.budget_bp)}</p>
     </div>}
+    {result.price_checked_at && <p className={styles.note}>시세 확인 · <time dateTime={result.price_checked_at}>
+      {priceCheckedTime.format(new Date(result.price_checked_at))}
+    </time></p>}
     {positional && <p className={styles.note}>{slotRules.map(([slot, rule]) => `${slot} ${ruleLabel(rule)}`).join(" · ")}</p>}
     {!!restrictions && <p className={styles.note}>{restrictions}</p>}
     {result.squad_budget_bp && <p className={styles.note}>

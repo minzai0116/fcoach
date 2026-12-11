@@ -4,14 +4,16 @@ from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from itertools import chain, groupby
-from time import perf_counter, thread_time
+from time import perf_counter, thread_time, time
 
-from app.services.attack_market import market_profile, read_snapshot
+from app.services.attack_market import PRICE_TTL, PRICE_WORKERS, market_profile, read_snapshot, read_trait_index
 from app.services.attack_timing import measure, profile_attack, submit_profiled
+from app.services.card_catalog import GRADE_OVR
 from app.services.feed_features import GOLD_TRAIT_CODES, labels
 from app.services.player_datacenter import (
-    DatacenterError, affiliation_colors, attack_card_batch, attack_cards, attack_ranker_counts, attack_ranker_pick_rates, card_ability,
+    ATTACK_CACHE_TTL, DatacenterError, affiliation_colors, attack_card_batch, attack_cards, attack_ranker_counts, attack_ranker_pick_rates, card_ability,
     is_recruitable_card, popular_team_colors,
 )
 from app.services.scout_price import format_bp
@@ -25,8 +27,6 @@ FOCUS = {'both': None, 'speed': SPEED, 'hearts': HEARTS}
 DEFAULT_TRAITS = (SPEED, HEARTS)
 _KEEPER_TRAITS = {19, 20, 21, 23, 43, 48, 49, 57, 60, 68}
 ATTACK_TRAITS = frozenset(map(int, labels()['traits'])) - _KEEPER_TRAITS
-# Official cumulative enhancement OVR, with growth and team colors excluded from the lookup.
-GRADE_OVR = {8: 15, 9: 17, 10: 19, 11: 21}
 _MIN_ATTACK_OVR = 120
 _MIN_VALUE_OVR = 125
 _TARGET_BUDGET_PERCENT = 70
@@ -53,7 +53,7 @@ FORMATIONS = {
 SEARCH_SLOTS = {**FORMATIONS, WING_PAIR_SCOPE: {slot: _FRONT_THREE[slot] for slot in ('LW', 'RW')}}
 # Team jobs can wait for data without occupying a worker in the shared request pool.
 _team_pool = ThreadPoolExecutor(max_workers=24)
-_card_pool = ThreadPoolExecutor(max_workers=20)
+_card_pool = ThreadPoolExecutor(max_workers=PRICE_WORKERS)
 
 
 @dataclass(frozen=True)
@@ -293,13 +293,16 @@ def _search_queries(slots, requirements, traits):
 
 
 def _scan_team(color_id, grade, max_grade, budget, slots, traits, preferred, allow_11_fallback, wide,
-               wing_min_weak_foot=0, wing_dual_traits=False, *, requirements=None, queries=None):
+               wing_min_weak_foot=0, wing_dual_traits=False, *, requirements=None, queries=None, indexed_traits=None):
     requirements = requirements or {}
     base_keys, trait_keys = queries or _search_queries(slots, requirements, traits)
     pages = [submit_profiled(_card_pool, attack_cards, color_id, grade, positions, trait) for positions, trait in base_keys]
     base = {'cards': [], 'limit_reached': False}
+    price_times = []
+    legacy_checked_at = int(time()) - ATTACK_CACHE_TTL
     for query in pages:
         page = query.result()
+        price_times.append(page.get('price_checked_at', legacy_checked_at))
         base['cards'].extend(page['cards'])
         base['limit_reached'] |= bool(page.get('limit_reached'))
     limit_reached = bool(base.get('limit_reached'))
@@ -325,17 +328,26 @@ def _scan_team(color_id, grade, max_grade, budget, slots, traits, preferred, all
     priced_roles = {role for card, prices in affordable.values() for role, overall in card['positions'].items()
                     if overall + GRADE_OVR[prices[-1][0]] - GRADE_OVR[grade] >= _MIN_ATTACK_OVR}
     if not limit_reached and any(not priced_roles.intersection(roles) for roles in slots.values()):
-        return sum(len(prices) for _, prices in affordable.values()), None, None, None, None, limit_reached, False
+        return (sum(len(prices) for _, prices in affordable.values()), None, None, None, None, limit_reached, False,
+                min(price_times, default=None))
     # When one attachment covers each requirement, origins do not affect eligibility or ranking.
     attachable = (all(rule['match'] == 'any' and GOLD_TRAIT_CODES.intersection(rule['codes']) for rule in requirements.values())
                   if requirements else len(traits) == 1 and traits[0] in GOLD_TRAIT_CODES)
     defer_traits = wide and not limit_reached and attachable
+    intrinsic = {}
+    if not defer_traits and not limit_reached and indexed_traits and indexed_traits[0] == {card['sp_id'] for card in base['cards']}:
+        for trait, card_ids in indexed_traits[1].items():
+            with measure('catalog_trait_page'):
+                for card_id in card_ids:
+                    if card_id in affordable:
+                        intrinsic.setdefault(card_id, set()).add(trait)
+        trait_keys = ()
     queries = {} if defer_traits else {
         trait: submit_profiled(_card_pool, attack_cards, color_id, grade, positions, trait) for positions, trait in trait_keys
     }
-    intrinsic = {}
     for trait, query in queries.items():
         page = query.result()
+        price_times.append(page.get('price_checked_at', legacy_checked_at))
         limit_reached = limit_reached or bool(page.get('limit_reached'))
         for card in page['cards']:
             card_id = card['sp_id']
@@ -390,7 +402,7 @@ def _scan_team(color_id, grade, max_grade, budget, slots, traits, preferred, all
             if variant and variant[0][:4] == result[0][:4]:
                 value = variant
                 break
-    return len(eligible), result, upgrade, budget_upgrade, value, limit_reached, defer_traits
+    return len(eligible), result, upgrade, budget_upgrade, value, limit_reached, defer_traits, min(price_times, default=None)
 
 
 def _weak_foot(card: dict) -> int:
@@ -551,30 +563,38 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     profile = market_profile(formation, grade, traits) if wide and allow_market_snapshot and not rules else None
     market = None
     market_profile_used = None
+    static_traits = {}
+    price_times = []
     if profile:
         with measure('market_snapshot_read'):
             market = read_snapshot(profile, list(index))
-            if market is None and profile.traits:
-                profile = profile.base()
-                market = read_snapshot(profile, list(index))
+            if market:
+                market_profile_used = profile.key
+            elif profile.traits:
+                market = read_snapshot(profile.base(), list(index))
+                if market:
+                    market_profile_used = profile.base().key
+                static_traits = read_trait_index(profile)
         if market:
-            market_profile_used = profile.key
+            price_times.append(market[1] - PRICE_TTL)
     prepared = market[0] if market else None
     with attack_card_batch([(color_id, grade, roles, trait) for color_id in ids for roles, trait in (*base_keys, *trait_keys)],
                            prepared=prepared):
         pending = {
             submit_profiled(_team_pool, _scan_team, color_id, grade, max_grade, budget, slots, traits, preferred,
                             allow_11_fallback, wide, wing_min_weak_foot, wing_dual_traits,
-                            requirements=rules, queries=(base_keys, trait_keys)): color_id
+                            requirements=rules, queries=(base_keys, trait_keys), indexed_traits=static_traits.get(color_id)): color_id
             for color_id in ids
         }
         for future in as_completed(pending):
             color = index[pending[future]]
             try:
-                card_count, result, upgrade, budget_upgrade, value, limit_reached, defer_traits = future.result()
+                card_count, result, upgrade, budget_upgrade, value, limit_reached, defer_traits, checked_at = future.result()
             except DatacenterError:
                 checked_by_id[color['id']] = {**color, 'status': 'unavailable'}
             else:
+                if checked_at:
+                    price_times.append(checked_at)
                 checked_by_id[color['id']] = {**color, 'status': 'matched' if result else 'no_lineup', 'cards': card_count,
                                               'limit_reached': limit_reached}
                 if defer_traits:
@@ -651,7 +671,9 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     timings = {'catalog': round((catalog_ready - started) * 1000),
                'combinations': round((combinations_ready - catalog_ready) * 1000),
                'ranker_and_traits': round((perf_counter() - combinations_ready) * 1000)}
-    return {'timings_ms': timings, **({'market_expires_at': market[1], 'market_profile': market_profile_used} if market else {}),
+    return {'timings_ms': timings,
+            **({'price_checked_at': datetime.fromtimestamp(min(price_times), timezone.utc).isoformat()} if price_times else {}),
+            **({'market_expires_at': market[1], 'market_profile': market_profile_used} if market else {}),
             'lineups': lineups, 'value_lineups': value_lineups, 'checked': checked, 'grade': grade, 'max_grade': max_grade, 'focus': focus,
             'traits': [{'code': trait, 'label': labels()['traits'][str(trait)]} for trait in traits],
             'preferred_trait': preferred, 'pick_scope': pick_scope, 'budget_bp': str(budget),

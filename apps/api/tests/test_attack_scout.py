@@ -292,13 +292,14 @@ class AttackScoutTest(unittest.TestCase):
         </div>"""
         with (patch.object(player_datacenter._cache, 'get_json', return_value=None) as lookup,
               patch.object(player_datacenter._cache, 'set_json'),
+              patch.object(player_datacenter, 'time', return_value=1700000000),
               patch.object(player_datacenter, '_markup', side_effect=[markup, '<div class="tr empty">검색 결과가 없습니다.</div>'])):
             rows = player_datacenter.attack_cards(1001, 8, ('ST',), None)['cards']
             empty = player_datacenter.attack_cards(1001, 8, ('ST',), scout.HEARTS)
         self.assertEqual(rows[0]['positions'], {'ST': 130})
         self.assertEqual(rows[0]['grade_prices'], {'8': '100000'})
         self.assertEqual(rows[0]['feet']['dominant_foot'], 'R')
-        self.assertEqual(empty, {'cards': [], 'limit_reached': False})
+        self.assertEqual(empty, {'cards': [], 'limit_reached': False, 'price_checked_at': 1700000000})
         self.assertEqual(lookup.call_count, 2)
 
     def test_new_trait_slot_adds_only_one_and_prioritizes_missing_trait(self):

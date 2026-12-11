@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-from app.services import attack_market as market, attack_search, player_datacenter
+from app.services import attack_market as market, attack_search, card_catalog, player_datacenter
 
 
 class AttackMarketTest(unittest.TestCase):
@@ -50,12 +50,12 @@ class AttackMarketTest(unittest.TestCase):
         with (patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=1110),
               patch.object(player_datacenter, '_fetch_attack_cards') as fetch):
             prepared, expires = market.read_snapshot(profile, team_ids)
-            self.assertEqual(expires, 1300)
+            self.assertEqual(expires, 8200)
             with player_datacenter.attack_card_batch([], prepared=prepared):
                 self.assertEqual(player_datacenter.attack_cards(*query), page(*query))
             fetch.assert_not_called()
             self.assertIsNone(market.read_snapshot(profile, [2]))
-        with patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=1290):
+        with patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=8190):
             self.assertIsNone(market.read_snapshot(profile, team_ids))
 
     def test_result_cache_cannot_outlive_the_market_snapshot(self):
@@ -69,6 +69,52 @@ class AttackMarketTest(unittest.TestCase):
             job = attack_search.start_search(budget=100)
             self.assertEqual(job['status'], 'complete')
             self.assertEqual(write.call_args.kwargs['ttl_sec'], 10)
+
+    def test_complete_hot_search_reuses_the_result_until_price_version_changes(self):
+        cache = attack_search.CacheClient()
+        profile = market.market_profile('4-2-2-2', 8)
+        result = {'market_expires_at': 8200, 'market_profile': profile.key,
+                  'checked': [{'status': 'matched'}]}
+        with (patch.dict(os.environ, {'VERCEL': '1', 'HABIT_LAB_REQUIRE_SHARED_COACH_STATE': '0'}),
+              patch.object(attack_search, '_cache', cache),
+              patch.object(attack_search, 'time', return_value=1010),
+              patch.object(attack_search, 'record_interest'),
+              patch.object(attack_search, 'snapshot_versions', return_value=(1000, 0)) as versions,
+              patch.object(attack_search, 'recommend_attack', return_value=result) as recommend,
+              patch.object(cache, 'set_json', wraps=cache.set_json) as write):
+            first = attack_search.start_search(budget=100)
+            self.assertEqual(write.call_args.kwargs['ttl_sec'], 7190)
+            self.assertEqual(attack_search.start_search(budget=100)['id'], first['id'])
+            versions.return_value = (1005, 0)
+            self.assertNotEqual(attack_search.start_search(budget=100)['id'], first['id'])
+            self.assertEqual(recommend.call_count, 2)
+
+    def test_trait_index_requires_complete_pages_and_preserves_card_rows(self):
+        profile = market.market_profile('4-2-2-2', 8, [52])
+        card = {'sp_id': 20, 'bp': '100'}
+        base = {'cards': [card], 'limit_reached': False}
+        data = {'colors': [1, 2, 3], 'pages': [
+            base, base, base, {**base, 'limit_reached': True},
+            base, {**base, 'cards': [{**card, 'bp': '101'}]},
+        ]}
+        self.assertEqual(market._trait_index(profile, data), {'1': [[20], {'52': [20]}]})
+
+    def test_published_ability_keeps_traits_and_applies_native_grade_bonuses(self):
+        base = {'overall': 120, 'salary': 25, 'attributes': {'골 결정력': 121}, 'positions': {'ST': 122},
+                'summary': [{'label': '슈팅', 'value': 123}], 'color_ids': [16],
+                'intrinsic_traits': [{'code': 55, 'label': '두 개의 심장'}]}
+        cache = Mock(redis_enabled=True, get_json=Mock(return_value={'checked_at': 1700000000, 'ability': base}))
+        with (patch.object(card_catalog, '_cache', cache), patch.object(card_catalog, 'time', return_value=1700000500),
+              patch.object(player_datacenter._cache, 'get_json', return_value=None),
+              patch.object(player_datacenter, '_page') as request):
+            ability = player_datacenter.card_ability(500000001, 11)
+            request.assert_not_called()
+        self.assertEqual(ability['overall'], 141)
+        self.assertEqual(ability['attributes'], {'골 결정력': 142})
+        self.assertEqual(ability['positions'], {'ST': 143})
+        self.assertEqual(ability['summary'][0]['value'], 144)
+        self.assertEqual(ability['color_ids'], [16, 10001, 10002, 10003, 10004])
+        self.assertEqual(ability['intrinsic_traits'], base['intrinsic_traits'])
 
     def test_base_snapshot_loads_only_missing_trait_pages_from_redis(self):
         profile = market.market_profile('4-2-2-2', 8, [52])

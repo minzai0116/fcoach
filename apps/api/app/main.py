@@ -55,7 +55,7 @@ from app.services.scout_notices import MAX_PUBLICATION_BYTES as MAX_PATCH_PUBLIC
 from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
 from app.services.attack_search import AttackSearchBusy, get_search, get_tracked_search, start_search
-from app.services import attack_market
+from app.services import attack_market, card_catalog
 from app.services.ranker_source import ensure_official_rankers, fetch_official_rankers, list_official_rankers
 from app.services.ranker_benchmark import MAX_RANKER_PUBLICATION_BYTES, publish_ranker_benchmark
 
@@ -679,6 +679,19 @@ async def receive_attack_market(request: Request, profile: str, issued_at: int,
     if not published:
         raise HTTPException(status_code=409, detail='Attack market refresh is no longer active.')
     return Response(status_code=204)
+
+
+@app.post('/internal/attack-market/cards', include_in_schema=False)
+async def receive_attack_card_catalog(request: Request, authorization: str | None = Header(default=None)) -> dict:
+    body = await _publication_body(request, authorization, 'HABIT_LAB_ATTACK_MARKET_PUBLISH_KEY',
+                                   card_catalog.MAX_PUBLICATION_BYTES)
+    try:
+        published = await run_in_threadpool(card_catalog.publish_cards, json.loads(body))
+    except (ValueError, UnicodeError) as error:
+        raise HTTPException(status_code=400, detail='Invalid card catalog batch.') from error
+    if published is None:
+        raise HTTPException(status_code=503, detail='Card catalog is currently unavailable.')
+    return {'published': published}
 
 
 @app.post('/internal/scout-shop/snapshot', include_in_schema=False, status_code=204)

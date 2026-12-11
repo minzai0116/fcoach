@@ -6,7 +6,7 @@ import os
 from time import monotonic, time
 from uuid import uuid4
 
-from app.services.attack_market import market_profile, record_interest
+from app.services.attack_market import PRICE_TTL, market_profile, record_interest, snapshot_versions
 from app.services.attack_scout import DEFAULT_FORMATION, recommend_attack
 from app.services.cache import CacheClient, shared_coach_state_required
 from app.services.player_datacenter import DatacenterError
@@ -54,15 +54,16 @@ def _matching_job(signature: str) -> dict | None:
 
 
 def start_search(*, tracking_id: str | None = None, **settings) -> dict:
-    digest = sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
-    signature = f'attack-search:v7:settings:{digest}'
+    profile = (market_profile(settings.get('formation', DEFAULT_FORMATION), settings.get('grade', 8),
+                              settings.get('trait_codes')) if not settings.get('slot_traits') else None)
+    versions = snapshot_versions(profile)
+    digest = sha256(json.dumps([settings, versions], sort_keys=True).encode()).hexdigest()
+    signature = f'attack-search:v8:settings:{digest}'
 
     def track(job):
         if tracking_id is not None and job['status'] == 'searching':
             _cache.set_json(_tracking_key(tracking_id), job['id'], ttl_sec=_JOB_TTL)
-        profile = market_profile(settings.get('formation', DEFAULT_FORMATION), settings.get('grade', 8),
-                                 settings.get('trait_codes'))
-        if profile is not None and not settings.get('slot_traits'):
+        if profile:
             record_interest(profile)
         return job
 
@@ -103,10 +104,16 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
             result = recommend_attack(**settings, all_colors=True, progress=progress)
             ttl = _JOB_TTL
             if (expires := result.get('market_expires_at')) is not None:
-                ttl = min(_JOB_TTL, int(expires - time()))
+                full_snapshot = (profile and versions and versions[0] == expires - PRICE_TTL
+                                 and result.get('market_profile') == profile.key
+                                 and result.get('checked')
+                                 and all(team['status'] != 'unavailable' for team in result.get('checked', ())))
+                remaining = int(expires - time())
+                ttl = remaining if full_snapshot else min(_JOB_TTL, remaining)
                 if ttl <= 0:
                     result = recommend_attack(**settings, all_colors=True, progress=progress, allow_market_snapshot=False)
                     ttl = _JOB_TTL
+            _cache.set_json(signature, search_id, ttl_sec=ttl)
             update(status='complete', result=result, ttl_sec=ttl)
         except (DatacenterError, ValueError) as error:
             update(status='failed', error=str(error))

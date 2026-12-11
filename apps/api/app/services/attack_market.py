@@ -12,14 +12,16 @@ from uuid import uuid4
 import zlib
 
 from app.services.cache import CacheClient
+from app.services.card_catalog import catalog_expires_at
 from app.services.player_datacenter import DatacenterError, _attack_card_key, _fetch_attack_cards, affiliation_colors
 
 
 MAX_PUBLICATION_BYTES = 3_500_000
 _MAX_DECOMPRESSED = 32_000_000
-_PRICE_TTL = 300
+PRICE_TTL = 2 * 3600
+PRICE_WORKERS = 32
 _MIN_LIFE = 15
-# Leave time for the minute-by-minute Mac poll and a full source refresh inside the price TTL.
+# Leave time for the Mac to collect and publish a snapshot.
 _INTERVAL = 165
 _DAILY_LIMIT = 16
 _DAILY_READ_BYTES = 80_000_000
@@ -57,6 +59,7 @@ _PUBLISH = """
 local ttl = tonumber(ARGV[2]) - tonumber(redis.call('TIME')[1])
 if redis.call('GET', KEYS[1]) ~= ARGV[1] or ttl <= 0 then return 0 end
 redis.call('SET', KEYS[2], ARGV[3], 'EX', ttl)
+redis.call('SET', KEYS[3], ARGV[4], 'EX', ttl)
 redis.call('DEL', KEYS[1])
 return 1
 """
@@ -116,6 +119,59 @@ def _snapshot(profile: MarketProfile) -> str:
     return f'{_PREFIX}snapshot:{profile.key}'
 
 
+def _version(profile: MarketProfile) -> str:
+    return f'{_PREFIX}version:{profile.key}'
+
+
+def snapshot_versions(profile: MarketProfile | None) -> tuple[int, ...]:
+    if not profile:
+        return ()
+    keys = [_version(profile)]
+    if profile.traits:
+        keys.append(_version(profile.base()))
+    values = _cache.get_many_json(keys)
+    return tuple(values.get(key, 0) for key in keys)
+
+
+def _trait_index_key(profile: MarketProfile) -> str:
+    return f'{_PREFIX}traits:{profile.key}'
+
+
+def _trait_index(profile: MarketProfile, data: dict) -> dict:
+    teams = {}
+    stride = len(profile.traits) + 1
+    for offset, color in enumerate(data['colors']):
+        base, *filtered = data['pages'][offset * stride:(offset + 1) * stride]
+        if base['limit_reached'] or any(page['limit_reached'] for page in filtered):
+            continue
+        members = {card['sp_id']: card for card in base['cards']}
+        if len(members) != len(base['cards']):
+            continue
+        codes = {}
+        for trait, page in zip(profile.traits, filtered):
+            ids = [card['sp_id'] for card in page['cards']]
+            if any(card != members.get(card['sp_id']) for card in page['cards']):
+                break
+            codes[str(trait)] = ids
+        else:
+            teams[str(color)] = [sorted(members), codes]
+    return teams
+
+
+def read_trait_index(profile: MarketProfile) -> dict:
+    if not profile.traits:
+        return {}
+    blob = _cache.get_json(_trait_index_key(profile))
+    if not isinstance(blob, str):
+        return {}
+    try:
+        data = json.loads(zlib.decompress(b64decode(blob)))
+        return {int(team): (frozenset(ids), {int(code): tuple(matches) for code, matches in codes.items()})
+                for team, (ids, codes) in data.items()}
+    except (AttributeError, TypeError, ValueError, zlib.error):
+        return {}
+
+
 def _day(now: int) -> str:
     return datetime.fromtimestamp(now, timezone.utc).date().isoformat()
 
@@ -164,7 +220,7 @@ def claim_refresh() -> dict | None:
 def collect_snapshot(profile: MarketProfile, issued_at: int) -> tuple[str, int]:
     # The same filter and parser are used for foreground searches. Abandon partial snapshots.
     colors = sorted(color['id'] for color in affiliation_colors())
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
         pages = list(pool.map(lambda query: _fetch_attack_cards(*query), profile.queries(colors)))
     data = {'colors': colors, 'pages': pages, 'issued_at': issued_at}
     payload = json.dumps(data, separators=(',', ':'), ensure_ascii=False).encode()
@@ -191,11 +247,15 @@ def _unpack(packed: str) -> dict:
     return data
 
 
+def snapshot_card_candidates(packed: str) -> Counter:
+    return Counter(card['sp_id'] for page in _unpack(packed)['pages'] for card in page['cards'])
+
+
 def publish_snapshot(profile: MarketProfile, issued_at: int, token: str, packed: str) -> bool:
     ticket = f'{profile.key}|{issued_at}|{token}'
     if _cache.get_json(_PENDING) != ticket:
         return False
-    expires = issued_at + _PRICE_TTL
+    expires = issued_at + PRICE_TTL
     if expires - time() < _MIN_LIFE:
         return False
     data = _unpack(packed)
@@ -203,10 +263,20 @@ def publish_snapshot(profile: MarketProfile, issued_at: int, token: str, packed:
     if (data['issued_at'] != issued_at or data['colors'] != colors
             or len(data['pages']) != len(colors) * (len(profile.traits) + 1)
             or not all(isinstance(page, dict) and isinstance(page.get('cards'), list)
-                       and isinstance(page.get('limit_reached'), bool) for page in data['pages'])):
+                       and isinstance(page.get('limit_reached'), bool)
+                       and all(isinstance(card, dict) and type(card.get('sp_id')) is int for card in page['cards'])
+                       for page in data['pages'])):
         raise ValueError('Incomplete attack market snapshot')
-    return _cache.run_script(_PUBLISH, [_PENDING, _snapshot(profile)], json.dumps(ticket), expires,
-                             json.dumps(packed)) == 1
+    accepted = _cache.run_script(_PUBLISH, [_PENDING, _snapshot(profile), _version(profile)], json.dumps(ticket), expires,
+                                 json.dumps(packed), issued_at) == 1
+    if accepted and profile.traits:
+        teams = _trait_index(profile, data)
+        if teams:
+            packed_index = b64encode(zlib.compress(json.dumps(teams, separators=(',', ':')).encode())).decode('ascii')
+            ttl = min(86400, catalog_expires_at(issued_at) - int(time()))
+            if ttl > 0:
+                _cache.set_json(_trait_index_key(profile), packed_index, ttl_sec=ttl)
+    return accepted
 
 
 def read_snapshot(profile: MarketProfile, color_ids: list[int]) -> tuple[dict, int] | None:
@@ -218,7 +288,7 @@ def read_snapshot(profile: MarketProfile, color_ids: list[int]) -> tuple[dict, i
         data = _unpack(json.loads(raw))
     except (ValueError, TypeError):
         return None
-    expires = data['issued_at'] + _PRICE_TTL
+    expires = data['issued_at'] + PRICE_TTL
     queries = profile.queries(color_ids)
     if (expires - time() < _MIN_LIFE or data['colors'] != sorted(color_ids)
             or len(data['pages']) != len(queries)):

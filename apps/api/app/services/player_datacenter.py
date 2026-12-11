@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from math import ceil
 from threading import Lock, local
-from time import monotonic, thread_time
+from time import monotonic, thread_time, time
 from urllib.parse import parse_qs, urlsplit
 
 import requests
@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup, SoupStrainer
 from lxml import etree, html
 
 from app.services.cache import CacheClient
+from app.services.card_catalog import published_ability
 from app.services.attack_timing import measure, submit_profiled
 from app.services.feed_features import GOLD_TRAIT_CODES, feature, labels
 
@@ -43,7 +44,7 @@ _attack_load_lock = Lock()
 _attack_loads: dict[str, Future] = {}
 _attack_cache_pool = ThreadPoolExecutor(max_workers=4)
 _attack_batch = ContextVar('attack_card_batch', default=None)
-_ATTACK_CACHE_TTL = 300
+ATTACK_CACHE_TTL = 300
 _ATTACK_CACHE_BATCH_SIZE = 16
 _ATTACK_CACHE_ENCODING = 'z1:'
 _ATTACK_ROWS = etree.XPath('//div[@class="tr"][.//input[starts-with(@name,"Strong")]]')
@@ -142,7 +143,7 @@ def _card_traits(page) -> list[dict]:
     return list(traits.values())
 
 
-def card_ability(sp_id: int, grade: int, setup: dict | None = None) -> dict:
+def card_ability(sp_id: int, grade: int, setup: dict | None = None, *, fresh: bool = False) -> dict:
     colors = setup['colors'] if setup else {}
     affiliation, enhance, special = (colors.get(name, {}) for name in ('affiliation', 'enhance', 'feature'))
     modifiers = {'n1Grow': setup['adaptation'] if setup else 0,
@@ -151,8 +152,11 @@ def card_ability(sp_id: int, grade: int, setup: dict | None = None) -> dict:
                  'n4TeamColorId_Feature': special.get('id', 0)}
     modifier_key = ':'.join(str(value) for value in modifiers.values())
     key = f'squad-scout:ability:v7:{sp_id}:{grade}:{modifier_key}'
-    if (cached := _cache.get_json(key)) is not None:
-        return cached
+    if not fresh:
+        if (cached := _cache.get_json(key)) is not None:
+            return cached
+        if setup is None and (published := published_ability(sp_id, grade)) is not None:
+            return published
     page = _page('/datacenter/PlayerAbility', {'spid': sp_id, 'n1Strong': grade, **modifiers})
     name = _text(page, '.nameWrap .name')
     salary = _number(_text(page, '.playerCardInfoSide .pay'))
@@ -178,7 +182,8 @@ def card_ability(sp_id: int, grade: int, setup: dict | None = None) -> dict:
               'season_code': _season_code(season),
               'color_ids': sorted({color for link in page.select('.selector_item[data-no]')
                                    if (color := _number(link.get('data-no')))})}
-    _cache.set_json(key, result, ttl_sec=6 * 3600)
+    if not fresh:
+        _cache.set_json(key, result, ttl_sec=6 * 3600)
     return result
 
 
@@ -296,7 +301,7 @@ class _AttackCardBatch:
 
     def store(self, key: str, data: dict) -> None:
         with self.lock:
-            self.pending[key] = (data, monotonic() + _ATTACK_CACHE_TTL)
+            self.pending[key] = (data, monotonic() + ATTACK_CACHE_TTL)
             if len(self.pending) >= _ATTACK_CACHE_BATCH_SIZE:
                 self._queue_write()
 
@@ -354,7 +359,7 @@ def attack_cards(color: int, grade: int, positions: tuple[str, ...], required_tr
                 query = (*query, season)
             result = _fetch_attack_cards(*query)
             if batch is None:
-                _cache.set_json(key, _pack_attack_page(result), ttl_sec=_ATTACK_CACHE_TTL)
+                _cache.set_json(key, _pack_attack_page(result), ttl_sec=ATTACK_CACHE_TTL)
             else:
                 batch.store(key, result)
         future.set_result(result)
@@ -369,13 +374,14 @@ def attack_cards(color: int, grade: int, positions: tuple[str, ...], required_tr
 
 def _fetch_attack_cards(color: int, grade: int, positions: tuple[str, ...], required_trait: int | None, season: int | None = None) -> dict:
     filters = ','.join(str(POSITIONS.index(position)) for position in positions)
+    checked_at = int(time())
     markup = _markup('/datacenter/PlayerList', {
         'n4PageNo': 1, 'n1Strong': grade, 'n1Grow': 0, 'n1TeamColor': 0, 'strPosition': f',{filters},',
         'teamcolorid': color,
         **({'strSeason': f',{season},'} if season is not None else {}),
         **({'strTrait1': labels()['traits'][str(required_trait)]} if required_trait is not None else {}),
     })
-    return _parse_attack_cards(markup, grade, positions)
+    return {**_parse_attack_cards(markup, grade, positions), 'price_checked_at': checked_at}
 
 
 @measure('card_parse_cpu', thread_time)
