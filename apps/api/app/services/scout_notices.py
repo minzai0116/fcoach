@@ -276,15 +276,6 @@ def gameplay_announcement(message: str, *, today: date | None = None) -> dict | 
         return {'answer': '12월 10일에 감독모드의 2개의 심장 게이지 색상 오류가 수정됐어요. '
                           '넥슨에 따르면 특성 효과는 정상 적용됐고, 체력 게이지의 민트색 표시에서 오류가 있었어요.',
                 'sources': [{'title': '넥슨 12월 10일 수정 완료 안내', 'url': _notice_url(2729)}]}
-    if short_trait := re.fullmatch(r'(?:요즘|이번|오늘)?(체이서|프레데터|(?:gk)?공중볼장악)'
-                                   r'(?:은|는|이|가)?(?:어때|좋아|쓸만해|써볼만해|뭐야)(?:요)?', text):
-        if (today or datetime.now(ZoneInfo('Asia/Seoul')).date()) >= _DECEMBER_DAY:
-            code = TRAIT_NAMES[short_trait[1]]
-            notices = retrieve_notices({code})
-            effect = ' 체이서는 공을 잃은 직후 자기 골문 쪽으로 질주해 수비에 복귀할 때 활용하는 특성이에요.' if code == 54 else ''
-            if effect:
-                notices.append({'title': '넥슨 신규 특성 안내', 'url': _notice_url(5440)})
-            return {'answer': f'12월 10일 PC 변경 · {trait_name(code)}\n{PASSAGES[code][1]}{effect}', 'sources': notices}
     receiver_question = (_PASS_RECEIVER.search(text) and (day or _PATCH_ACTION.search(text)
                          or re.search(r'뭐가|어떻|어때|왜|바뀌|달라|됐|되었', text))
                          and not re.search(r'내(?:경기|패스)|경기기록', text))

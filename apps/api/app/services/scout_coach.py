@@ -27,8 +27,8 @@ from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
 from app.services.scout_price import format_bp
-from app.services.scout_traits import (advise_trait, defensive_trait_advice, defensive_trait_comparison,
-                                       second_heart_answer, trait_addition_question)
+from app.services.scout_traits import (advise_trait, defensive_trait_advice, trait_addition_question,
+                                       trait_question_answer)
 from app.services.scout_tactics import (
     compare_formations, crossing_feed_settings, crossing_tactic_question, crossing_tactics, recommend_tactics,
     tactic_question, tactic_style_request,
@@ -380,6 +380,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if announcement := gameplay_announcement(message):
         observation.intent = 'patch'
         return {**base, **announcement}
+    if trait_help := trait_question_answer(message):
+        observation.intent = 'trait_advice'
+        return {**base, **trait_help}
     session = {} if new_topic else _load(conversation_key)
     if settings := market_watch(message, session.get('market_watch')):
         return {**base, **market_watch_answer(settings), 'conversation': _store({'market_watch': settings})}
@@ -396,8 +399,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         if clarify:
             observation.outcome = 'clarification'
         return {**base, **result}
-    if trait_help := (second_heart_answer(message) or defensive_trait_comparison(message)
-                      or defensive_trait_advice(message)):
+    if trait_help := defensive_trait_advice(message):
         observation.intent = 'trait_advice'
         return {**base, **trait_help}
     if style_request := tactic_style_request(message):
