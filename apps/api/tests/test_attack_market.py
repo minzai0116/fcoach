@@ -8,7 +8,7 @@ from app.services import attack_market as market, attack_search, card_catalog, p
 
 class AttackMarketTest(unittest.TestCase):
     def test_hot_profile_is_claimed_by_recent_counts(self):
-        cache = Mock()
+        cache = Mock(get_many_json=Mock(return_value={}))
         cache.run_script.side_effect = [[['4-2-2-2:8:52,65', '2'], ['4-1-2-3:8:55,63', '3']], 1]
         with patch.object(market, '_cache', cache):
             self.assertEqual(market.claim_refresh()['profile'], '4-1-2-3:8:55,63')
@@ -17,21 +17,33 @@ class AttackMarketTest(unittest.TestCase):
             self.assertIsNone(market.claim_refresh())
 
     def test_separate_trait_searches_can_trigger_a_shared_base_refresh(self):
-        cache = Mock()
+        cache = Mock(get_many_json=Mock(return_value={}))
         cache.run_script.side_effect = [[['4-2-2-2:8:52,65', '1', '4-2-2-2:8:55,63', '1', '4-2-2-2:9:55,63', '1']], 1]
         with patch.object(market, '_cache', cache):
             self.assertEqual(market.claim_refresh()['profile'], '4-2-2-2:8:')
 
     def test_hourly_claim_keeps_a_full_hot_profile_when_it_can_replace_more_queries(self):
         rows = [['4-2-2-2:8:55,63', '3', '4-2-2-2:8:52,65', '2']]
-        cache = Mock()
+        cache = Mock(get_many_json=Mock(return_value={}))
         cache.run_script.side_effect = [rows, 1]
         with patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=7201):
             claim = market.claim_refresh()
         self.assertEqual(claim['profile'], '4-2-2-2:8:55,63')
         keys = cache.run_script.call_args_list[0].args[1]
-        self.assertIn(market._bucket((7201 - 3600) // market._BUCKET_SECONDS), keys)
+        self.assertIn(market._bucket((7201 - market.PRICE_TTL) // market._BUCKET_SECONDS), keys)
         self.assertIn(market._DAILY_LIMIT, cache.run_script.call_args.args)
+
+    def test_hourly_claim_prefers_a_missing_hot_formation_and_skips_fresh_snapshots(self):
+        standard = market.market_profile('4-2-2-2', 8)
+        crossing = market.market_profile('4-2-2-1-1', 8)
+        rows = [[standard.key, '9', crossing.key, '3']]
+        cache = Mock()
+        cache.run_script.side_effect = [rows, 1, rows]
+        cache.get_many_json.side_effect = [{market._version(standard): 9500},
+                                           {market._version(standard): 9500, market._version(crossing): 9900}]
+        with patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=10000):
+            self.assertEqual(market.claim_refresh()['profile'], crossing.key)
+            self.assertIsNone(market.claim_refresh())
 
     def test_snapshot_reuses_exact_pages_only_for_the_complete_fresh_catalog(self):
         profile = market.market_profile('4-2-2-2', 8, [65, 52])
@@ -73,7 +85,7 @@ class AttackMarketTest(unittest.TestCase):
     def test_complete_hot_search_reuses_the_result_until_price_version_changes(self):
         cache = attack_search.CacheClient()
         profile = market.market_profile('4-2-2-2', 8)
-        result = {'market_expires_at': 8200, 'market_profile': profile.key,
+        result = {'market_expires_at': 8200, 'market_profile': profile.key, 'price_checked_at': '1970-01-01T00:16:40+00:00',
                   'checked': [{'status': 'matched'}]}
         with (patch.dict(os.environ, {'VERCEL': '1', 'HABIT_LAB_REQUIRE_SHARED_COACH_STATE': '0'}),
               patch.object(attack_search, '_cache', cache),
@@ -88,6 +100,22 @@ class AttackMarketTest(unittest.TestCase):
             versions.return_value = (1005, 0)
             self.assertNotEqual(attack_search.start_search(budget=100)['id'], first['id'])
             self.assertEqual(recommend.call_count, 2)
+
+    def test_live_result_reuses_checked_prices_only_when_every_team_was_verified(self):
+        cache = attack_search.CacheClient()
+        result = {'checked': [{'status': 'matched'}], 'price_checked_at': '1970-01-01T00:16:40+00:00'}
+        with (patch.dict(os.environ, {'VERCEL': '1', 'HABIT_LAB_REQUIRE_SHARED_COACH_STATE': '0'}),
+              patch.object(attack_search, '_cache', cache),
+              patch.object(attack_search, 'time', return_value=1100),
+              patch.object(attack_search, 'record_interest'),
+              patch.object(attack_search, 'snapshot_versions', return_value=(0, 0)),
+              patch.object(attack_search, 'recommend_attack', return_value=result),
+              patch.object(cache, 'set_json', wraps=cache.set_json) as write):
+            attack_search.start_search(budget=100)
+            self.assertEqual(write.call_args.kwargs['ttl_sec'], 7100)
+            result['checked'].append({'status': 'unavailable'})
+            attack_search.start_search(budget=200)
+            self.assertEqual(write.call_args.kwargs['ttl_sec'], 300)
 
     def test_trait_index_requires_complete_pages_and_preserves_card_rows(self):
         profile = market.market_profile('4-2-2-2', 8, [52])

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from hashlib import sha256
 from logging import getLogger
 import json
@@ -103,16 +104,17 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
         try:
             result = recommend_attack(**settings, all_colors=True, progress=progress)
             ttl = _JOB_TTL
-            if (expires := result.get('market_expires_at')) is not None:
-                full_snapshot = (profile and versions and versions[0] == expires - PRICE_TTL
-                                 and result.get('market_profile') == profile.key
-                                 and result.get('checked')
-                                 and all(team['status'] != 'unavailable' for team in result.get('checked', ())))
-                remaining = int(expires - time())
-                ttl = remaining if full_snapshot else min(_JOB_TTL, remaining)
-                if ttl <= 0:
-                    result = recommend_attack(**settings, all_colors=True, progress=progress, allow_market_snapshot=False)
-                    ttl = _JOB_TTL
+            expires = result.get('market_expires_at')
+            checked = result.get('checked')
+            if (checked and all(team['status'] != 'unavailable' for team in checked)
+                    and (observed := result.get('price_checked_at'))):
+                price_expires = datetime.fromisoformat(observed).timestamp() + PRICE_TTL
+                ttl = int(min(expires or price_expires, price_expires) - time())
+            elif expires is not None:
+                ttl = min(_JOB_TTL, int(expires - time()))
+            if ttl <= 0:
+                result = recommend_attack(**settings, all_colors=True, progress=progress, allow_market_snapshot=False)
+                ttl = _JOB_TTL
             _cache.set_json(signature, search_id, ttl_sec=ttl)
             update(status='complete', result=result, ttl_sec=ttl)
         except (DatacenterError, ValueError) as error:

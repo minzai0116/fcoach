@@ -26,8 +26,8 @@ _INTERVAL = 165
 _DAILY_LIMIT = 16
 _DAILY_READ_BYTES = 80_000_000
 _BUCKET_SECONDS = 300
-# Include the entire interval between hourly Mac runs, even across bucket boundaries.
-_HISTORY_BUCKETS = 13
+_POLL_SECONDS = 3600
+_HISTORY_BUCKETS = PRICE_TTL // _BUCKET_SECONDS + 1
 _MIN_INTEREST = 2
 _PREFIX = 'attack-market:v1:'
 _PENDING = _PREFIX + 'pending'
@@ -205,11 +205,19 @@ def claim_refresh() -> dict | None:
     for base, count in shared.items():
         if count >= _MIN_INTEREST and (strongest[base] < _MIN_INTEREST or count - strongest[base] >= _MIN_INTEREST):
             scores[base] = count
-    eligible = [(key, count) for key, count in scores.items() if count >= _MIN_INTEREST]
+    eligible = {parse_profile(key): count for key, count in scores.items() if count >= _MIN_INTEREST}
     if not eligible:
         return None
-    # A full snapshot covers the base page and each trait page of a matching search.
-    key, _ = max(eligible, key=lambda entry: entry[1] * (1 + len(parse_profile(entry[0]).traits)))
+    version_keys = {_version(profile): profile for profile in eligible}
+    versions = _cache.get_many_json(list(version_keys))
+    expires = {profile: versions[key] + PRICE_TTL if key in versions else 0 for key, profile in version_keys.items()}
+    due = [profile for profile, expiry in expires.items() if expiry <= now + _POLL_SECONDS + _INTERVAL]
+    if not due:
+        return None
+    # Favor missing snapshots, then the profiles that can save the most foreground queries.
+    profile = max(due, key=lambda item: (expires[item] <= now + _MIN_LIFE,
+                                         eligible[item] * (1 + len(item.traits)), -expires[item], item.key))
+    key = profile.key
     token = uuid4().hex
     ticket = f'{key}|{now}|{token}'
     if _cache.run_script(_CLAIM, [_COOLDOWN, day_key, _PENDING], _DAILY_LIMIT, _INTERVAL, json.dumps(ticket)) != 1:
