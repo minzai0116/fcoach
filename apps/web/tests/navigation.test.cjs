@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
 const ts = require('typescript');
-const moduleContext = { exports: {} };
+const moduleContext = { exports: {}, process: { env: {} } };
 runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/../lib/uiConstants.ts`, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, moduleContext);
