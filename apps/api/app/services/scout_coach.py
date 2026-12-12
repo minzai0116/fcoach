@@ -12,7 +12,7 @@ from app.services.attack_search import start_search
 from app.services.cache import CacheClient
 from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades, team_color_question, trait_team_question
 from app.services.scout_attacker import attacker_answer, attacker_followup, attacker_request, class_followup, personal_request
-from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, named_affiliation, refine_comparison, shared_grade_followup, uses_versus
+from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
 from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
 from app.services.scout_currency import coupon_answer, currency_answer
 from app.services.scout_feedback import Observation
@@ -27,6 +27,7 @@ from app.services.scout_player_questions import card_market_answer, market_watch
 from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
+from app.services.scout_squad_chat import squad_reply
 from app.services.scout_price import format_bp
 from app.services.scout_traits import (advise_trait, defensive_trait_advice, trait_addition_question,
                                        trait_question_answer)
@@ -304,14 +305,6 @@ def _clear_intent(message: str, number: int) -> str | None:
     return None
 
 
-def _whole_squad_question(message: str) -> bool:
-    text = normalized(message)
-    return not re.search(r'공격진|전방|보강|업글|\bvs\b', message, re.I) and bool(re.search(
-        r'팀갈(?:이)?|(?:전체스쿼드|선발11명|11명).{0,14}(?:짜|구성|추천)|'
-        r'(?:스쿼드|팀)(?:을|를)?(?:새로)?(?:짜줘|짜줄|맞춰줘|추천)|'
-        r'(?:억|조)(?:bp)?(?:이하로|으로|대|언저리)?(?:팀|스쿼드)(?:뭐|추천)', text))
-
-
 def _explanation(candidate: dict, settings: dict, emphasis: str) -> str:
     price = int(candidate['price']['bp'])
     price_text = f'데이터센터 시세는 {format_bp(price)}입니다.'
@@ -401,6 +394,13 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if price := card_market_answer(message):
         observation.intent = 'card_compare'
         return {**base, **price}
+    squad_profile = _load(analysis_key) if analysis_key and re.search(r'내\s*(?:경기|플레이|스타일|기록)', message) else {}
+    if feed_id and squad_profile.get('feed_id') not in (None, feed_id):
+        squad_profile = {}
+    if selection := squad_reply(message, session.get('squad_builder'), squad_profile):
+        result, state, outcome = selection
+        observation.intent, observation.outcome = 'squad_builder', outcome
+        return {**base, **result, 'conversation': _store({'squad_builder': state})}
     if not uses_versus(message) and (settings := ovr_request(message, session.get('ovr_request'))):
         observation.intent = 'attacker'
         feed = get_public_feed(feed_id) if feed_id and settings.get('scope') == 'feed' and not settings.get('error') else None
@@ -464,18 +464,6 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             observation.outcome = 'no_result'
         return {**base, **result, 'conversation': _store({'group_comparison': {
             'question': original, 'cards': saved, 'style': style}}) if saved else conversation_key}
-    whole_squad = _whole_squad_question(message)
-    if not whole_squad and parse_budget(message) and not parse_formation(message) and re.search(r'짜\s*줘|맞춰\s*줘', message) and mentions_common_team(message):
-        whole_squad = True
-    if whole_squad and not team_color_question(message):
-        observation.intent, observation.outcome = 'attack_compare', 'clarification'
-        if budget := parse_budget(message):
-            team = named_affiliation(message) if mentions_common_team(message) else None
-            label = f"{team['name']} · " if team else ''
-            return {**base, 'answer': f'{label}전체 예산 {format_bp(budget)}로 이해했어요. '
-                                     '현재는 포메이션과 공격진에 쓸 BP로 전방 조합을 먼저 추천할 수 있어요. '
-                                     '이미 쓰는 팀이 있다면 공개 피드를 연결해 급여와 팀컬러를 보면서 보강할 수 있어요.'}
-        return {**base, 'answer': '새 팀을 짜려는 질문이군요. 포메이션과 공격진에 쓸 BP를 알려주면 전방 조합을 추천할 수 있어요. 이미 쓰는 팀이라면 공개 피드를 연결하고 보강할 자리를 알려주세요.'}
     previous_training = session.get('training_coach')
     previous_attacker = session.get('attacker_settings')
     standalone = _clear_intent(message, 0) if not training else None

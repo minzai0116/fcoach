@@ -15,6 +15,7 @@ import { comparisonGap, comparisonValue, MetricComparisonCards } from "./MetricC
 import { FormationTactics, ScoutTactics, type CoachPlan, type FormationPlan, type TacticRecommendation } from "./ScoutTactics";
 import { ScoutShopComparison, type MembershipTier, type ShopComparison } from "./ScoutShopComparison";
 import { ScoutQuestionExamples } from "./ScoutQuestionExamples";
+import { ScoutSquadPitch, type ScoutSquad } from "./ScoutSquadPitch";
 import styles from "./SquadScoutPanel.module.css";
 
 type Source = { url: string; title: string; date?: string; trait?: string };
@@ -27,7 +28,7 @@ type Reply = { answer: string; sources: Source[]; recommendation?: Recommendatio
   attack_search?: AttackSearch; tactics?: TacticRecommendation | null; formation_tactics?: FormationPlan;
   coach_tactics?: CoachPlan;
   card_comparison?: CardComparisonResult; review?: CoachingReview | null; trait_usage?: TraitUsage | null; insight?: CoachInsight | null;
-  shop_comparison?: ShopComparison; attacker_recommendation?: AttackerRecommendation; game_guide?: boolean };
+  shop_comparison?: ShopComparison; attacker_recommendation?: AttackerRecommendation; game_guide?: boolean; squad?: ScoutSquad };
 type Turn = { question: string; reply: Reply };
 type AnswerUpdate = { index: number; tier?: MembershipTier; error?: string };
 type CoachRequest = CoachingPrompt & { update?: Omit<AnswerUpdate, "error"> };
@@ -135,8 +136,9 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
       }, { timeoutMs: 115_000 });
       tracker.abort();
       if (original) {
-        const invalid = original.reply.shop_comparison ? reply.shop_comparison?.status !== "ready" : !reply.recommendation;
-        if (invalid) throw new Error(reply.answer || "조건을 적용하지 못했어요. 잠시 후 다시 시도해 주세요.");
+        const valid = original.reply.shop_comparison ? reply.shop_comparison?.status === "ready" :
+          original.reply.squad ? Boolean(reply.squad) : Boolean(reply.recommendation);
+        if (!valid) throw new Error(reply.answer || "조건을 적용하지 못했어요. 잠시 후 다시 시도해 주세요.");
         setTurns(previous => previous.map(turn => turn === original ? { ...turn, reply } : turn));
         setAnswerUpdate(undefined);
       } else {
@@ -209,7 +211,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
       <h3>무엇이 궁금하세요?</h3>
       <ScoutQuestionExamples {...examples} initiallyOpen />
     </div>}
-    {started && <div className={styles.turns} role="log" aria-label={`${COACH_CHAT_NAME} 답변`}>
+    {started && <div className={styles.turns} data-squad={Boolean(newest?.reply.squad)} role="log" aria-label={`${COACH_CHAT_NAME} 답변`}>
       {turns.map((turn, index) => {
         const update = answerUpdate?.index === index ? answerUpdate : undefined;
         const cart = turn.reply.shop_comparison?.cart;
@@ -226,6 +228,9 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
               {turn.reply.formation_tactics && <FormationTactics plan={turn.reply.formation_tactics} />}
               {turn.reply.coach_tactics && <FormationTactics plan={turn.reply.coach_tactics} />}
               {turn.reply.card_comparison && <ScoutCardComparison result={turn.reply.card_comparison} />}
+              {turn.reply.squad && <ScoutSquadPitch squad={turn.reply.squad} busy={busy} onPin={turn.reply.conversation
+                ? (position, locked) => void ask({ message: `${position} 고정${locked ? " 해제" : ""}`, update: { index } })
+                : undefined} />}
               {turn.reply.trait_usage && <TraitUsageTable usage={turn.reply.trait_usage} />}
               {turn.reply.review && <CoachingReviewContent review={turn.reply.review} />}
               {turn.reply.insight && <Insight data={turn.reply.insight} />}

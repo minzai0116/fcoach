@@ -14,6 +14,7 @@ export function ScoutQuestionExamples({ hasFeed, hasAnalysis, hasCandidates, bus
   const [category, setCategory] = useState(0);
   const groups = [
     { label: "선수·스쿼드", examples: [
+      ["선발 11명 구성", "550억 레알 4222, 총급여 315 이하, 침투 위주로 스쿼드 짜줘"],
       ["카드 비교", "모먼트 반바 금카랑 26FSL 반바 10카 중 뭐 씀?"],
       ["여러 선수 비교", "유벤 원톱 10억 이하, 앙리·러시·오펜다 중 누가 좋아?"],
       ["투톱 조합 비교", "밀라노 FC에서 침투 위주 투톱, 셰우·호돈·카카 중 두 명 골라줘. 100억 이하, 급여 70 이하"],

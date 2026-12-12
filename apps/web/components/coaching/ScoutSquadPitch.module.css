@@ -1,0 +1,168 @@
+.squad { display: grid; gap: 13px; min-width: 0; margin: 3px 0 9px; color: #142946; }
+.header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 5px 14px; }
+.header h3 {
+  margin: 6px 0 0;
+  font-size: clamp(1.15rem, 1rem + 1.05vw, 1.7rem);
+  font-weight: 800;
+  letter-spacing: -.045em;
+  line-height: 1.18;
+}
+.header time, .detailFooter, .totals dt, .totals div > span { color: #48617d; font-size: .73rem; line-height: 1.35; }
+.context { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.context span {
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: #eaf2fc;
+  color: #254a78;
+  font-size: .72rem;
+  font-weight: 750;
+}
+.context span:first-child { background: #234c81; color: #fff; font-variant-numeric: tabular-nums; }
+.totals {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  border: 1px solid #dbe7f4;
+  border-radius: 12px;
+  background: #dbe7f4;
+  overflow: hidden;
+}
+.totals div { min-width: 0; padding: 8px clamp(6px, 1.6vw, 15px); background: #f1f6fe; }
+.totals div > span { display: block; margin-top: 3px; }
+.totals dd {
+  margin: 3px 0 0;
+  color: #173a64;
+  font-size: clamp(.85rem, .78rem + .59vw, 1.24rem);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.035em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.totals dd span { color: #47617d; font-size: .7em; }
+.field {
+  isolation: isolate;
+  position: relative;
+  display: grid;
+  gap: clamp(4px, .45vw, 8px);
+  padding: 15px clamp(3px, 2vw, 22px) 12px;
+  overflow: hidden;
+  border: 1px solid #226361;
+  border-radius: 16px;
+  background:
+    radial-gradient(ellipse at 50% 25%, #39968438, transparent 70%),
+    repeating-linear-gradient(0deg, #ffffff08 0 10%, transparent 10% 20%),
+    linear-gradient(155deg, #185e59, #114544 62%, #0c3338);
+}
+.markings { position: absolute; z-index: -1; inset: 9px; border: 1px solid #a8ded482; border-radius: 4px; pointer-events: none; }
+.markings i { position: absolute; display: block; border: 1px solid #a8ded475; }
+.markings .halfway { inset: 50% 0 auto; border-width: 1px 0 0; }
+.circle {
+  top: 50%;
+  left: 50%;
+  width: clamp(54px, 19%, 106px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.topBox, .bottomBox { left: 26%; width: 48%; height: 16%; }
+.topGoal, .bottomGoal { left: 39%; width: 22%; height: 6%; }
+.topBox, .topGoal { top: -1px; }
+.bottomBox, .bottomGoal { bottom: -1px; }
+.line {
+  display: grid;
+  grid-template-columns: repeat(var(--positions), minmax(0, 1fr));
+  justify-self: center;
+  gap: clamp(2px, 1vw, 9px);
+  width: min(100%, calc(var(--positions) * 142px));
+}
+.line[data-pair="wide"] { width: min(99%, 540px); }
+.line[data-pair="central"] { width: min(68%, 288px); }
+.player {
+  display: grid;
+  grid-template-rows: auto auto auto auto;
+  place-items: center;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  width: min(100%, 136px);
+  justify-self: center;
+  min-height: 44px;
+  padding: 3px 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.player:hover { background: #dbf4ff1a; }
+.player[aria-pressed="true"] { border-color: #a3e5f6; background: #06242cb8; }
+.player:focus-visible, .pinButton:focus-visible { outline: 2px solid #f1cc69; outline-offset: 1px; }
+.playerTop {
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #082f35;
+  color: #e7f8ff;
+  font-size: .64rem;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.playerTop b { color: #fff; letter-spacing: .025em; }
+.avatar { position: relative; display: grid; place-items: end center; }
+.photo {
+  height: clamp(33px, 5.2vw, 63px);
+  width: clamp(33px, 5.2vw, 63px);
+  object-fit: contain;
+  filter: drop-shadow(0 2px 3px #071f2d79);
+}
+.lock { position: absolute; right: -8px; bottom: -1px; display: grid; place-items: center; padding: 2px;
+  border-radius: 5px; background: #ffdb83; color: #223747; }
+.playerName {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  color: #fff;
+  font-size: clamp(.66rem, .62rem + .37vw, .95rem);
+  font-weight: 750;
+  letter-spacing: -.025em;
+  line-height: 1.15;
+  text-align: center;
+  text-shadow: 0 1px 4px #092228;
+}
+.playerClass { display: flex; min-width: 0; align-items: baseline; gap: 3px; color: #def2ee;
+  font-size: clamp(.56rem, .54rem + .23vw, .69rem); line-height: 1.1; }
+.playerClass b { color: #ffdf90; font-variant-numeric: tabular-nums; }
+.detail { padding: 11px clamp(9px, 2vw, 16px); border: 1px solid #dbe7f4; border-radius: 12px; background: #f5f8fe; }
+.detailHeading, .detailFooter { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
+.playerIdentity { display: flex; align-items: center; gap: 5px; color: #395677; font-size: .73rem; font-weight: 700; }
+.detail h4 { margin: 4px 0 0; color: #142d4a; font-size: 1rem; letter-spacing: -.025em; }
+.pinButton {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 4px 9px;
+  border: 1px solid #b9cde9;
+  border-radius: 8px;
+  background: #fff;
+  color: #214979;
+  font: inherit;
+  font-size: .75rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+.pinButton[aria-pressed="true"] { border-color: #edc269; background: #fff2d4; color: #603908; }
+.pinButton:disabled { opacity: .62; cursor: wait; }
+.cardData { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-block: 8px; color: #48617d; font-size: .77rem; }
+.cardData strong, .styleData strong { color: #173a64; font-variant-numeric: tabular-nums; }
+.styleData { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 8px; padding: 0; list-style: none; }
+.styleData li { padding: 2px 6px; border-radius: 4px; background: #e7effc; color: #355376; font-size: .7rem; }
+.detailFooter a { padding: 4px 0; color: #214d86; text-underline-offset: 3px; }

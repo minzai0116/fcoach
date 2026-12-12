@@ -18,7 +18,7 @@ Outcome = Literal['answered', 'clarification', 'no_result', 'error']
 
 _CATEGORIES: dict[str, Category] = {
     'card_compare': 'player_comparison', 'attacker': 'player_recommendation',
-    'attack_compare': 'team_color', 'upgrade': 'squad', 'lineup': 'squad', 'change': 'squad', 'explain': 'squad',
+    'attack_compare': 'team_color', 'squad_builder': 'squad', 'upgrade': 'squad', 'lineup': 'squad', 'change': 'squad', 'explain': 'squad',
     'crossing_tactics': 'tactics', 'tactics': 'tactics', 'training': 'training', 'shop': 'shop', 'patch': 'patch',
     'trait_advice': 'game_guide', 'trait_slots': 'game_guide', 'game_guide': 'game_guide',
     'ranker_insight': 'match_analysis', 'trend_insight': 'match_analysis', 'review': 'match_analysis',

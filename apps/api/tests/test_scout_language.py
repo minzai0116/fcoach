@@ -245,7 +245,8 @@ class ScoutLanguageTest(TestCase):
     def test_whole_squad_is_not_silently_reinterpreted_as_attack_only(self):
         with (patch.object(scout_coach, 'start_search') as search, patch.object(scout_coach, '_ask_model') as model):
             team = scout_coach.answer(None, None, '4123 100억 팀갈 추천')
-            self.assertIn('공격진에 쓸 BP', team['answer'])
+            self.assertIn('팀컬러', team['answer'])
+            self.assertTrue(team['conversation'])
             search.assert_not_called()
             model.assert_not_called()
 

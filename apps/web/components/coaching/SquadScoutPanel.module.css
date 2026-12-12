@@ -150,6 +150,7 @@
 .morePrompts > summary, .replySources > summary { cursor: pointer; min-height: 34px; align-content: center; font-weight: 650; width: fit-content; }
 .turns, .turn { display: grid; gap: 12px; min-width: 0; align-content: start; }
 .turns { max-height: min(66dvh, 740px); overflow: auto; padding: 18px clamp(12px, 3vw, 29px) 26px; gap: 22px; }
+.turns[data-squad="true"] { max-height: min(78dvh, 920px); }
 .resultTarget { scroll-margin-block-start: 10px; }
 .turn { scroll-margin-block-start: 12px; }
 .turn p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }

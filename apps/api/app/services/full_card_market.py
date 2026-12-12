@@ -98,13 +98,20 @@ def _rows(generation: int) -> list:
 
 
 def indexed_cards(card_ids: set[int]) -> list:
-    if not card_ids or not (active := manifest()):
+    if not card_ids or not (catalog := lineup_catalog()):
         return []
+    _, rows = catalog
+    return [row for row in rows if row[0] in card_ids]
+
+
+def lineup_catalog() -> tuple[dict, list] | None:
+    if not (active := manifest()):
+        return None
     try:
         rows = _rows(active['generation'])
     except (CatalogUnavailable, ValueError, zlib.error):
-        return []
-    return [row for row in rows if row[0] in card_ids]
+        return None
+    return (active, rows) if len(rows) == active['cards'] else None
 
 
 def prepared_pages(active: dict, colors: list[int], grade: int, queries: tuple) -> dict | None:

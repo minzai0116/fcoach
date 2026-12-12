@@ -96,6 +96,13 @@ def enhanced_ability(base: dict, grade: int) -> dict:
             'color_ids': sorted(set(base['color_ids']) | {color for minimum, color in _ENHANCEMENT_COLORS if grade >= minimum})}
 
 
+def published_attributes(card_ids: set[int]) -> dict[int, dict]:
+    keys = {f'{_KEY}{card}': card for card in card_ids}
+    abilities = {keys[key]: row.get('ability') for key, row in _cache.get_many_json(list(keys)).items() if isinstance(row, dict)}
+    return {card: attrs for card, ability in abilities.items()
+            if isinstance(ability, dict) and isinstance(attrs := ability.get('attributes'), dict)}
+
+
 def published_ability(sp_id: int, grade: int) -> dict | None:
     if grade not in GRADE_OVR or not _cache.redis_enabled:
         return None
