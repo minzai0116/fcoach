@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from itertools import chain, groupby
 from time import perf_counter, thread_time, time
 
+from app.services import full_card_market
 from app.services.attack_market import PRICE_TTL, PRICE_WORKERS, market_profile, read_snapshot, read_trait_index
 from app.services.attack_timing import measure, profile_attack, submit_profiled
 from app.services.card_catalog import GRADE_OVR
@@ -27,7 +28,7 @@ FOCUS = {'both': None, 'speed': SPEED, 'hearts': HEARTS}
 DEFAULT_TRAITS = (SPEED, HEARTS)
 _KEEPER_TRAITS = {19, 20, 21, 23, 43, 48, 49, 57, 60, 68}
 ATTACK_TRAITS = frozenset(map(int, labels()['traits'])) - _KEEPER_TRAITS
-_MIN_ATTACK_OVR = 120
+MIN_ATTACK_OVR = 120
 _MIN_VALUE_OVR = 125
 _TARGET_BUDGET_PERCENT = 70
 _MIN_UPGRADE_BUDGET_PERCENT = 10
@@ -115,7 +116,7 @@ def _option(card: dict, slot: str, grade: int, preferred: int | None, intrinsic:
     positions = card['positions']
     boost = GRADE_OVR[grade] - GRADE_OVR[base_grade] if base_grade is not None else 0
     eligible = [position for position in slots[slot]
-                if position in positions and positions[position] + boost >= _MIN_ATTACK_OVR]
+                if position in positions and positions[position] + boost >= MIN_ATTACK_OVR]
     if not eligible:
         return None
     position = max(eligible, key=lambda role: (role == slot, _registered_role(slot, role), positions[role]))
@@ -326,7 +327,7 @@ def _scan_team(color_id, grade, max_grade, budget, slots, traits, preferred, all
     for card in base['cards']:
         add(card)
     priced_roles = {role for card, prices in affordable.values() for role, overall in card['positions'].items()
-                    if overall + GRADE_OVR[prices[-1][0]] - GRADE_OVR[grade] >= _MIN_ATTACK_OVR}
+                    if overall + GRADE_OVR[prices[-1][0]] - GRADE_OVR[grade] >= MIN_ATTACK_OVR}
     if not limit_reached and any(not priced_roles.intersection(roles) for roles in slots.values()):
         return (sum(len(prices) for _, prices in affordable.values()), None, None, None, None, limit_reached, False,
                 min(price_times, default=None))
@@ -565,7 +566,14 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
     market_profile_used = None
     static_traits = {}
     price_times = []
-    if profile:
+    prepared = None
+    if allow_market_snapshot and (full := full_card_market.manifest()):
+        with measure('full_market_prepare_cpu', thread_time):
+            prepared = full_card_market.prepared_pages(full, ids, grade, (*base_keys, *trait_keys))
+        if prepared is not None:
+            market = (prepared, full['expires_at'])
+            market_profile_used = 'full-card-market'
+    if market is None and profile:
         with measure('market_snapshot_read'):
             market = read_snapshot(profile, list(index))
             if market:
@@ -575,9 +583,9 @@ def recommend_attack(budget: int, grade: int, focus: str, color_ids: list[int] |
                 if market:
                     market_profile_used = profile.base().key
                 static_traits = read_trait_index(profile)
-        if market:
-            price_times.append(market[1] - PRICE_TTL)
-    prepared = market[0] if market else None
+    if market:
+        price_times.append(market[1] - PRICE_TTL)
+        prepared = market[0]
     with attack_card_batch([(color_id, grade, roles, trait) for color_id in ids for roles, trait in (*base_keys, *trait_keys)],
                            prepared=prepared):
         pending = {

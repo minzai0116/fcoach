@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from functools import wraps
 from threading import Lock
-from time import perf_counter
+from time import perf_counter, process_time
 
 
 _active = ContextVar('attack_timing', default=None)
@@ -34,10 +34,11 @@ def profile_attack(function):
     @wraps(function)
     def wrapped(*args, **kwargs):
         timings = _Timings()
+        started = process_time()
         token = _active.set(timings)
         try:
             result = function(*args, **kwargs)
-            return {**result, 'io_metrics': timings.report()}
+            return {**result, 'io_metrics': timings.report(), 'recommend_cpu_ms': round((process_time() - started) * 1000)}
         finally:
             _active.reset(token)
     return wrapped

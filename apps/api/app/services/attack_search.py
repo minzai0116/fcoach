@@ -7,6 +7,7 @@ import os
 from time import monotonic, time
 from uuid import uuid4
 
+from app.services import full_card_market
 from app.services.attack_market import PRICE_TTL, market_profile, record_interest, snapshot_versions
 from app.services.attack_scout import DEFAULT_FORMATION, recommend_attack
 from app.services.cache import CacheClient, shared_coach_state_required
@@ -57,9 +58,10 @@ def _matching_job(signature: str) -> dict | None:
 def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     profile = (market_profile(settings.get('formation', DEFAULT_FORMATION), settings.get('grade', 8),
                               settings.get('trait_codes')) if not settings.get('slot_traits') else None)
-    versions = snapshot_versions(profile)
-    digest = sha256(json.dumps([settings, versions], sort_keys=True).encode()).hexdigest()
-    signature = f'attack-search:v8:settings:{digest}'
+    full = full_card_market.manifest()
+    versions = () if full else snapshot_versions(profile)
+    digest = sha256(json.dumps([settings, versions, full['generation'] if full else 0], sort_keys=True).encode()).hexdigest()
+    signature = f'attack-search:v9:settings:{digest}'
 
     def track(job):
         if tracking_id is not None and job['status'] == 'searching':

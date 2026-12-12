@@ -188,6 +188,10 @@ def card_ability(sp_id: int, grade: int, setup: dict | None = None, *, fresh: bo
 
 
 def card_price(sp_id: int, grade: int) -> dict:
+    from app.services.full_card_market import card_quote
+
+    if (quote := card_quote(sp_id, grade)) is not None:
+        return quote
     key = f'squad-scout:price:v1:{sp_id}:{grade}'
     if (cached := _cache.get_json(key)) is not None:
         return cached
@@ -385,7 +389,7 @@ def _fetch_attack_cards(color: int, grade: int, positions: tuple[str, ...], requ
 
 
 @measure('card_parse_cpu', thread_time)
-def _parse_attack_cards(markup: str, grade: int, positions: tuple[str, ...]) -> dict:
+def _parse_attack_cards(markup: str, grade: int, positions: tuple[str, ...], *, audit_listing: bool = False) -> dict:
     try:
         page = html.document_fromstring(markup)
     except etree.ParserError as error:
@@ -397,6 +401,7 @@ def _parse_attack_cards(markup: str, grade: int, positions: tuple[str, ...]) -> 
     grade_text = str(grade)
     grade_column = f'span_bp{grade_text}'
     position_set = set(positions)
+    listing = {}
     for row in rows:
         info = row.find("./div[@class='td default']/div[@class='player_info']")
         if info is None:
@@ -409,6 +414,9 @@ def _parse_attack_cards(markup: str, grade: int, positions: tuple[str, ...]) -> 
         card_id = _number(marker.get('name').removeprefix('Strong'))
         if not card_id or marker.get('value', '').split('/')[0] != grade_text:
             continue
+        if audit_listing:
+            listing[card_id] = (_number(_ATTACK_SALARY(row)),
+                                _number(row.findtext("./div[@class='td td_ar ']")))
         price_cell = next((child for child in row.iterchildren('div')
                            if child.get('class', '').startswith('td td_ar_bp ')), None)
         price_nodes = (price_cell if price_cell is not None else row).iter('span')
@@ -436,7 +444,7 @@ def _parse_attack_cards(markup: str, grade: int, positions: tuple[str, ...]) -> 
                           'season_code': _season_code({'src': shirt[0]}) if shirt else ''})
     if rows and not price_column:
         raise DatacenterError('선택한 강화 단계의 시세 열을 확인하지 못했습니다.')
-    return {'cards': cards, 'limit_reached': len(rows) >= 200}
+    return {'cards': cards, 'limit_reached': len(rows) >= 200, **({'listing': listing} if audit_listing else {})}
 
 
 def ranker_appearances() -> dict:

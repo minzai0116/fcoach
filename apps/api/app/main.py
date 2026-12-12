@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+import zlib
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict, deque
 from ipaddress import ip_address
@@ -55,7 +56,7 @@ from app.services.scout_notices import MAX_PUBLICATION_BYTES as MAX_PATCH_PUBLIC
 from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
 from app.services.attack_search import AttackSearchBusy, get_search, get_tracked_search, start_search
-from app.services import attack_market, card_catalog
+from app.services import attack_market, card_catalog, full_card_market
 from app.services.ranker_source import ensure_official_rankers, fetch_official_rankers, list_official_rankers
 from app.services.ranker_benchmark import MAX_RANKER_PUBLICATION_BYTES, publish_ranker_benchmark
 
@@ -679,6 +680,23 @@ async def receive_attack_market(request: Request, profile: str, issued_at: int,
     if not published:
         raise HTTPException(status_code=409, detail='Attack market refresh is no longer active.')
     return Response(status_code=204)
+
+
+@app.post('/internal/attack-market/full-market', include_in_schema=False, status_code=204)
+async def receive_full_card_market(request: Request, authorization: str | None = Header(default=None)) -> Response:
+    cpu_started = time.process_time()
+    body = await _publication_body(request, authorization, 'HABIT_LAB_ATTACK_MARKET_PUBLISH_KEY',
+                                   full_card_market.MAX_PUBLICATION_BYTES)
+    try:
+        published = await run_in_threadpool(full_card_market.publish, json.loads(body), attack_market.PRICE_TTL)
+    except (ValueError, zlib.error) as error:
+        raise HTTPException(status_code=400, detail='Invalid full card market.') from error
+    if published is None:
+        raise HTTPException(status_code=503, detail='Full card market is currently unavailable.')
+    if not published:
+        raise HTTPException(status_code=409, detail='Full card market is no longer current.')
+    cpu_ms = (time.process_time() - cpu_started) * 1000
+    return Response(status_code=204, headers={'Server-Timing': f'publish_cpu;dur={cpu_ms:.1f}'})
 
 
 @app.post('/internal/attack-market/cards', include_in_schema=False)
