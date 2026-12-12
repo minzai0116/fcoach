@@ -1,6 +1,6 @@
 """Select an eligible starting eleven from the published market."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from heapq import nlargest
@@ -8,9 +8,10 @@ from itertools import combinations
 
 from app.services.attack_scout import DEFENCE_SLOTS, SLOTS
 from app.services.card_catalog import GRADE_OVR, published_attributes
-from app.services.feed_features import labels
-from app.services.full_card_market import lineup_catalog
+from app.services.feed_features import GOLD_TRAIT_CODES, labels
+from app.services.full_card_market import lineup_catalog, lineup_evidence
 from app.services.player_datacenter import is_recruitable_card
+from app.services.ranker_squad_profiles import POSITION_GROUP, RankerProfile, summarize_lineups
 
 
 SALARY_LIMIT = 315
@@ -77,10 +78,17 @@ _STYLE_STATS = {
     'press': (('스태미너', '가속력', '적극성'), ('스태미너', '가속력', '가로채기'), ('가로채기', '태클', '스태미너')),
 }
 _DEFENSIVE = frozenset((*_FOUR, *_THREE, *_FIVE))
-_DEFENCE_STATS = ('가로채기', '태클', '속력')
-_KEEPER_STATS = ('GK 반응속도', 'GK 다이빙', 'GK 위치 선정')
+_CENTER_BACK = frozenset(_THREE)
+_ATTACK_SLOTS = frozenset((*_STRIKER, 'CF', 'LW', 'RW', 'LM', 'RM', 'LAM', 'CAM', 'RAM'))
+_REQUIRED_DUAL = _ATTACK_SLOTS | _CENTER_BACK
+_OUTFIELD_NEW_TRAITS = GOLD_TRAIT_CODES - {57, 60, 68}
+_CB_TRAITS = (67, 53, 62, 64, 56, 54, 55)
+_DEFENCE_STATS = ('가로채기', '태클', '속력', '몸싸움')
+_KEEPER_STATS = ('GK 반응속도', 'GK 다이빙', 'GK 위치 선정', 'GK 핸들링')
 _WIDTH = 100
-_CANDIDATES_PER_SLOT = 36
+_TARGET_PERCENT = 90
+_MAX_TARGET_SCORE_LOSS = 8
+_LOW_BUDGET = 10_000_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +105,11 @@ class Option:
     trait_codes: tuple[int, ...]
     checked_at: int
     pin: int
+    trade_seen: bool
+    rank_share: float | None
+    intrinsic_new_traits: tuple[int, ...] = ()
+    extra_new_trait: int | None = None
+    ranker_lineup_uses: int = 0
     evidence: tuple[tuple[str, int], ...] = ()
 
     @property
@@ -112,17 +125,40 @@ class Selection:
     used: frozenset[int]
     pins: int
     options: tuple[Option, ...]
+    spent: tuple[int, ...] = (0, 0, 0, 0, 0)
 
 
 def _role(slot: str) -> int:
     return 0 if slot in _STRIKER else 1 if slot in _FLANK else 2
 
 
-def _option_pools(rows: list, slots: tuple[str, ...], settings: dict) -> dict[str, list[Option]]:
+def _trait_setup(traits: set[int], slot: str, style: str) -> tuple[tuple[int, ...], int | None]:
+    if slot == 'GK':
+        return (), None
+    typical = _CB_TRAITS if slot in _CENTER_BACK else tuple(_STYLE_TRAITS[style][_role(slot)])
+    available = traits & _OUTFIELD_NEW_TRAITS
+    inherent = tuple(sorted(available, key=lambda code: (typical.index(code) if code in typical else len(typical), code)))
+    preference = (*typical, 55, 63, 59, 67)
+    add = next((code for code in preference if code in _OUTFIELD_NEW_TRAITS and code not in available), None)
+    return inherent, add if len(inherent) < 2 else None
+
+
+def _slot_price_guides(slots: tuple[str, ...], profile: RankerProfile) -> dict[str, int]:
+    if profile.budget > _LOW_BUDGET:
+        return {}
+    groups = {slot: POSITION_GROUP[slot] for slot in slots}
+    counts = Counter(groups.values())
+    return {slot: profile.bounds[group][1] * 7 // (5 * counts[group]) for slot, group in groups.items()}
+
+
+def _option_pools(rows: list, slots: tuple[str, ...], settings: dict, evidence: dict,
+                  profile: RankerProfile, price_guides: dict[str, int]) -> dict[str, list[Option]]:
     pools: dict[str, list[Option]] = {slot: [] for slot in slots}
     style = settings['style']
     pins = {pin['player']: (index, pin) for index, pin in enumerate(settings['pins'])}
     fixed_slots = {pin['slot']: pin['player'] for pin in settings['pins'] if pin.get('slot')}
+    trades = set(evidence.get('trades', {}).get('cards', ()))
+    position_usage = evidence.get('ranker', {}).get('positions', {})
     for sp_id, name, season, salary, feet, positions, prices, colors, traits, checked_at in rows:
         if settings['color_id'] and settings['color_id'] not in colors or not is_recruitable_card(sp_id):
             continue
@@ -135,6 +171,7 @@ def _option_pools(rows: list, slots: tuple[str, ...], settings: dict) -> dict[st
                         and 0 < int(price) <= settings['budget']]
         if not valid_prices or salary >= settings['salary']:
             continue
+        known_traits = set(traits)
         for slot in slots:
             if (slot in fixed_slots and fixed_slots[slot] != player or pin.get('slot') and pin['slot'] != slot):
                 continue
@@ -142,20 +179,48 @@ def _option_pools(rows: list, slots: tuple[str, ...], settings: dict) -> dict[st
             base = max((positions[role] for role in roles if role in positions), default=0)
             if not base:
                 continue
+            intrinsic, additional = _trait_setup(known_traits, slot, style)
+            dual = len(intrinsic) + int(additional is not None) >= 2
+            if slot in _REQUIRED_DUAL and not dual:
+                continue
             preferred = ({57: 2, 60: 1} if slot == 'GK' else _STYLE_TRAITS[style][_role(slot)])
             related = tuple(code for code in traits if code in preferred)
             bonus = sum(preferred[code] for code in related)
-            if style == 'cross' and slot in _FLANK and len(feet) == 2:
-                bonus += .5 * max(0, int(feet[0 if slot.startswith('L') else 1]) - 3)
+            guide = price_guides.get(slot)
+            if style == 'cross' and slot in _FLANK:
+                side = 'left_foot' if slot.startswith('L') else 'right_foot'
+                bonus += .5 * max(0, (feet.get(side) or 0) - 3)
             for grade, bp in valid_prices:
+                key = f'{sp_id}:{grade}'
+                trade_seen = key in trades
+                if season == 'ICONTM' and grade >= 11 and not trade_seen and not pin.get('sp_id'):
+                    continue
+                shares = [usage[key] for role in roles if (usage := position_usage.get(role)) and key in usage]
+                rank_share = max(shares, default=None)
+                exact_use, player_use = profile.usage(slot, sp_id, grade)
+                if slot in _CENTER_BACK and season.endswith('PLA') and rank_share is None and not exact_use and not pin.get('sp_id'):
+                    continue
                 ovr = base + GRADE_OVR[grade] - GRADE_OVR[8]
-                pools[slot].append(Option(sp_id, name, season, grade, salary, bp, ovr, slot, ovr + min(5, bonus),
-                                          related, checked_at, 1 << index if index >= 0 else 0))
+                fit = ovr + min(5, bonus) + (1.5 if dual and slot not in _REQUIRED_DUAL else 0)
+                if rank_share is not None:
+                    fit += 3 + min(3, rank_share)
+                elif season.endswith('PLA') and slot != 'GK':
+                    fit -= 11
+                fit += min(7, 2 * exact_use + .6 * player_use)
+                if guide and not pin.get('sp_id'):
+                    fit -= 105 * max(0, bp - guide) / settings['budget']
+                if slot == 'GK':
+                    fit -= .5 * max(0, salary - 16) + 70 * max(0, bp / settings['budget'] - .025)
+                    if season == 'ICONTM':
+                        fit -= 7
+                pools[slot].append(Option(sp_id, name, season, grade, salary, bp, ovr, slot, fit,
+                                          related, checked_at, 1 << index if index >= 0 else 0, trade_seen, rank_share,
+                                          intrinsic, additional, exact_use))
     return pools
 
 
-def _shortlist(options: list[Option], budget: int) -> list[Option]:
-    if len(options) <= _CANDIDATES_PER_SLOT:
+def _shortlist(options: list[Option], budget: int, price_guide: int = 0) -> list[Option]:
+    if len(options) <= 40:
         return options
     def quality(option):
         return option.fit, -option.bp, -option.salary
@@ -167,20 +232,25 @@ def _shortlist(options: list[Option], budget: int) -> list[Option]:
                 break
         return list(best.values())
 
-    strong = diverse(sorted(options, key=quality, reverse=True), 14)
-    affordable = diverse(sorted(options, key=lambda o: (o.fit - 30 * o.bp / budget - .7 * o.salary, *quality(o)), reverse=True), 12)
+    ordered = sorted(options, key=quality, reverse=True)
+    strong = diverse(ordered, 13)
+    affordable = diverse(sorted(options, key=lambda o: (o.fit - 30 * o.bp / budget - .7 * o.salary, *quality(o)), reverse=True), 10)
     cheap = diverse(sorted(options, key=lambda o: (o.bp, o.salary, -o.fit)), 5)
-    low_salary = diverse(sorted(options, key=lambda o: (o.salary, -o.fit, o.bp)), 5)
+    low_salary = diverse(sorted(options, key=lambda o: (o.salary, -o.fit, o.bp)), 6)
+    bands = ((1, 3), (3, 7), (7, 13), (13, 22), (22, 38), (38, 59))
+    price_bands = [option for low, high in bands for option in diverse(
+        (card for card in ordered if low * budget <= 100 * card.bp < high * budget), 2)]
+    value_eights = diverse((card for card in ordered if card.grade == 8 and card.bp <= price_guide), 5) if price_guide else []
     pinned: dict[int, list[Option]] = defaultdict(list)
     for option in options:
         if option.pin:
             pinned[option.pin].append(option)
     keep = [item for choices in pinned.values()
             for item in (*nlargest(4, choices, key=quality), *sorted(choices, key=lambda o: (o.bp, o.salary))[:3])]
-    return list(dict.fromkeys([*strong, *affordable, *cheap, *low_salary, *keep]))
+    return list(dict.fromkeys([*strong, *affordable, *cheap, *low_salary, *price_bands, *value_eights, *keep]))
 
 
-def _style_evidence(pools: dict[str, list[Option]], style: str) -> dict[str, list[Option]]:
+def _style_evidence(pools: dict[str, list[Option]], style: str, price_guides: dict[str, int]) -> dict[str, list[Option]]:
     if style not in _STYLE_STATS:
         return pools
     keys = {sp_id for _, sp_id in nlargest(140, {(o.fit, o.sp_id) for items in pools.values() for o in items})}
@@ -188,13 +258,19 @@ def _style_evidence(pools: dict[str, list[Option]], style: str) -> dict[str, lis
     for slot, options in pools.items():
         weights = (_KEEPER_STATS if slot == 'GK' else _DEFENCE_STATS if slot in _DEFENSIVE and style != 'press'
                    else _STYLE_STATS[style][_role(slot)])
-        preferred_floor = max(option.ovr for option in options) - 9
+        strongest = max(option.ovr for option in options)
+        guide = price_guides.get(slot)
+        if guide:
+            affordable = max((option.ovr for option in options if option.bp <= guide), default=strongest)
+            preferred_floor, gap_penalty = affordable - 5, 2
+        else:
+            preferred_floor, gap_penalty = strongest - 9, .7
         adjusted = []
         for option in options:
             attributes = abilities.get(option.sp_id, {})
             boost = GRADE_OVR[option.grade]
             evidence = tuple((stat, attributes[stat] + boost) for stat in weights if stat in attributes)
-            fit = option.fit - .7 * max(0, preferred_floor - option.ovr)
+            fit = option.fit - gap_penalty * max(0, preferred_floor - option.ovr)
             if evidence:
                 # Use the card's positional OVR as the baseline so incomplete detail data has no default penalty.
                 difference = sum(value - option.ovr for _, value in evidence) / len(evidence)
@@ -204,13 +280,16 @@ def _style_evidence(pools: dict[str, list[Option]], style: str) -> dict[str, lis
     return pools
 
 
-def _search(pools: dict[str, list[Option]], budget: int, cap: int, pin_count: int) -> Selection | None:
-    order = sorted(pools, key=lambda slot: len(pools[slot]))
+def _search(pools: dict[str, list[Option]], budget: int, cap: int, pin_count: int, target: int = 0,
+            *, attack_first: bool = False, profile: RankerProfile) -> Selection | None:
+    order = (sorted(pools, key=lambda slot: (slot not in _STRIKER, slot == 'GK', len(pools[slot]))) if attack_first
+             else sorted(pools, key=lambda slot: len(pools[slot])))
     limits = (1 << pin_count) - 1
-    min_bp, min_pay, remaining_pins = [0] * 12, [0] * 12, [0] * 12
+    min_bp, max_bp, min_pay, remaining_pins = ([0] * 12 for _ in range(4))
     for i in range(10, -1, -1):
         options = pools[order[i]]
         min_bp[i] = min_bp[i + 1] + min(option.bp for option in options)
+        max_bp[i] = max_bp[i + 1] + max(option.bp for option in options)
         min_pay[i] = min_pay[i + 1] + min(option.salary for option in options)
         remaining_pins[i] = remaining_pins[i + 1]
         for option in options:
@@ -220,85 +299,183 @@ def _search(pools: dict[str, list[Option]], budget: int, cap: int, pin_count: in
     beam = [Selection(0, 0, 0, frozenset(), 0, ())]
     for i, slot in enumerate(order, 1):
         states = {}
+        group = POSITION_GROUP[slot]
         needed = limits & ~remaining_pins[i]
         price_limit, salary_limit = budget - min_bp[i], cap - min_pay[i]
         for state in beam:
+            group_bp = state.spent[group]
+            old_cost = profile.allocation_cost(group, group_bp)
             for option in pools[slot]:
                 bp, salary = state.bp + option.bp, state.salary + option.salary
                 pins = state.pins | option.pin
-                if bp > price_limit or salary > salary_limit or option.player in state.used or pins & needed != needed:
+                if (bp > price_limit or bp + max_bp[i] < target or salary > salary_limit or
+                        option.player in state.used or pins & needed != needed):
                     continue
                 used = state.used | {option.player}
-                score = state.score + option.fit
-                key = used, bp, salary, pins
+                new_bp = group_bp + option.bp
+                score = state.score + option.fit + (old_cost - profile.allocation_cost(group, new_bp))
+                spent = (*state.spent[:group], new_bp, *state.spent[group + 1:])
+                key = used, bp, salary, pins, spent
                 if key not in states or score > states[key].score:
-                    states[key] = Selection(bp, salary, score, used, pins, (*state.options, option))
+                    states[key] = Selection(bp, salary, score, used, pins, (*state.options, option), spent)
         if not states:
             return None
         if i == len(order):
             return max(states.values(), key=lambda state: (state.score, -state.bp, -state.salary))
         # Keep inexpensive and low-salary paths alongside the best current scores.
-        beam = list(dict.fromkeys(state for stress in ((0, 0), (18, .65), (45, 1.25))
+        strategies = ((0, 0), (-40, .55), (-85, 1.1)) if target else ((0, 0), (18, .65), (45, 1.25))
+        beam = list(dict.fromkeys(state for stress in strategies
                                  for state in nlargest(_WIDTH // 3, states.values(),
                                                        key=lambda s: (s.pins.bit_count(), s.score - stress[0] * s.bp / budget - stress[1] * s.salary))))
     return None
 
 
-def _improve(chosen: Selection, pools: dict[str, list[Option]], budget: int, cap: int) -> Selection:
-    for _ in range(2):
+def _improve(chosen: Selection, pools: dict[str, list[Option]], budget: int, cap: int, target: int = 0,
+             *, seek_target: bool = False, profile: RankerProfile) -> Selection:
+    def rank(bp, score):
+        return (min(bp, target), score) if seek_target else (score,)
+
+    min_score = chosen.score - _MAX_TARGET_SCORE_LOSS if seek_target else 0
+    for _ in range(3 if seek_target else 2):
         best = chosen
+        best_rank = rank(best.bp, best.score)
         for left, right in combinations(chosen.options, 2):
             fixed = chosen.used - {left.player, right.player}
             open_bp = budget - chosen.bp + left.bp + right.bp
+            min_bp = 0 if seek_target else target - chosen.bp + left.bp + right.bp
             open_salary = cap - chosen.salary + left.salary + right.salary
-            possible = [[card for card in pools[old.position] if card.pin == old.pin and card.player not in fixed]
+            left_group, right_group = POSITION_GROUP[left.position], POSITION_GROUP[right.position]
+            left_spent, right_spent = chosen.spent[left_group], chosen.spent[right_group]
+            possible = [[card for card in pools[old.position] if card.pin == old.pin and card.player not in fixed
+                         and (not seek_target or old.position != 'GK' or card.bp <= old.bp)]
                         for old in (left, right)]
-            for first in possible[0]:
-                for second in possible[1]:
-                    gained = first.fit + second.fit - left.fit - right.fit
-                    if (chosen.score + gained <= best.score or first.bp + second.bp > open_bp or
+            separate = left_group != right_group
+            offsets = [[(card, card.bp - old.bp,
+                         profile.allocation_cost(group, spent) - profile.allocation_cost(group, spent + card.bp - old.bp)
+                         if separate else 0) for card in cards]
+                       for cards, old, group, spent in zip(possible, (left, right), (left_group, right_group), (left_spent, right_spent))]
+            old_cost = 0 if separate else profile.allocation_cost(left_group, left_spent)
+            for first, first_delta, first_gain in offsets[0]:
+                for second, second_delta, second_gain in offsets[1]:
+                    bp = first.bp + second.bp
+                    if (not min_bp <= bp <= open_bp or
                             first.salary + second.salary > open_salary or first.player == second.player):
                         continue
+                    score = chosen.score + first.fit + second.fit - left.fit - right.fit + first_gain + second_gain
+                    if not separate:
+                        score += old_cost - profile.allocation_cost(left_group, left_spent + first_delta + second_delta)
+                    total = chosen.bp + bp - left.bp - right.bp
+                    if score < min_score or (current := rank(total, score)) <= best_rank:
+                        continue
                     options = tuple(first if old is left else second if old is right else old for old in chosen.options)
-                    best = Selection(chosen.bp + first.bp + second.bp - left.bp - right.bp,
+                    spent = list(chosen.spent)
+                    spent[left_group] += first_delta
+                    spent[right_group] += second_delta
+                    best = Selection(total,
                                      chosen.salary + first.salary + second.salary - left.salary - right.salary,
-                                     chosen.score + gained, fixed | {first.player, second.player}, chosen.pins, options)
+                                     score, fixed | {first.player, second.player}, chosen.pins, options, tuple(spent))
+                    best_rank = current
         if best is chosen:
             break
         chosen = best
     return chosen
 
 
+def lineup_player(option: Option, traits: dict) -> dict:
+    return {'position': option.position, 'sp_id': option.sp_id, 'name': option.name, 'season': option.season,
+            'grade': option.grade, 'salary': option.salary, 'bp': str(option.bp), 'ovr': option.ovr,
+            'locked': bool(option.pin), 'checked_at': datetime.fromtimestamp(option.checked_at, timezone.utc).isoformat(),
+            'trade_status': 'trade_seen' if option.trade_seen else 'unverified', 'ranker_share': option.rank_share,
+            'ranker_lineup_uses': option.ranker_lineup_uses,
+            'new_traits': {'intrinsic': [traits[str(code)] for code in option.intrinsic_new_traits],
+                           'additional': traits[str(option.extra_new_trait)] if option.extra_new_trait else None},
+            'style_traits': [traits[str(code)] for code in option.trait_codes if str(code) in traits],
+            'style_stats': [{'label': label, 'value': value} for label, value in option.evidence]}
+
+
+def squad_slot_options(settings: dict, slot: str, grade: int, rows, evidence: dict, already_used: set[int]) -> list[Option]:
+    formation = settings['formation']
+    slots = tuple(position for line in (*FORMATIONS[formation], ('GK',)) for position in line)
+    profile = summarize_lineups(evidence.get('lineups', {}), formation, slots, settings['team'], settings['budget'])
+    available = [row for row in rows if row[0] % 1_000_000 not in already_used]
+    local = {**settings, 'pins': [], 'min_grade': grade, 'max_grade': grade}
+    return _option_pools(available, (slot,), local, evidence, profile, {})[slot]
+
+
 def build_squad(settings: dict) -> tuple[dict | None, str]:
     if not (catalog := lineup_catalog()):
         return None, '시세 데이터가 갱신 중이에요. 잠시 뒤 “같은 조건으로 다시”라고 물어보세요.'
-    _, market = catalog
+    active, market = catalog
+    evidence = lineup_evidence(active)
     rows = (*FORMATIONS[settings['formation']], ('GK',))
     slots = tuple(slot for row in rows for slot in row)
-    pools = _option_pools(market, slots, settings)
+    budget, salary = settings['budget'], settings['salary']
+    profile = summarize_lineups(evidence.get('lineups', {}), settings['formation'], slots, settings['team'], budget)
+    price_guides = _slot_price_guides(slots, profile)
+    pools = _option_pools(market, slots, settings, evidence, profile, price_guides)
+    known_pins = {option.pin for options in pools.values() for option in options if option.pin}
+    unavailable = [pin for i, pin in enumerate(settings['pins']) if 1 << i not in known_pins]
+    if unavailable:
+        refs = {row[0]: row for row in market}
+        for pin in unavailable:
+            row = refs.get(pin.get('sp_id'))
+            if row and not _OUTFIELD_NEW_TRAITS.intersection(row[8]):
+                relevant = [slot for slot in slots if (not pin.get('slot') or pin['slot'] == slot)
+                            and set(_REGISTERED.get(slot, (slot,))) & row[5].keys()]
+                if relevant and all(slot in _REQUIRED_DUAL for slot in relevant):
+                    return None, (f"{row[2]} {pin['name']} 카드에 고유 신규 특성이 없어 해당 자리의 2신특 조건을 충족할 수 없어요. "
+                                  '고유 신규 특성이 있는 시즌을 지정해 주세요.')
+        names = ', '.join(pin['name'] for pin in unavailable)
+        return None, f'{names}의 고정 카드를 팀컬러·포지션·2신특·예산 조건에서 찾지 못했어요. 시즌과 강화를 확인해 주세요.'
     missing = [slot for slot, options in pools.items() if not options]
     if missing:
         label = '·'.join(missing)
-        return None, f'현재 시세와 팀컬러 안에서 {label}에 배치할 카드를 찾지 못했어요. 예산이나 고정 선수 조건을 확인해 주세요.'
-    known_pins = {option.pin for options in pools.values() for option in options if option.pin}
-    unavailable = [pin['name'] for i, pin in enumerate(settings['pins']) if 1 << i not in known_pins]
-    if unavailable:
-        return None, f'{", ".join(unavailable)}의 고정 카드를 이 팀컬러·등록 포지션·예산에서 확인하지 못했어요. 시즌과 강화를 확인해 주세요.'
-    trimmed = {slot: _shortlist(options, settings['budget']) for slot, options in pools.items()}
-    candidates = _style_evidence(trimmed, settings['style'])
-    chosen = _search(candidates, settings['budget'], settings['salary'], len(settings['pins']))
+        note = ' 공격진과 센터백은 2신특이 가능한 카드만 찾아요.' if any(slot in _REQUIRED_DUAL for slot in missing) else ''
+        return None, f'현재 시세와 팀컬러에서 {label} 자리에 맞는 카드를 찾지 못했어요.{note}'
+    trimmed = {slot: _shortlist(options, budget, price_guides.get(slot, 0)) for slot, options in pools.items()}
+    ceiling_pools = {}
+    if settings['min_grade'] < settings['max_grade']:
+        ceiling_pools = {slot: _shortlist([option for option in options if option.grade == settings['max_grade']], budget)
+                         for slot, options in pools.items()}
+        if not all(ceiling_pools.values()):
+            ceiling_pools = {}
+    combined = {slot: list(dict.fromkeys([*options, *ceiling_pools.get(slot, ())])) for slot, options in trimmed.items()}
+    adjusted = _style_evidence(combined.copy(), settings['style'], price_guides)
+    rated = {slot: dict(zip(options, adjusted[slot])) for slot, options in combined.items()}
+    candidates = {slot: [rated[slot][option] for option in options] for slot, options in trimmed.items()}
+    ceiling = {slot: [rated[slot][option] for option in options] for slot, options in ceiling_pools.items()}
+    target = (budget * _TARGET_PERCENT + 99) // 100
+    pins = len(settings['pins'])
+    chosen = _search(candidates, budget, salary, pins, profile=profile)
+    choices = [_improve(chosen, candidates, budget, salary, profile=profile)] if chosen else []
+    if ceiling and (max_grade_team := _search(ceiling, budget, salary, pins, profile=profile)):
+        choices.append(_improve(max_grade_team, ceiling, budget, salary, profile=profile))
+    best_score = max((choice.score for choice in choices), default=0)
+    if not any(choice.bp >= target and choice.score >= best_score - _MAX_TARGET_SCORE_LOSS for choice in choices):
+        if choices:
+            seed = max(choices, key=lambda choice: (choice.score, choice.bp))
+            if (larger := _improve(seed, adjusted, budget, salary, target, seek_target=True, profile=profile)).bp >= target:
+                choices.append(larger)
+        for first_attack in (False, True):
+            if closer := _search(candidates, budget, salary, pins, target, attack_first=first_attack, profile=profile):
+                choices.append(_improve(closer, candidates, budget, salary, target, profile=profile))
+    chosen = max(choices, key=lambda choice: (choice.score, -choice.bp, -choice.salary), default=None)
     if not chosen:
-        return None, '비교한 후보에서 BP·급여·팀컬러와 고정 조건을 모두 충족하는 선발 11명을 찾지 못했어요. 예산이나 급여 조건을 바꿔 다시 비교할 수 있어요.'
-    chosen = _improve(chosen, candidates, settings['budget'], settings['salary'])
+        return None, '비교한 후보에서 BP·급여·팀컬러·2신특·고정 조건을 모두 충족하는 선발 11명을 찾지 못했어요. 예산이나 급여 조건을 바꿔 다시 비교할 수 있어요.'
+    may_spend = [choice for choice in choices if choice.bp >= target and choice.score >= chosen.score - _MAX_TARGET_SCORE_LOSS]
+    if may_spend:
+        chosen = max(may_spend, key=lambda choice: (choice.score, -choice.bp, -choice.salary))
     traits = labels()['traits']
-    players = {o.position: {'position': o.position, 'sp_id': o.sp_id, 'name': o.name, 'season': o.season, 'grade': o.grade,
-                            'salary': o.salary, 'bp': str(o.bp), 'ovr': o.ovr, 'locked': bool(o.pin),
-                            'style_traits': [traits[str(code)] for code in o.trait_codes if str(code) in traits],
-                            'style_stats': [{'label': label, 'value': value} for label, value in o.evidence]} for o in chosen.options}
+    players = {option.position: lineup_player(option, traits) for option in chosen.options}
     return {
         'formation': settings['formation'], 'team': settings['team'], 'color_id': settings['color_id'],
         'style': STYLE_LABELS[settings['style']], 'style_key': settings['style'],
         'budget': str(settings['budget']), 'salary_cap': settings['salary'], 'total_bp': str(chosen.bp),
+        'remaining_bp': str(budget - chosen.bp), 'budget_utilization': round(chosen.bp / budget * 100, 1),
+        'budget_note': ('예산 90% 이상을 쓰면서 선수 적합도와 급여 조건을 유지한 조합을 찾지 못했어요.' if chosen.bp < target else ''),
+        'ranker_date': evidence.get('ranker', {}).get('date'), 'trade_date': evidence.get('trades', {}).get('date'),
+        'ranker_lineups': profile.matches, 'ranker_budget_lineups': profile.comparable, 'allocation_basis': profile.allocation_basis,
+        'required_dual_traits': sum(slot in _REQUIRED_DUAL for slot in slots),
         'total_salary': chosen.salary, 'average_ovr': round(sum(o.ovr for o in chosen.options) / 11, 1),
         'rows': [[players[slot] for slot in row] for row in rows],
         'checked_at': datetime.fromtimestamp(min(o.checked_at for o in chosen.options), timezone.utc).isoformat(),

@@ -64,6 +64,7 @@ def fetch_official_rankers(mode: str = OFFICIAL_MODE_DEFAULT, pages: int = 2, ti
                 wdl_text = row.select_one(".rank_before .bottom")
                 formation_text = row.select_one(".formation")
                 team_color_text = row.select_one(".team_color .inner")
+                squad_value_text = row.select_one(".rank_coach .price")
                 if not rank_text or not coach_name:
                     continue
                 wins, draws, losses = _parse_wdl(wdl_text.get_text(" ", strip=True) if wdl_text else "")
@@ -79,6 +80,10 @@ def fetch_official_rankers(mode: str = OFFICIAL_MODE_DEFAULT, pages: int = 2, ti
                         "loss_count": losses,
                         "formation": formation_text.get_text(strip=True) if formation_text else "",
                         "team_color": team_color_text.get_text(" ", strip=True) if team_color_text else "",
+                        "club_value_bp": sum(
+                            _to_int(amount) * {"조": 10**12, "억": 10**8, "만": 10**4}[unit]
+                            for amount, unit in re.findall(r"([\d,]+)\s*(조|억|만)", squad_value_text.get_text(" ", strip=True))
+                        ) if squad_value_text else 0,
                     }
                 )
     rankers.sort(key=lambda row: row["rank_no"])

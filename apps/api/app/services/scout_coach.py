@@ -7,6 +7,7 @@ from collections import OrderedDict
 from threading import Lock
 from uuid import uuid4
 
+from app.models import ScoutSquadEditRequest
 from app.services.attack_scout import WING_PAIR_SCOPE, chat_attack_summary, recommend_attack
 from app.services.attack_search import start_search
 from app.services.cache import CacheClient
@@ -27,7 +28,7 @@ from app.services.scout_player_questions import card_market_answer, market_watch
 from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
-from app.services.scout_squad_chat import squad_reply
+from app.services.scout_squad_chat import edit_squad, squad_reply
 from app.services.scout_price import format_bp
 from app.services.scout_traits import (advise_trait, defensive_trait_advice, trait_addition_question,
                                        trait_question_answer)
@@ -78,6 +79,16 @@ def _load(key: str | None) -> dict:
     with _lock:
         item = _contexts.get(key)
         return item[1] if item and item[0] > time.monotonic() else {}
+
+
+def edit_lineup(request: ScoutSquadEditRequest) -> dict:
+    state = _load(request.conversation).get('squad_builder')
+    if not state or not state.get('board'):
+        raise ValueError('스쿼드 편집 시간이 만료됐어요. 선발 조합을 다시 불러와 주세요.')
+    result, updated = edit_squad(state, request)
+    if updated:
+        result['conversation'] = _store({'squad_builder': updated})
+    return result
 
 
 def remember_analysis(payload: dict) -> str | None:

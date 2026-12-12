@@ -1,15 +1,21 @@
 """Read squad constraints and keep card choices across COACH Talk turns."""
 
 import re
+from dataclasses import replace
+from heapq import nsmallest
 
-from app.services.player_datacenter import affiliation_colors
+from app.models import ScoutSquadEditRequest
+from app.services.feed_features import labels
+from app.services.full_card_market import lineup_catalog, lineup_evidence
+from app.services.player_datacenter import DatacenterError, affiliation_colors, is_bound_moment
 from app.services.player_names import player_name_catalog
 from app.services.scout_attack_chat import parse_budget, team_color_question
-from app.services.scout_card_compare import _card_grade, _season_codes
+from app.services.scout_card_compare import _PLAYER_ALIASES, _card_grade, _season_codes
 from app.services.scout_group_compare import _names
 from app.services.scout_notices import normalized
-from app.services.scout_squad import FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, build_squad
+from app.services.scout_squad import FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, Option, _style_evidence, build_squad, lineup_player, squad_slot_options
 from app.services.scout_team_names import mentions_common_team, team_mentions
+from app.services.squad_evidence import LINEUP_SOURCE, MARKET_SOURCE, MOMENT_SOURCE, RANKER_SOURCE, TRAIT_SOURCE
 
 
 _FORMATION = re.compile(r'(?<!\d)([1-5](?:[ -]?[1-5]){1,4})(?!\d|\s*(?:조|억|만|원|bp|강|카))', re.I)
@@ -28,6 +34,9 @@ _NO_COLOR = re.compile(r'팀컬러(?:는|도)?(?:상관없|자유|무관)|소속
 _NARROW = re.compile(r'공격진|전방|공격수\s*추천|전술|걸리는|훈련코치|보강|업글|시세|패치|비교|\bvs\b', re.I)
 _EDIT = re.compile(r'같은조건|다시|바꿔|변경|고정|포메이션|(?:이하|까지)(?:로)?|(?:위주|우선|중심)(?:로)?')
 _PERSONAL = re.compile(r'내(?:경기|플레이|스타일)|내기록')
+_GRADE_RANGE = re.compile(r'(?<!\d)(\d{1,2})\s*(?:강|카)?\s*[~～∼–-]\s*(\d{1,2})\s*(?:강|카)(?!드)')
+_ALL_GRADE = re.compile(r'(?:전원|모두|전체|선발)\s*(\d{1,2}\s*(?:강|카)|백금|금카)|'
+                        r'(?<!\d)(\d{1,2}\s*(?:강|카)|백금|금카)\s*(?:팀|스쿼드|으로만|로만|통일)')
 _MATCH_STYLE = {'tiki': 'possession', 'control': 'possession', 'second': 'possession', 'left': 'cross', 'right': 'cross'}
 _GUIDE = '“550억 레알 4222, 총급여 310 이하, 침투 위주, 호날두 고정”처럼 적을 수 있어요.'
 
@@ -67,7 +76,7 @@ def _pin_changes(message: str, pins: list[dict], board: dict | None) -> tuple[li
                 return pins, '현재 스쿼드 시세는 8~11강을 지원해요. 이 범위에서 고정할 강화를 알려주세요.'
             classes = sorted({sp_id // 1_000_000 for sp_id in spec.ids}) if spec.explicit else []
             on_board = next((card for row in (board or {}).get('rows', []) for card in row
-                             if card['sp_id'] % 1_000_000 == player and (not classes or card['sp_id'] // 1_000_000 in classes)
+                             if card.get('sp_id') and card['sp_id'] % 1_000_000 == player and (not classes or card['sp_id'] // 1_000_000 in classes)
                              and (not levels or levels == card['grade'])), None)
             exact = spec.ids[0] if spec.explicit and len(spec.ids) == 1 else None
             active[player] = (_pinned_lineup_option(on_board, False) if on_board else
@@ -82,13 +91,79 @@ def _toggle_slot(previous: dict, slot: str, unlock: bool) -> tuple[dict, dict | 
     settings = {**previous['settings']}
     board = previous.get('board')
     player = next((card for row in (board or {}).get('rows', []) for card in row if card['position'] == slot), None)
-    if not player:
+    if not player or not player.get('sp_id'):
         return settings, None, f'{slot}에 배치된 선수를 확인하지 못했어요.'
     exact = _pinned_lineup_option(player, True)
     pins = [pin for pin in settings['pins'] if pin['player'] != exact['player']]
     settings['pins'] = pins if unlock else [*pins, exact]
     rows = [[{**card, 'locked': not unlock} if card['position'] == slot else card for card in row] for row in board['rows']]
     return settings, {**board, 'rows': rows}, ''
+
+
+def edit_squad(previous: dict, request: ScoutSquadEditRequest) -> tuple[dict, dict | None]:
+    settings, board = previous['settings'], previous['board']
+    slot = request.slot
+    occupied = [card for row in board['rows'] for card in row if card.get('sp_id')]
+    current = next((card for row in board['rows'] for card in row if card['position'] == slot), None)
+    if current is None:
+        raise ValueError('이 포메이션에 없는 자리예요.')
+    others = [card for card in occupied if card['position'] != slot]
+    used_bp = sum(int(card['bp']) for card in others)
+    used_salary = sum(card['salary'] for card in others)
+    replacement = {'position': slot}
+    if request.action != 'remove':
+        if not (catalog := lineup_catalog()):
+            raise DatacenterError('시세 데이터가 갱신 중이에요. 잠시 뒤 다시 시도해 주세요.')
+        active, market = catalog
+        if request.sp_id:
+            market = [card for card in market if card[0] == request.sp_id]
+        elif terms := tuple(filter(None, (normalized(_PLAYER_ALIASES.get(word.casefold(), word))
+                                           for word in request.query.split()))):
+            market = [card for card in market if all(term in normalized(f'{card[1]} {card[2]}') for term in terms)]
+        existing = {card['sp_id'] % 1_000_000 for card in others}
+        options = squad_slot_options(settings, slot, request.grade, market, lineup_evidence(active), existing)
+        traits = labels()['traits']
+        if request.dual_traits:
+            options = [option for option in options if len(option.intrinsic_new_traits) + bool(option.extra_new_trait) >= 2]
+
+        def limit_error(option: Option) -> str:
+            if used_bp + option.bp > settings['budget']:
+                return '남은 예산 초과'
+            if used_salary + option.salary > settings['salary']:
+                return '남은 급여 초과'
+            return ''
+
+        if request.action == 'search':
+            ranked = nsmallest(18, options, key=lambda card: (bool(limit_error(card)), -card.fit, card.bp))
+            return {'candidates': [{**lineup_player(option, traits), 'disabled_reason': limit_error(option)}
+                                   for option in ranked]}, None
+        if not options:
+            raise ValueError('팀컬러·포지션·2신특 조건을 충족하고 시세가 있는 카드만 넣을 수 있어요.')
+        option = options[0]
+        if error := limit_error(option):
+            raise ValueError(f'{error}로 선수를 넣지 못했어요.')
+        option = _style_evidence({slot: [option]}, settings['style'], {})[slot][0]
+        replacement = lineup_player(replace(option, pin=1), traits)
+
+    current_player = current.get('sp_id', 0) % 1_000_000
+    pins = [pin for pin in settings['pins'] if pin.get('slot') != slot and pin['player'] != current_player]
+    settings = {**settings, 'pins': pins}
+    players = others[:]
+    if replacement.get('sp_id'):
+        pins.append(_pinned_lineup_option(replacement, True))
+        settings.update(min_grade=min(settings['min_grade'], request.grade),
+                        max_grade=max(settings['max_grade'], request.grade))
+        players.append(replacement)
+    total = sum(int(card['bp']) for card in players)
+    board = {**board,
+             'rows': [[replacement if card['position'] == slot else card for card in row] for row in board['rows']],
+             'total_bp': str(total), 'remaining_bp': str(settings['budget'] - total),
+             'budget_utilization': round(100 * total / settings['budget'], 1),
+             'total_salary': sum(card['salary'] for card in players), 'budget_note': '',
+             'average_ovr': round(sum(card['ovr'] for card in players) / len(players), 1) if players else 0,
+             'checked_at': min((card.get('checked_at', board['checked_at']) for card in players), default=board['checked_at']),
+             'min_grade': settings['min_grade'], 'max_grade': settings['max_grade']}
+    return {'squad': board, 'answer': ''}, {'settings': settings, 'board': board}
 
 
 def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dict, dict, str] | None:
@@ -109,8 +184,10 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
     style = next((key for key, pattern in _STYLES.items() if re.search(pattern, text)), None)
     salary = _SALARY.search(message)
     pinned = _PIN.search(message)
+    grade_range, all_grade = _GRADE_RANGE.search(message), _ALL_GRADE.search(message)
     if not full and not (known_team and budget and (formation or re.search(r'짜\s*줘|맞춰\s*줘', message))) and not (
             previous and (pinned or salary or _NO_COLOR.search(text) or _PERSONAL.search(text) or
+                          grade_range or all_grade or
                           _EDIT.search(text) and (formation or budget or style or known_team or '같은조건' in text) or
                           not previous.get('board') and (budget or formation or known_team))):
         return None
@@ -157,12 +234,14 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         if error:
             return reply(error)
         settings['pins'] = pins
-    general_grade = re.search(r'(?:전원|모두|전체|선발)\s*(?:최소\s*)?(\d{1,2}\s*(?:강|카)|백금|금카)', message)
-    if general_grade:
-        level = _card_grade(general_grade[1]) or 11
-        if not 8 <= level <= 11:
-            return reply('전원 강화 조건은 8~11강으로 지정할 수 있어요.')
-        settings.update(min_grade=level, max_grade=level)
+    if grade_range or all_grade:
+        if grade_range:
+            low, high = map(int, grade_range.groups())
+        else:
+            low = high = _card_grade(all_grade[1] or all_grade[2]) or 11
+        if not 8 <= low <= high <= 11:
+            return reply('전원 강화 조건과 범위는 8~11강에서 지정할 수 있어요.')
+        settings.update(min_grade=low, max_grade=high)
     fields = [label for key, label in (('formation', '포메이션'), ('budget', '전체 BP 예산'), ('team', '팀컬러')) if key not in settings]
     if fields:
         return reply(f"선발 11명 구성에 필요한 항목은 {', '.join(fields)}예요. {_GUIDE}")
@@ -175,10 +254,17 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         return reply('같은 자리에 두 선수가 고정돼 있어요. 각 선수의 자리를 따로 지정하거나 한 선수의 고정을 해제해 주세요.')
     if any(pin.get('grade') and not settings['min_grade'] <= pin['grade'] <= settings['max_grade'] for pin in settings['pins']):
         return reply('고정 카드의 강화가 전원 강화 조건과 달라요. 고정을 해제하거나 전원 강화 조건을 바꿔주세요.')
+    if restricted := [pin['name'] for pin in settings['pins'] if pin.get('sp_id') and is_bound_moment(pin['sp_id'])]:
+        return reply(f"{', '.join(restricted)} 카드의 시즌은 거래 제한 모먼트예요. 구매 예산 스쿼드에는 거래 가능한 시즌을 지정해 주세요.")
     board, error = build_squad(settings)
     if not board:
         return reply(error, 'no_result')
     pinned_cards = {card['sp_id'] % 1_000_000: card for row in board['rows'] for card in row if card['locked']}
     settings['pins'] = [{**pin, 'sp_id': pinned_cards[pin['player']]['sp_id'], 'grade': pinned_cards[pin['player']]['grade']}
                         for pin in settings['pins']]
-    return {'answer': '', 'sources': [SALARY_NOTICE], 'squad': board}, {'settings': settings, 'board': board}, 'answered'
+    sources = [SALARY_NOTICE, TRAIT_SOURCE, MARKET_SOURCE, MOMENT_SOURCE]
+    if board.get('ranker_date'):
+        sources.append(RANKER_SOURCE)
+    if board.get('ranker_lineups') or board.get('ranker_budget_lineups'):
+        sources.append(LINEUP_SOURCE)
+    return {'answer': '', 'sources': sources, 'squad': board}, {'settings': settings, 'board': board}, 'answered'

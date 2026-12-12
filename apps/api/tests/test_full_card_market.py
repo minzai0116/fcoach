@@ -1,6 +1,9 @@
+from datetime import datetime
+import json
 import time
 import unittest
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
 from app.services import full_card_market as market
 from app.services.player_datacenter import _attack_card_key
@@ -38,3 +41,20 @@ class FullCardMarketTest(unittest.TestCase):
               patch.object(market, '_price_rows', return_value={'13': [1700003600, 800, 900, 1000, 1100]}) as read):
             self.assertEqual(market.card_quote(13, 11), {'bp': '1100', 'checked_at': '2023-11-14T23:13:20+00:00'})
             read.assert_called_once_with(1700000000, 13)
+
+    def test_squad_evidence_is_published_in_the_same_generation_as_prices(self):
+        now = int(time.time())
+        day = datetime.fromtimestamp(now, ZoneInfo('Asia/Seoul')).date().isoformat()
+        evidence = {'ranker': {'date': day, 'rank_to': 1000, 'positions': {'CB': {'881000001:11': 1.2}}},
+                    'trades': {'date': day, 'cards': ['881000001:11']}}
+        snapshot = {'generation': now, 'colors': [11], 'expected': 1, 'scout': market.pack([[]]),
+                    'prices': [market.pack({})] * market.PRICE_SHARDS, 'squad_evidence': evidence}
+        cache = Mock(run_script=Mock(return_value=1), get_json=Mock(return_value=evidence))
+        with patch.object(market, '_cache', cache):
+            self.assertTrue(market.publish(snapshot, 7200))
+            _, keys, _, _, manifest, *values = cache.run_script.call_args.args
+            self.assertTrue(json.loads(manifest)['squad_evidence'])
+            self.assertEqual(keys[-1], market._evidence_key(now))
+            self.assertEqual(json.loads(values[-1]), evidence)
+            self.assertEqual(market.lineup_evidence(json.loads(manifest)), evidence)
+            self.assertEqual(market.lineup_evidence({'generation': now}), {})

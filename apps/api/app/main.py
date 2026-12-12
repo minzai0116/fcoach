@@ -27,7 +27,7 @@ from app.db import (
     save_user_lookup,
     upsert_matches,
 )
-from app.models import AnalysisRunRequest, BeforeAfterRequest, EventTrackRequest, ExperimentCreateRequest, ScoutCoachRequest, UserSearchResponse
+from app.models import AnalysisRunRequest, BeforeAfterRequest, EventTrackRequest, ExperimentCreateRequest, ScoutCoachRequest, ScoutSquadEditRequest, UserSearchResponse
 from app.analytics_schema import PRODUCTION_HOSTS
 from app.services.analysis import (
     create_experiment,
@@ -637,6 +637,20 @@ def squad_coach(request: Request, feed_id: str, req: ScoutCoachRequest, tasks: B
 @app.post('/scout-coach', response_model=None)
 def standalone_scout_coach(request: Request, req: ScoutCoachRequest, tasks: BackgroundTasks) -> dict | Response:
     return _scout_coach(request, req, req.feed_id, tasks)
+
+
+@app.post('/scout-coach/squad-edit')
+def scout_squad_edit(request: Request, response: Response, req: ScoutSquadEditRequest) -> dict:
+    _enable_squad_scout(request, 'scout_squad_edit', max_requests=40)
+    if not scout_coach.enabled():
+        raise HTTPException(status_code=404, detail='스쿼드 코치를 사용할 수 없습니다.')
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        return scout_coach.edit_lineup(req)
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 def _authorize_publication(authorization: str | None, key_name: str) -> None:

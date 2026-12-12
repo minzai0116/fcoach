@@ -45,6 +45,22 @@ class ScoutCoachRequest(BaseModel):
     tracking_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
 
 
+class ScoutSquadEditRequest(BaseModel):
+    conversation: str = Field(pattern=r'^[a-f0-9]{32}$')
+    action: Literal['search', 'replace', 'remove']
+    slot: str = Field(pattern=r'^[A-Z]{2,3}$')
+    grade: Literal[8, 9, 10, 11] = 8
+    query: str = Field(default='', max_length=64)
+    sp_id: int | None = Field(default=None, ge=100_000_000, le=999_999_999)
+    dual_traits: bool = False
+
+    @model_validator(mode='after')
+    def replace_requires_card(self):
+        if self.action == 'replace' and self.sp_id is None:
+            raise ValueError('교체할 카드 번호가 필요해요.')
+        return self
+
+
 class ExperimentCreateRequest(BaseModel):
     ouid: str
     match_type: MatchType

@@ -12,6 +12,7 @@ import requests
 
 from app.services import full_card_market as market
 from app.services.player_datacenter import DatacenterError, affiliation_colors
+from app.services.squad_evidence import current_evidence, refresh_evidence
 from prefetch_market_index import _DETAIL_MAX_AGE, candidate_quotes, refresh_index
 from refresh_full_card_market import refresh_locked
 
@@ -51,6 +52,23 @@ def build_snapshot(price_path: Path, index_path: Path) -> tuple[dict, dict]:
              'prices': [market.pack(shard) for shard in shards]}, counts)
 
 
+def lineup_evidence(path: Path, price_path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    evidence = current_evidence({'lineups': json.loads(path.read_text())}).get('lineups', {})
+    if not evidence:
+        return {}
+    cards = [card for row in evidence['rows'] for card in row['cards']]
+    ids = sorted({card[1] for card in cards})
+    marks = ','.join('?' for _ in ids)
+    with closing(sqlite3.connect(f'file:{price_path}?mode=ro', uri=True)) as db:
+        grades = {sp_id: json.loads(quote)['grade_prices'] for sp_id, quote in db.execute(
+            f'SELECT sp_id, quote FROM cards WHERE sp_id IN ({marks}) AND quote IS NOT NULL', ids)}
+    for card in cards:
+        card[3] = int(grades.get(card[1], {}).get(str(card[2]), 0))
+    return evidence
+
+
 def publish(snapshot: dict, url: str, key_path: Path) -> tuple[int, str | None]:
     payload = json.dumps(snapshot, separators=(',', ':')).encode()
     if len(payload) > market.MAX_PUBLICATION_BYTES:
@@ -88,6 +106,14 @@ def main() -> int:
                 return 1
         print(json.dumps(refresh_index(args.db, index_path, args.db.parent / 'card-catalog.sqlite3', 600)), flush=True)
         snapshot, counts = build_snapshot(args.db, index_path)
+        evidence = refresh_evidence(args.db.parent / 'squad-evidence.json')
+        try:
+            if lineups := lineup_evidence(args.db.parent / 'squad-lineups.json', args.db):
+                evidence['lineups'] = lineups
+        except (OSError, ValueError) as error:
+            print(f'랭커 선발 표본을 읽지 못했습니다. {error}', flush=True)
+        if evidence:
+            snapshot['squad_evidence'] = evidence
         bytes_sent, timing = publish(snapshot, args.url, args.key_file)
     except (DatacenterError, requests.RequestException, ValueError, sqlite3.Error, RuntimeError, OSError) as error:
         parser.exit(1, f'{error}\n')

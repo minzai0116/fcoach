@@ -16,6 +16,7 @@ import { FormationTactics, ScoutTactics, type CoachPlan, type FormationPlan, typ
 import { ScoutShopComparison, type MembershipTier, type ShopComparison } from "./ScoutShopComparison";
 import { ScoutQuestionExamples } from "./ScoutQuestionExamples";
 import { ScoutSquadPitch, type ScoutSquad } from "./ScoutSquadPitch";
+import type { SquadEdit } from "./SquadCardPicker";
 import styles from "./SquadScoutPanel.module.css";
 
 type Source = { url: string; title: string; date?: string; trait?: string };
@@ -31,7 +32,7 @@ type Reply = { answer: string; sources: Source[]; recommendation?: Recommendatio
   shop_comparison?: ShopComparison; attacker_recommendation?: AttackerRecommendation; game_guide?: boolean; squad?: ScoutSquad };
 type Turn = { question: string; reply: Reply };
 type AnswerUpdate = { index: number; tier?: MembershipTier; error?: string };
-type CoachRequest = CoachingPrompt & { update?: Omit<AnswerUpdate, "error"> };
+type CoachRequest = CoachingPrompt & { update?: Omit<AnswerUpdate, "error">; squadEdit?: SquadEdit };
 type CoachInsight = { kind: "trend" | "ranker"; title: string; scope: string; mine_label: string; reference_label: string;
   pairs: Array<{ mine: ComparableMetric; reference: ComparableMetric }>; action?: string };
 
@@ -107,10 +108,11 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
 
   async function ask(request?: CoachRequest) {
     const message = (request?.message ?? draft.message).trim();
-    if (!message || busy) return;
+    if (!message || busy) return false;
     const update = request?.update;
+    const squadEdit = request?.squadEdit;
     const original = update ? turns[update.index] : undefined;
-    if (update && !original) return;
+    if (update && !original || squadEdit && !original?.reply.conversation) return false;
     if (update) {
       setAnswerUpdate(update);
     } else {
@@ -127,9 +129,10 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
       void trackAttackSearch(trackingId, setAttackProgress, tracker.signal);
     }
     try {
-      const reply = await requestApi<Reply>("/scout-coach", {
+      const reply = await requestApi<Reply>(squadEdit ? "/scout-coach/squad-edit" : "/scout-coach", {
         method: "POST",
-        body: JSON.stringify({ context: request?.context ?? (update ? undefined : draft.context ?? activeContext), feed_id: feedId,
+        body: JSON.stringify(squadEdit ? { ...squadEdit, conversation: original?.reply.conversation }
+          : { context: request?.context ?? (update ? undefined : draft.context ?? activeContext), feed_id: feedId,
           conversation: update ? original?.reply.conversation ?? undefined : conversation, analysis, message,
           option_update: Boolean(update), share_question: COACH_QUESTION_SHARING && !update, tracking_id: trackingId,
           supports_unbudgeted_attack: true }),
@@ -139,7 +142,8 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         const valid = original.reply.shop_comparison ? reply.shop_comparison?.status === "ready" :
           original.reply.squad ? Boolean(reply.squad) : Boolean(reply.recommendation);
         if (!valid) throw new Error(reply.answer || "조건을 적용하지 못했어요. 잠시 후 다시 시도해 주세요.");
-        setTurns(previous => previous.map(turn => turn === original ? { ...turn, reply } : turn));
+        setTurns(previous => previous.map(turn => turn === original
+          ? { ...turn, reply: squadEdit ? { ...turn.reply, ...reply } : reply } : turn));
         setAnswerUpdate(undefined);
       } else {
         setTurns(previous => [...previous, { question: message, reply }]);
@@ -158,10 +162,12 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         setTurns(previous => previous.map(turn => turn.reply === reply
           ? { ...turn, reply: { ...reply, answer: "", attack, attack_search: undefined } } : turn));
       }
+      return true;
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : `${COACH_CHAT_NAME}에 연결하지 못했습니다.`;
       if (update) setAnswerUpdate({ ...update, error: message });
       else setError(message);
+      return false;
     } finally {
       tracker.abort();
       setBusy(false);
@@ -228,8 +234,13 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
               {turn.reply.formation_tactics && <FormationTactics plan={turn.reply.formation_tactics} />}
               {turn.reply.coach_tactics && <FormationTactics plan={turn.reply.coach_tactics} />}
               {turn.reply.card_comparison && <ScoutCardComparison result={turn.reply.card_comparison} />}
-              {turn.reply.squad && <ScoutSquadPitch squad={turn.reply.squad} busy={busy} onPin={turn.reply.conversation
+              {turn.reply.squad && <ScoutSquadPitch squad={turn.reply.squad} busy={busy} conversation={turn.reply.conversation}
+                editError={update?.error} onEdit={turn.reply.conversation
+                  ? squadEdit => ask({ message: "선발 편집", squadEdit, update: { index } }) : undefined}
+                onPin={turn.reply.conversation
                 ? (position, locked) => void ask({ message: `${position} 고정${locked ? " 해제" : ""}`, update: { index } })
+                : undefined} onGrade={turn.reply.conversation
+                ? strict => void ask({ message: strict ? "전원 11강" : "8~11강 허용", update: { index } })
                 : undefined} />}
               {turn.reply.trait_usage && <TraitUsageTable usage={turn.reply.trait_usage} />}
               {turn.reply.review && <CoachingReviewContent review={turn.reply.review} />}
@@ -249,7 +260,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
                     const context = turn.reply.recommendation?.coach_context;
                     if (context) void ask({ context, update: { index }, message: "특성 팀컬러 변경 허용으로 다시 찾기" });
                   }}>특성 팀컬러 변경 허용으로 다시 찾기</button>}
-              {update && !update.tier && (update.error ? <p className="notice error" role="alert">{update.error}</p>
+              {update && !update.tier && (update.error ? (!turn.reply.squad && <p className="notice error" role="alert">{update.error}</p>)
                 : <p className={styles.optionStatus} role="status"><span className={styles.sendSpinner} aria-hidden="true" /> 결과를 다시 계산하고 있어요.</p>)}
               {!!turn.reply.recommendation?.candidates.length && <CandidateCards candidates={turn.reply.recommendation.candidates}
                 onAsk={turn.reply.recommendation.coach_context ? message => prepareQuestion(message, turn.reply.recommendation?.coach_context) : undefined} />}

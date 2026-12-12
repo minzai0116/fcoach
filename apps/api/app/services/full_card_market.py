@@ -55,7 +55,13 @@ def _price_key(generation: int, shard: int) -> str:
     return f'{_PREFIX}{generation}:price:{shard}'
 
 
+def _evidence_key(generation: int) -> str:
+    return f'{_PREFIX}{generation}:squad-evidence'
+
+
 def publish(snapshot: dict, price_ttl: int) -> bool | None:
+    from app.services.squad_evidence import current_evidence
+
     if not isinstance(snapshot, dict):
         raise ValueError('Invalid market archive')
     generation, colors, expected, scout, prices = (snapshot.get(key) for key in
@@ -77,8 +83,13 @@ def publish(snapshot: dict, price_ttl: int) -> bool | None:
     expires = generation + price_ttl
     manifest = {'generation': generation, 'expires_at': expires, 'colors': colors, 'cards': expected}
     keys = [_MANIFEST, _scout_key(generation), *(_price_key(generation, i) for i in range(PRICE_SHARDS))]
+    payloads = [json.dumps(scout), *(json.dumps(shard) for shard in prices)]
+    if evidence := current_evidence(snapshot.get('squad_evidence')):
+        manifest['squad_evidence'] = True
+        keys.append(_evidence_key(generation))
+        payloads.append(json.dumps(evidence, separators=(',', ':')))
     written = _cache.run_script(_PUBLISH, keys, expires, generation, json.dumps(manifest),
-                                json.dumps(scout), *(json.dumps(shard) for shard in prices))
+                                *payloads)
     return written == 1 if written is not None else None
 
 
@@ -112,6 +123,12 @@ def lineup_catalog() -> tuple[dict, list] | None:
     except (CatalogUnavailable, ValueError, zlib.error):
         return None
     return (active, rows) if len(rows) == active['cards'] else None
+
+
+def lineup_evidence(active: dict) -> dict:
+    from app.services.squad_evidence import current_evidence
+
+    return current_evidence(_cache.get_json(_evidence_key(active['generation']))) if active.get('squad_evidence') else {}
 
 
 def prepared_pages(active: dict, colors: list[int], grade: int, queries: tuple) -> dict | None:
