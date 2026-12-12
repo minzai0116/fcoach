@@ -41,6 +41,7 @@ class ScoutCoachRequest(BaseModel):
     message: str = Field(min_length=1, max_length=600)
     share_question: bool = Field(default=False, strict=True)
     option_update: bool = Field(default=False, strict=True)
+    supports_unbudgeted_attack: bool = Field(default=False, strict=True)
     tracking_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
 
 

@@ -10,7 +10,7 @@ from uuid import uuid4
 from app.services.attack_scout import WING_PAIR_SCOPE, chat_attack_summary, recommend_attack
 from app.services.attack_search import start_search
 from app.services.cache import CacheClient
-from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades, team_color_question
+from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades, team_color_question, trait_team_question
 from app.services.scout_attacker import attacker_answer, attacker_followup, attacker_request, class_followup, personal_request
 from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
 from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
@@ -346,7 +346,7 @@ def _empty_recommendation(result: dict, grades: str | None = None) -> str:
 
 def answer(feed_id: str | None, context_key: str | None, message: str, conversation_key: str | None = None,
            analysis_key: str | None = None, *, observation: Observation | None = None,
-           tracking_id: str | None = None) -> dict:
+           tracking_id: str | None = None, supports_unbudgeted_attack: bool = True) -> dict:
     observation = observation or Observation()
     message, new_topic = split_new_topic(message)
     message = normalize_question(message)
@@ -588,7 +588,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**reply, 'answer': text, 'recommendation': result}
     if intent == 'attack_compare':
         if team_color_question(message):
-            previous = last_attack or (session.get('attack_settings') if not parse_budget(message) and not parse_formation(message) else None)
+            previous = last_attack
+            if previous is None and not (parse_budget(message) or parse_formation(message) or trait_team_question(message)):
+                previous = session.get('attack_settings')
             conditions, clarification = attack_settings(message, previous, preferred_formation=profile.get('formation'))
         else:
             conditions, clarification = attack_settings(message, last_attack)
@@ -596,6 +598,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         if clarification:
             observation.outcome = 'clarification'
             return {**reply, 'answer': clarification}
+        text_only = conditions.get('budget') is None and not supports_unbudgeted_attack
         if conditions.get('all_colors') and conditions.get('color_ids') is None:
             search_options = {key: value for key, value in conditions.items() if key != 'all_colors'}
             if tracking_id:
@@ -605,11 +608,17 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                 observation.outcome = 'error'
             elif search.get('status') == 'complete' and not search['result']['lineups']:
                 observation.outcome = 'no_result'
+            if text_only:
+                if search['status'] == 'complete':
+                    return {**reply, 'answer': chat_attack_summary(search['result'])}
+                return {**reply, 'answer': search.get('error') or '팀컬러를 확인하는 중이에요. 잠시 뒤 같은 질문을 보내주세요.'}
             text = ('요청한 팀을 제외하고 공식 소속 팀컬러에서 찾아볼게요.' if conditions.get('excluded_color_ids')
                     else '공식 소속 팀컬러 전체에서 찾아볼게요.')
-            if conditions['formation'] == WING_PAIR_SCOPE:
+            if conditions.get('budget') is None:
+                text = '조건을 충족하는 팀과 확인된 최저 조합 비용을 찾아볼게요.'
+            elif conditions['formation'] == WING_PAIR_SCOPE:
                 text = f"양쪽 윙 합산 {format_bp(conditions['budget'])} 기준으로 {text}"
-            if conditions.get('slot_traits'):
+            elif conditions.get('slot_traits'):
                 text = f"지정한 {len(conditions['slot_traits'])}자리의 특성과 합산 {format_bp(conditions['budget'])} 기준으로 {text}"
             return {**reply, 'answer': text, 'attack_search': search}
         attack = recommend_attack(**conditions)
@@ -618,7 +627,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         description = chat_attack_summary(attack)
         if re.search(r'급여.{0,8}(?:\d|이하|한도)', message):
             description = '공격진 조합은 예산으로 검색해요. 급여는 비교 결과에서 참고할 수 있습니다.\n\n' + description
-        return {**reply, 'answer': description, 'attack': attack}
+        return {**reply, 'answer': description, **({} if text_only else {'attack': attack})}
     if intent == 'trait_slots':
         return {**reply, 'answer': '8강 이상 공격수는 강화로 신규 특성 한 개를 추가로 장착할 수 있어요. 11강 이상에서 제공되는 집중 훈련은 별도 혜택입니다.'}
     if intent == 'lineup':

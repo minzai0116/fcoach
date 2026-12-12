@@ -28,6 +28,10 @@ _TEAM_CONDITION = re.compile(r'\s*(?:(?:팀\s*(?:컬러|캐미|케미)|[캐케]�
                              r'(?:(?P<exclude>빼고|제외|말고)|(?P<benchmark>보다|대비|[과와]\s*비교))')
 _WING_PAIR = re.compile(r'(?:양쪽|양측|좌우|양)윙|윙(?:둘|두명)|(?:lm|lw)(?:과|와|랑)?(?:rm|rw)')
 _TEAM_CHOICE = re.compile(r'(?:팀(?:컬러|[캐케]미)?)(?:으로|이랑|은|이|을)?(?:어디|뭐|추천|찾|있)|어떤팀')
+_TRAIT_TEAM = re.compile(r'(?:쓸수있(?:는|을)|쓸만한|가능한|되는|달수있(?:는|을)|달리는)팀'
+                         r'|(?:팀|팀컬러|팀캐미|팀케미)(?:을|를|이|은|는)?(?:알려|어디|뭐|추천|찾|있)|어떤팀')
+_ATTACK_COUNT = re.compile(r'(?:공격진|전방)([34])명')
+_NO_BUDGET = re.compile(r'(?:예산|가격|시세)(?:은|는|을|를)?(?:상관없|없이|제한없이|안넣고|안정하고)')
 _WING_MENTION = re.compile(r'윙|양쪽측면|좌우측면|(?:lw|rw|lm|rm)')
 _MIN_WING_FOOT = re.compile(r'약발(?:이|은)?(?:최소)?([1-5])(?!\d|이하|미만)')
 _TOTAL_BUDGET = re.compile(
@@ -50,14 +54,21 @@ def _wing_team_question(text: str) -> bool:
     return bool(_WING_MENTION.search(text) and _TEAM_CHOICE.search(text))
 
 
+def trait_team_question(message: str) -> bool:
+    text = normalized(message)
+    return bool(_TRAIT_MENTION.search(text) and _TRAIT_TEAM.search(text) and
+                (parse_formation(message) or _ATTACK_COUNT.search(text) or '공격진' in text
+                 or _wing_team_question(text) or _POSITION_GROUP.search(message)))
+
+
 def team_color_question(message: str) -> bool:
     text = normalized(message)
     team = re.search(r'(?:팀컬러|팀캐미|팀케미).{0,14}(?:추천|골라|어디|뭐가좋|어디가좋|괜찮)', text)
     positional = _TEAM_CHOICE.search(text) and _POSITION_GROUP.search(message) and _TRAIT_MENTION.search(text)
     budget_traits = (_TOTAL_BUDGET.search(message) and _TRAIT_MENTION.search(text)
                      and re.search(r'어디|어떤팀|팀추천|팀으로|맞[춰쳐]줘', text))
-    return bool((team or _wing_team_question(text) or positional or budget_traits)
-                and not re.search(r'특성팀컬러|강화팀컬러|훈련코치|유지|변경허용|적용조건', text))
+    return bool((team or _wing_team_question(text) or positional or budget_traits or trait_team_question(message))
+                and not re.search(r'내(?:팀|스쿼드)|우리(?:팀|스쿼드)|특성팀컬러|강화팀컬러|훈련코치|유지|변경허용|적용조건', text))
 
 
 def prefers_gold_grades(message: str) -> bool:
@@ -134,6 +145,10 @@ def read_grades(message: str, settings: dict) -> str | None:
 
 
 def _attack_budget(message: str, text: str, settings: dict, count: int) -> str | None:
+    if _NO_BUDGET.search(text) and parse_budget(message) is None:
+        for field in ('budget', 'squad_budget', 'estimated_attack_budget'):
+            settings.pop(field, None)
+        return None
     scope = ('양쪽 윙' if settings['formation'] == WING_PAIR_SCOPE else
              f'요청 포지션 {count}명' if settings.get('slot_traits') else f'공격진 {count}명')
     if total := _TOTAL_BUDGET.search(message):
@@ -196,6 +211,9 @@ def attack_settings(message: str, previous: dict | None, *, preferred_formation:
         if formation not in FORMATIONS:
             return settings, '지원 포메이션에서 골라주세요. ' + ' · '.join(FORMATIONS)
         settings['formation'] = formation
+    elif player_count := _ATTACK_COUNT.search(text):
+        if len(SEARCH_SLOTS[settings['formation']]) != int(player_count[1]):
+            settings['formation'] = DEFAULT_FORMATION if player_count[1] == '4' else '4-1-2-3'
     elif wing_team and '공격진' not in text:
         settings['formation'] = WING_PAIR_SCOPE
     wing_pair_only = settings['formation'] == WING_PAIR_SCOPE
@@ -273,6 +291,11 @@ def attack_settings(message: str, previous: dict | None, *, preferred_formation:
 
     if error := _attack_budget(message, text, settings, count):
         return settings, error
+    if choose_color and settings.get('budget') is None and trait_team_question(message):
+        settings['find_trait_teams'] = True
+    if settings.get('budget') is None and settings.get('find_trait_teams'):
+        settings['budget'] = None
+        return settings, None
     if not settings.get('budget'):
         if settings.get('slot_traits'):
             return settings, f'요청한 {count}자리에 쓸 합산 예산을 알려주세요. “110억 이하”처럼 적으면 팀컬러를 비교해요.'

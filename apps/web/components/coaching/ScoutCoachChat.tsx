@@ -130,7 +130,8 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         method: "POST",
         body: JSON.stringify({ context: request?.context ?? (update ? undefined : draft.context ?? activeContext), feed_id: feedId,
           conversation: update ? original?.reply.conversation ?? undefined : conversation, analysis, message,
-          option_update: Boolean(update), share_question: COACH_QUESTION_SHARING && !update, tracking_id: trackingId }),
+          option_update: Boolean(update), share_question: COACH_QUESTION_SHARING && !update, tracking_id: trackingId,
+          supports_unbudgeted_attack: true }),
       }, { timeoutMs: 115_000 });
       tracker.abort();
       if (original) {

@@ -34,12 +34,13 @@ export type AttackResult = {
   lineups: Lineup[];
   value_lineups?: Lineup[];
   checked: (TeamColor & { status: "matched" | "no_lineup" | "unavailable"; cards?: number; limit_reached?: boolean })[];
-  budget_bp: string; grade: number; max_grade?: number; focus: Focus; formation?: string; slot_count?: number;
+  budget_bp: string | null; grade: number; max_grade?: number; focus: Focus; formation?: string; slot_count?: number;
   traits?: Trait[]; preferred_trait?: number | null;
   pick_scope?: { date: string; rank_from: number; rank_to: number; url: string; complete?: boolean } | null;
   team_scope?: "selected" | "daily" | "default" | "all";
   excluded_teams?: string[];
   budget_target_percent?: number;
+  lowest_cost?: boolean;
   wing_min_weak_foot?: number; wing_dual_traits?: boolean; crossing?: boolean; wing_pair_only?: boolean;
   slot_traits?: Record<string, { codes: number[]; match: "any" | "all" }>;
   squad_budget_bp?: string; estimated_attack_budget?: boolean; price_checked_at?: string;
@@ -171,9 +172,11 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
   const count = result.slot_count ?? 4;
   const wingPair = result.wing_pair_only;
   const budgetScope = wingPair ? "양쪽 윙" : "공격진";
+  const budget = result.budget_bp;
+  const budgetBp = budget ? BigInt(budget) : null;
   const unmatched = checked.filter(color => color.status === "no_lineup").length;
   const failed = checked.filter(color => color.status === "unavailable");
-  const groups = [{ title: result.team_scope === "all" ? "상위 조합" : "", rows: lineups }];
+  const groups = [{ title: result.lowest_cost ? "합산 기준가 낮은 순" : result.team_scope === "all" ? "상위 조합" : "", rows: lineups }];
   const lineupKey = (lineup: Lineup) => `${lineup.id}:${lineup.players.map(player => `${player.sp_id}:${player.grade}`).join(",")}`;
   const shownLineups = new Set(result.crossing ? lineups.map(lineupKey) : []);
   const valueLineups = result.value_lineups?.filter(lineup => !shownLineups.has(lineupKey(lineup)));
@@ -191,31 +194,33 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
     result.wing_dual_traits && `양쪽 윙 각각 ${traits.map(trait => trait.label).join("·")} 동시 적용`,
   ].filter(Boolean).join(" · ");
   return <div className={styles.attackResults}>
-    {(!compact || !traits.length || !!restrictions || wingPair || positional) && <div className={styles.heading}>
+    {(!compact || result.lowest_cost || !traits.length || !!restrictions || wingPair || positional) && <div className={styles.heading}>
       <h5>{wingPair ? "양쪽 윙이 맞는 팀컬러" : positional ? "포지션별 특성이 맞는 팀컬러" : "팀컬러별 공격진 추천"}</h5>
-      <p>{wingPair ? "LW·RW 2명" : `${formation} · ${positional ? "비교 포지션" : "공격진"} ${count}명`} · {gradeRange} · 합산 예산 {priceText(result.budget_bp)}</p>
+      <p>{wingPair ? "LW·RW 2명" : `${formation} · ${positional ? "비교 포지션" : "공격진"} ${count}명`} · {gradeRange} · {budget ? `합산 예산 ${priceText(budget)}` : "예산 제한 없이 검색"}</p>
     </div>}
     {result.price_checked_at && <p className={styles.note}>시세 확인 · <time dateTime={result.price_checked_at}>
       {priceCheckedTime.format(new Date(result.price_checked_at))}
     </time></p>}
     {positional && <p className={styles.note}>{slotRules.map(([slot, rule]) => `${slot} ${ruleLabel(rule)}`).join(" · ")}</p>}
     {!!restrictions && <p className={styles.note}>{restrictions}</p>}
-    {result.squad_budget_bp && <p className={styles.note}>
-      구단가치 {priceText(result.squad_budget_bp)} 기준 · {result.estimated_attack_budget && "초기 "}{budgetScope} 예산 {priceText(result.budget_bp)}
+    {result.squad_budget_bp && budget && <p className={styles.note}>
+      구단가치 {priceText(result.squad_budget_bp)} 기준 · {result.estimated_attack_budget && "초기 "}{budgetScope} 예산 {priceText(budget)}
       {result.estimated_attack_budget && " · 다른 금액을 말하면 다시 비교할 수 있어요."}
     </p>}
-    {!!lineups.length && <p className={styles.note}>{result.crossing
+    {!!lineups.length && <p className={styles.note}>{result.lowest_cost
+      ? "조건을 모두 충족하는 팀마다 확인된 기준가로 가장 저렴한 조합을 골랐어요."
+      : result.crossing
       ? wingPair ? "등록 포지션과 최저 OVR이 비슷한 조합은 양쪽 윙의 크로스를 비교했어요."
         : "공격진의 등록 포지션과 최저 OVR을 보고, 비슷한 조합은 양쪽 윙의 크로스와 원톱의 헤더를 비교했어요."
       : traits.length
       ? "요청한 특성 적용을 먼저 비교합니다. 같은 조건에서는 포지션이 맞는 선수, 등록 OVR과 예산 배분을 봅니다."
       : "등록 포지션이 맞는 자리 수와 조합에서 가장 낮은 OVR을 먼저 비교해, 한 자리가 약해지지 않도록 골랐어요."}</p>}
-    {result.team_scope === "all" && !!lineups.length && !result.value_lineups?.length &&
+    {!result.lowest_cost && result.team_scope === "all" && !!lineups.length && !result.value_lineups?.length &&
       <p className={styles.note}>예산의 30% 이상을 쓰면서 {traits.length ? "특성과 능력치" : "등록 포지션과 능력치"} 조건을 충족하는 가성비 조합이 없어요.</p>}
     {groups.map(group => <Fragment key={group.title}>
       {!!group.rows.length && group.title && <h5 className={styles.attackGroupTitle}>{group.title}</h5>}
       {group.rows.map((lineup, index) => {
-      const usedBp = BigInt(lineup.total_bp), budgetBp = BigInt(result.budget_bp);
+      const usedBp = BigInt(lineup.total_bp);
       const coverage = positional ? `특성 조건 ${slotRules.length}자리 충족 · 최저 OVR ${lineup.lowest_overall}`
         : result.wing_dual_traits ? `양쪽 윙 두 특성 · 최저 OVR ${lineup.lowest_overall}`
         : traits.length === 2 ? `두 특성 동시 ${lineup.dual}/${count}명`
@@ -236,14 +241,14 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
         <div className={styles.attackTeamTotals}><span>{priceText(lineup.total_bp)}</span><span>급여 {lineup.total_salary}</span></div>
       </summary>
       <div className={styles.attackTeamBody}>
-        <p className={styles.note}>예산 {budgetShare(usedBp, budgetBp)} 사용 · 잔여 {priceText(String(budgetBp - usedBp))}</p>
+        {budgetBp !== null && <p className={styles.note}>예산 {budgetShare(usedBp, budgetBp)} 사용 · 잔여 {priceText(String(budgetBp - usedBp))}</p>}
         {result.squad_budget_bp && <p className={styles.note}>구단가치 기준 나머지 {11 - count}자리 몫 {priceText(String(BigInt(result.squad_budget_bp) - usedBp))}</p>}
         {budgetUpgrade && <p className={styles.note}><strong>예산 보강</strong> · {priceText(budgetUpgrade.previous_bp)} 조합 대비
           OVR 합계 {budgetUpgrade.previous_total_overall} → {lineup.total_overall}
           {lineup.lowest_overall !== budgetUpgrade.previous_lowest_overall && ` · 최저 OVR ${budgetUpgrade.previous_lowest_overall} → ${lineup.lowest_overall}`}</p>}
         {lineup.uses_gold_fallback && <p className={styles.note}>{budgetUpgrade
           ? "예산 보강에 11강 카드를 포함했어요." : "8~10강에서 부족한 자리를 11강으로 보완했어요."}</p>}
-        {initiallyOpen && !budgetUpgrade && !!budgetTarget && usedBp * 100n < budgetBp * BigInt(budgetTarget) &&
+        {initiallyOpen && !budgetUpgrade && !!budgetTarget && budgetBp !== null && usedBp * 100n < budgetBp * BigInt(budgetTarget) &&
           <p className={styles.note}>조회한 카드 중 예산을 더 활용하면서 각 자리의 능력치를 유지하거나 높이는 보강안이 제한적이었어요.</p>}
         {!!traits.length && <p className={styles.note}>{traits.map(trait => `${trait.label} ${lineup.trait_counts?.[trait.code] ?? (trait.code === 63 ? lineup.speed_count : lineup.hearts_count)}명`).join(" · ")}</p>}
         {upgrade && original && <aside className={styles.attackUpgrade}>
@@ -265,7 +270,7 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
             </div>
             <small>{player.registered_position} 등록 OVR {player.overall} · 급여 {player.salary}</small>
             <div className={styles.attackPlayerPrice}><strong>{priceText(player.bp)}</strong>
-              <small>예산의 {budgetShare(BigInt(player.bp), budgetBp)}</small></div>
+              {budgetBp !== null && <small>예산의 {budgetShare(BigInt(player.bp), budgetBp)}</small>}</div>
             <CardFeet profile={player.feet} />
             {player.role_stats && <small>{Object.entries(player.role_stats).map(([label, value]) => `${label} ${value}`).join(" · ")}</small>}
             {player.ranker_pick ? <small>랭커 픽률 <strong>{rateText.format(player.ranker_pick.percent)}%</strong> · {player.ranker_pick.position ?? "전체 포지션"}{player.ranker_pick.grade_specific && ` · ${player.grade}강`}</small>
@@ -284,7 +289,8 @@ export function AttackLineupResults({ result, compact = false }: { result: Attac
       </div>
       </details>;
     })}</Fragment>)}
-    {!lineups.length && <p role="status">{positional ? "포지션별 특성과 합산 예산을 모두 충족하는 조합을 찾지 못했어요."
+    {!lineups.length && <p role="status">{budget === null ? "조회한 팀컬러에서 요청한 조건을 모두 충족하는 조합을 찾지 못했어요."
+      : positional ? "포지션별 특성과 합산 예산을 모두 충족하는 조합을 찾지 못했어요."
       : restrictions
       ? `양쪽 윙 조건과 ${budgetScope} 예산을 모두 충족하는 조합을 찾지 못했어요. 예산이나 특성·약발 조건을 바꿔 다시 찾을 수 있어요.`
       : `조회한 후보에서 예산에 맞는 ${count}인 조합을 찾지 못했습니다.`}</p>}
