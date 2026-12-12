@@ -41,6 +41,10 @@
   overflow-wrap: anywhere;
 }
 .totals dd span { color: #47617d; font-size: .7em; }
+.workspace { display: grid; min-width: 0; gap: 10px; }
+@media (min-width: 950px) {
+  .workspace { grid-template-columns: minmax(0, 1fr) minmax(210px, .33fr); align-items: start; }
+}
 .field {
   isolation: isolate;
   position: relative;
@@ -115,8 +119,8 @@
 .playerTop b { color: #fff; letter-spacing: .025em; }
 .avatar { position: relative; display: grid; place-items: end center; }
 .photo {
-  height: clamp(33px, 5.2vw, 63px);
-  width: clamp(33px, 5.2vw, 63px);
+  height: clamp(33px, 5.2vw, 57px);
+  width: clamp(33px, 5.2vw, 57px);
   object-fit: contain;
   filter: drop-shadow(0 2px 3px #071f2d79);
 }

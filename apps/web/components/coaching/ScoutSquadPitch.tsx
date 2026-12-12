@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type CSSProperties } from "react";
+import { useId, useRef, useState, type CSSProperties } from "react";
 import { priceText } from "../../lib/formatScoutPrice";
 import { OfficialPlayerBadges } from "../player/OfficialPlayerBadges";
 import { PlayerPortrait } from "../player/PlayerPortrait";
@@ -35,10 +35,17 @@ export function ScoutSquadPitch({ squad, busy, onPin }: {
 }) {
   const titleId = useId();
   const detailId = useId();
+  const detailRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState(squad.rows[0][0].position);
   const players = squad.rows.flat();
   const player = players.find(item => item.position === position) ?? players[0];
   const lockedCount = players.filter(card => card.locked).length;
+
+  function selectPlayer(slot: string) {
+    setPosition(slot);
+    if (window.matchMedia("(max-width: 760px)").matches)
+      requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "nearest" }));
+  }
 
   return <section className={styles.squad} aria-labelledby={titleId}>
     <div className={styles.header}>
@@ -56,56 +63,58 @@ export function ScoutSquadPitch({ squad, busy, onPin }: {
       <div><dt>총급여</dt><dd>{squad.total_salary}<span> / {squad.salary_cap}</span></dd></div>
       <div><dt>평균 기본 OVR</dt><dd>{squad.average_ovr.toFixed(1)}</dd></div>
     </dl>
-    <div className={styles.field} role="group" aria-label={`${squad.formation} 포메이션 배치`}>
-      <div className={styles.markings} aria-hidden="true">
-        <i className={styles.halfway} /><i className={styles.circle} />
-        <i className={styles.topBox} /><i className={styles.bottomBox} />
-        <i className={styles.topGoal} /><i className={styles.bottomGoal} />
-      </div>
-      {squad.rows.map(row => <div className={styles.line} key={row[0].position}
-        data-pair={row.length === 2 ? (["LM", "LAM"].includes(row[0].position) ? "wide" : "central") : undefined}
-        style={{ "--positions": row.length } as CSSProperties}>
-        {row.map(card => <button key={card.position} type="button" className={styles.player}
-          aria-label={`${card.position} ${card.season} ${card.name} ${card.grade}강${card.locked ? " · 고정됨" : ""}`}
-          aria-pressed={card.position === player.position} aria-controls={detailId}
-          onClick={() => setPosition(card.position)}>
-          <span className={styles.playerTop}><b>{card.position}</b><span>{card.ovr}</span></span>
-          <span className={styles.avatar}>
-            <PlayerPortrait player={{ sp_id: card.sp_id, face_img: "", action_img: "", fallback_img: "" }}
-              alt="" className={styles.photo} actionFirst />
-            {card.locked && <span className={styles.lock}><Lock /></span>}
-          </span>
-          <span className={styles.playerName} title={card.name}>{card.name}</span>
-          <span className={styles.playerClass}><span>{card.season}</span><b>+{card.grade}</b></span>
-        </button>)}
-      </div>)}
-    </div>
-    <div className={styles.detail} id={detailId}>
-      <div className={styles.detailHeading}>
-        <div>
-          <div className={styles.playerIdentity}>
-            <span>{player.position} · {player.season}</span><OfficialPlayerBadges grade={player.grade} />
-          </div>
-          <h4>{player.name}</h4>
+    <div className={styles.workspace}>
+      <div className={styles.field} role="group" aria-label={`${squad.formation} 포메이션 배치`}>
+        <div className={styles.markings} aria-hidden="true">
+          <i className={styles.halfway} /><i className={styles.circle} />
+          <i className={styles.topBox} /><i className={styles.bottomBox} />
+          <i className={styles.topGoal} /><i className={styles.bottomGoal} />
         </div>
-        {onPin && <button type="button" className={styles.pinButton} disabled={busy}
-          aria-pressed={player.locked} onClick={() => onPin(player.position, player.locked)}>
-          <Lock open={!player.locked} />{player.locked ? "고정 해제" : "이 선수 고정"}
-        </button>}
+        {squad.rows.map(row => <div className={styles.line} key={row[0].position}
+          data-pair={row.length === 2 ? (["LM", "LAM"].includes(row[0].position) ? "wide" : "central") : undefined}
+          style={{ "--positions": row.length } as CSSProperties}>
+          {row.map(card => <button key={card.position} type="button" className={styles.player}
+            aria-label={`${card.position} ${card.season} ${card.name} ${card.grade}강${card.locked ? " · 고정됨" : ""}`}
+            aria-pressed={card.position === player.position} aria-controls={detailId}
+            onClick={() => selectPlayer(card.position)}>
+            <span className={styles.playerTop}><b>{card.position}</b><span>{card.ovr}</span></span>
+            <span className={styles.avatar}>
+              <PlayerPortrait player={{ sp_id: card.sp_id, face_img: "", action_img: "", fallback_img: "" }}
+                alt="" className={styles.photo} actionFirst />
+              {card.locked && <span className={styles.lock}><Lock /></span>}
+            </span>
+            <span className={styles.playerName} title={card.name}>{card.name}</span>
+            <span className={styles.playerClass}><span>{card.season}</span><b>+{card.grade}</b></span>
+          </button>)}
+        </div>)}
       </div>
-      <div className={styles.cardData}>
-        <span>기준가 <strong>{priceText(player.bp)}</strong></span>
-        <span>급여 <strong>{player.salary}</strong></span>
-        <span>기본 OVR <strong>{player.ovr}</strong></span>
-      </div>
-      {(player.style_traits.length > 0 || player.style_stats.length > 0) && <ul className={styles.styleData} aria-label="플레이스타일에 반영한 특성과 능력치">
-        {player.style_traits.map(trait => <li key={trait}>{trait}</li>)}
-        {player.style_stats.map(stat => <li key={stat.label}>{stat.label} <strong>{stat.value}</strong></li>)}
-      </ul>}
-      <div className={styles.detailFooter}>
-        <a href={`https://fconline.nexon.com/DataCenter/PlayerInfo?n1Strong=${player.grade}&spid=${player.sp_id}`}
-          target="_blank" rel="noreferrer">넥슨 데이터센터 ↗</a>
-        {lockedCount > 0 && <span role="status">고정 {lockedCount}명 · 다음 추천에 유지</span>}
+      <div className={styles.detail} id={detailId} ref={detailRef}>
+        <div className={styles.detailHeading}>
+          <div>
+            <div className={styles.playerIdentity}>
+              <span>{player.position} · {player.season}</span><OfficialPlayerBadges grade={player.grade} />
+            </div>
+            <h4>{player.name}</h4>
+          </div>
+          {onPin && <button type="button" className={styles.pinButton} disabled={busy}
+            aria-pressed={player.locked} onClick={() => onPin(player.position, player.locked)}>
+            <Lock open={!player.locked} />{player.locked ? "고정 해제" : "이 선수 고정"}
+          </button>}
+        </div>
+        <div className={styles.cardData}>
+          <span>기준가 <strong>{priceText(player.bp)}</strong></span>
+          <span>급여 <strong>{player.salary}</strong></span>
+          <span>기본 OVR <strong>{player.ovr}</strong></span>
+        </div>
+        {(player.style_traits.length > 0 || player.style_stats.length > 0) && <ul className={styles.styleData} aria-label="플레이스타일에 반영한 특성과 능력치">
+          {player.style_traits.map(trait => <li key={trait}>{trait}</li>)}
+          {player.style_stats.map(stat => <li key={stat.label}>{stat.label} <strong>{stat.value}</strong></li>)}
+        </ul>}
+        <div className={styles.detailFooter}>
+          <a href={`https://fconline.nexon.com/DataCenter/PlayerInfo?n1Strong=${player.grade}&spid=${player.sp_id}`}
+            target="_blank" rel="noreferrer">넥슨 데이터센터 ↗</a>
+          {lockedCount > 0 && <span role="status">고정 {lockedCount}명 · 다음 추천에 유지</span>}
+        </div>
       </div>
     </div>
   </section>;
