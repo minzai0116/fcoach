@@ -12,7 +12,7 @@ from app.services.attack_search import start_search
 from app.services.cache import CacheClient
 from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades, team_color_question, trait_team_question
 from app.services.scout_attacker import attacker_answer, attacker_followup, attacker_request, class_followup, personal_request
-from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
+from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, named_affiliation, refine_comparison, shared_grade_followup, uses_versus
 from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
 from app.services.scout_currency import coupon_answer, currency_answer
 from app.services.scout_feedback import Observation
@@ -22,7 +22,8 @@ from app.services.scout_language import normalize_question
 from app.services.scout_lineup import describe_lineup, lineup_question, parse_formation
 from app.services.scout_notices import gameplay_announcement, mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
 from app.services.scout_game_guide import guide_answer
-from app.services.scout_player_questions import market_watch, market_watch_answer, ovr_answer, ovr_request, season_upgrade_answer, season_upgrade_request
+from app.services.scout_group_compare import compare_groups, extra_candidate, followup_style, request_groups, saved_groups
+from app.services.scout_player_questions import card_market_answer, market_watch, market_watch_answer, ovr_answer, ovr_request, season_upgrade_answer, season_upgrade_request
 from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
@@ -344,6 +345,14 @@ def _empty_recommendation(result: dict, grades: str | None = None) -> str:
     return f"{grades + ' 검색에서 ' if grades else ''}현재 조건에 맞는 교체 후보를 찾지 못했어요."
 
 
+def _comparison_followup(message: str, session: dict) -> tuple[str | None, list, str | None]:
+    previous = session.get('group_comparison') or {}
+    rows = previous.get('cards') or [[card] for card in session.get('compare_refs', [])]
+    names = [name for group in rows for _, _, name in group]
+    style = message if rows and followup_style(message, names) else None
+    return style, rows, previous.get('style') or session.get('compare_style')
+
+
 def answer(feed_id: str | None, context_key: str | None, message: str, conversation_key: str | None = None,
            analysis_key: str | None = None, *, observation: Observation | None = None,
            tracking_id: str | None = None, supports_unbudgeted_attack: bool = True) -> dict:
@@ -389,6 +398,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     session = {} if new_topic else _load(conversation_key)
     if settings := market_watch(message, session.get('market_watch')):
         return {**base, **market_watch_answer(settings), 'conversation': _store({'market_watch': settings})}
+    if price := card_market_answer(message):
+        observation.intent = 'card_compare'
+        return {**base, **price}
     if not uses_versus(message) and (settings := ovr_request(message, session.get('ovr_request'))):
         observation.intent = 'attacker'
         feed = get_public_feed(feed_id) if feed_id and settings.get('scope') == 'feed' and not settings.get('error') else None
@@ -418,8 +430,51 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if formation_comparison := compare_formations(message):
         observation.intent = 'tactics'
         return {**base, 'answer': formation_comparison}
-    if _whole_squad_question(message) and not team_color_question(message):
+    compare_style, previous_groups, previous_style = _comparison_followup(message, session)
+    previous_comparison = session.get('group_comparison') or {}
+    group_request = request_groups(message) if not compare_style else None
+    added = extra_candidate(message) if previous_groups and not group_request and not compare_style else []
+    if group_request or (compare_style and previous_comparison) or added:
+        observation.intent = 'card_compare'
+        original = message
+        if group_request:
+            groups, note = group_request
+            if note:
+                observation.outcome = 'clarification'
+                return {**base, 'answer': note, 'sources': [{'title': '넥슨 데이터센터 선수 검색',
+                                                           'url': 'https://fconline.nexon.com/datacenter'}]}
+        else:
+            original = previous_comparison.get('question') or session.get('compare_question', '')
+            groups = saved_groups(previous_groups)
+            if added:
+                size = len(groups[0])
+                if size == 2 and len(added) != 2:
+                    return {**base, 'answer': '추가할 투톱의 두 선수를 함께 알려주세요. “선수 A + 선수 B도 같이 비교해줘”라고 적으면 돼요.',
+                            'conversation': conversation_key}
+                for group in ([added] if size == 2 else [[candidate] for candidate in added]):
+                    if group not in groups:
+                        groups.append(group)
+                if len(groups) > (6 if size == 2 else 5):
+                    return {**base, 'answer': '현재 비교에 후보가 가득 찼어요. 이번에 비교할 후보만 다시 적어주세요.',
+                            'conversation': conversation_key}
+        style = (compare_style or previous_style) if not group_request else None
+        feed = get_public_feed(feed_id) if feed_id and re.search(r'(?:내|우리|현재)\s*(?:팀|스쿼드|피드)', original) else None
+        result, saved = compare_groups(original, groups, feed, style=style)
+        if not saved:
+            observation.outcome = 'no_result'
+        return {**base, **result, 'conversation': _store({'group_comparison': {
+            'question': original, 'cards': saved, 'style': style}}) if saved else conversation_key}
+    whole_squad = _whole_squad_question(message)
+    if not whole_squad and parse_budget(message) and not parse_formation(message) and re.search(r'짜\s*줘|맞춰\s*줘', message) and mentions_common_team(message):
+        whole_squad = True
+    if whole_squad and not team_color_question(message):
         observation.intent, observation.outcome = 'attack_compare', 'clarification'
+        if budget := parse_budget(message):
+            team = named_affiliation(message) if mentions_common_team(message) else None
+            label = f"{team['name']} · " if team else ''
+            return {**base, 'answer': f'{label}전체 예산 {format_bp(budget)}로 이해했어요. '
+                                     '현재는 포메이션과 공격진에 쓸 BP로 전방 조합을 먼저 추천할 수 있어요. '
+                                     '이미 쓰는 팀이 있다면 공개 피드를 연결해 급여와 팀컬러를 보면서 보강할 수 있어요.'}
         return {**base, 'answer': '새 팀을 짜려는 질문이군요. 포메이션과 공격진에 쓸 BP를 알려주면 전방 조합을 추천할 수 있어요. 이미 쓰는 팀이라면 공개 피드를 연결하고 보강할 자리를 알려주세요.'}
     previous_training = session.get('training_coach')
     previous_attacker = session.get('attacker_settings')
@@ -520,14 +575,19 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if grade is not None and not (saved_cards and original_comparison):
         observation.intent, observation.outcome = 'card_compare', 'clarification'
         return {**base, 'answer': '어느 두 카드를 비교할까요? 선수 이름과 시즌을 알려주면 같은 강화 단계로 비교할게요.'}
-    if clear_intent is None and ambiguous_followup(message):
+    style_refs = session.get('compare_refs') if compare_style and original_comparison and not linked_candidate else None
+    if clear_intent is None and not style_refs and ambiguous_followup(message):
         observation.outcome = 'clarification'
         return {**base, 'conversation': conversation_key if session else None,
                 **({'candidate_context': candidate_context} if candidate_context and not session else {}),
                 'answer': '어떤 대상을 말씀하시나요? 선수 이름, 포지션, 전술처럼 확인할 부분을 짧게 알려주세요.'}
 
     confirmed_cards = None
-    if grade is not None:
+    if style_refs:
+        clear_intent, message = 'card_compare', original_comparison
+        confirmed_cards = [(card, level) for card, level, _ in style_refs]
+        decision, timings = {'intent': 'card_compare'}, {}
+    elif grade is not None:
         clear_intent, message = 'card_compare', original_comparison
         confirmed_cards = [(sp_id, grade) for sp_id in saved_cards]
         decision, timings = {'intent': 'card_compare', 'focus': session.get('compare_focus')}, {}
@@ -551,13 +611,17 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         previous_player = session.get('compare_player')
         if not previous_player and saved_cards and len({sp_id % 1_000_000 for sp_id in saved_cards}) == 1:
             previous_player = saved_cards[0]
+        active_style = compare_style if style_refs else previous_style if confirmed_cards else None
         comparison = compare_cards(message, profile, feed, focus, confirmed_cards=confirmed_cards,
+                                   **({'style_message': active_style} if active_style else {}),
                                    **({'fallback_sp_id': previous_player} if previous_player and not confirmed_cards else {}))
         cards = comparison.get('card_comparison', {}).get('cards', [])
         if comparison.pop('needs_card_details', False):
             observation.outcome = 'clarification'
         return {**reply, **comparison, 'conversation': _store({'compare_question': message,
+                'compare_refs': [[card['sp_id'], card['grade'], card['name']] for card in cards if 'grade' in card and 'name' in card],
                 'compare_cards': [card['sp_id'] for card in cards] or (saved_cards if confirmed_cards else None), 'compare_focus': focus,
+                'compare_style': active_style,
                 **({'compare_player': previous_player} if previous_player and not cards else {})})}
     if intent == 'review':
         handoff = re.search(r'맞춤 코칭(?:의|에서) ‘([^’]+)’(?: 제안이 나온|로 안내한) 이유', message)

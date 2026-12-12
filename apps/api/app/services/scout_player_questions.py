@@ -1,11 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import re
+from zoneinfo import ZoneInfo
 
 from app.services.attack_scout import GRADE_OVR
 from app.services.player_datacenter import BASE, DatacenterError, attack_cards, card_ability, card_price, is_recruitable_card
 from app.services.player_names import player_name_catalog
 from app.services.scout_attack_chat import parse_budget, read_grades
-from app.services.scout_card_compare import ROLE_SLOTS, named_affiliation, role_for_question, single_card_ref
+from app.services.scout_card_compare import ROLE_SLOTS, card_source, named_affiliation, role_for_question, single_card_ref
 from app.services.scout_notices import normalized
 from app.services.scout_price import format_bp
 from app.services.scout_team_names import mentions_common_team
@@ -25,6 +27,27 @@ _BARE = re.compile(r'기본(?:ovr|오버롤)|팀(?:컬러|[캐케]미)(?:없이|
 _FEED = re.compile(r'내(?:팀|스쿼드|공개피드|피드)|연결한(?:팀|스쿼드|피드)')
 _ALL_COLORS = re.compile(r'(?:전체|모든)팀(?:컬러|[캐케]미)|팀(?:컬러|[캐케]미)(?:전부|전체|다적용)')
 _BONUS = re.compile(r'(?:ovr|오버롤|보너스|합산)\s*\+\s*(\d{1,2})(?!\d)|^\s*\+\s*(\d{1,2})\s*$', re.I)
+
+
+def card_market_answer(message: str) -> dict | None:
+    if not re.search(r'적정\s*(?:가|가격)|기준가|시세|얼마', message) or re.search(r'비교|vs|확률|현질', message, re.I):
+        return None
+    if not re.search(r'\d\s*(?:카|강)|[금은]카|\+\s*\d', message):
+        return None
+    if not (ref := single_card_ref(message)):
+        return None
+    card, grade = ref
+    quote = card_price(card, grade)
+    name = player_name_catalog.get()[card]
+    source = card_source(card, grade, f'넥슨 데이터센터 · {name} {grade}강')
+    if not quote.get('bp'):
+        return {'answer': f'{name} {grade}강의 기준가를 확인하지 못했어요. 거래 제한과 매물 상태는 데이터센터에서 확인할 수 있어요.',
+                'sources': [source]}
+    checked = datetime.fromisoformat(quote['checked_at']).astimezone(ZoneInfo('Asia/Seoul')) if quote.get('checked_at') else None
+    time_label = f" · {checked.month}월 {checked.day}일 {checked:%H:%M} 확인" if checked else ''
+    return {'answer': f"{name} {grade}강 · 기준가 {format_bp(int(quote['bp']))}{time_label}\n\n"
+                      '기준가는 비교 출발점이에요. 구매할 때는 같은 시즌·강화의 최근 체결가와 매도 호가를 함께 보세요. '
+                      '지금 확인한 기준가만으로 적정 매수가를 단정하기는 어려워요.', 'sources': [source]}
 
 
 def market_watch(message: str, previous: dict | None) -> dict | None:

@@ -111,7 +111,7 @@ def _evo_market_answer(text: str, now: datetime) -> dict | None:
     if re.search(r'1차evo|1차에보|evocu|evoep|evo24ep|에보씨유|에보이피|에보cu|에보ep', text):
         return None
     evo = re.search(r'evo|에보|진화', text)
-    wave_two = re.search(r'2차|25hr|25fsl', text)
+    wave_two = re.search(r'2차|25hr|25fsl|fsl.*진화|진화.*fsl', text)
     instant_buy = re.search(r'즉구|즉시구매', text)
     if instant_buy and (evo or '고정' in text or re.search(r'8시|0배|재고|100개', text)):
         if not (_date('2026-12-10T13:00') <= now < _date('2026-12-17') or '12월10일' in text):
@@ -127,6 +127,12 @@ def _evo_market_answer(text: str, now: datetime) -> dict | None:
         )
     if not evo or not (_date('2026-12-10T13:00') <= now < _date('2027-01-01') or '2026년' in text):
         return None
+    if wave_two and re.search(r'복구|강화.{0,6}되돌|강화.{0,6}원복', text):
+        return _reply('2차 EVO 재료 카드의 강화 복구는 12월 8일 오후 6시부터 12월 9일 오후 11시까지 '
+                      '명단 대상 선수를 강화한 기록이 있는 경우에 신청할 수 있어요. '
+                      '12월 9일자 후속 공지에는 고객센터 1:1 문의 창구가 안내돼 있고, '
+                      '신청 마감과 처리 일정은 확정 후 별도 공지한다고 적혀 있어요.',
+                      _EVO_WAVE_TWO)
     excluded = re.search(r'아자르|마이콘|굴리트', text) and re.search(r'출시|제외|진화|왜|나오|교환|가능|되나|되냐|안되', text)
     if excluded:
         return _reply('에덴 아자르·마이콘(25HR)과 루드 굴리트(25FSL)는 12월 10일 2차 EVO 출시와 진화 대상에서 제외됐어요. '

@@ -1,0 +1,64 @@
+import unittest
+from unittest.mock import patch
+
+from app.services import scout_coach, scout_group_compare as group
+from app.services.scout_language import normalize_question
+
+
+class GroupComparisonTest(unittest.TestCase):
+    def test_forum_three_player_question_keeps_the_dominant_player_identity(self):
+        players = {839001625: '티에리 앙리', 852000005: '이언 러시',
+                   839243580: '로이스 오펜다', 852243580: '로이스 오펜다', 841070001: '로이스 오펜다'}
+        with (patch.object(group.player_name_catalog, 'get', return_value=players),
+              patch.object(group, '_season_codes', return_value={})):
+            groups, note = group.request_groups('유벤 10억 있는데 원톱 앙리? 러시? 오펜다?')
+        self.assertIsNone(note)
+        self.assertEqual([items[0].name for items in groups], ['티에리 앙리', '이언 러시', '로이스 오펜다'])
+        self.assertEqual(groups[-1][0].ids, (839243580, 852243580))
+
+    def test_forum_pair_compares_four_cards_and_checks_total_constraints(self):
+        players = {839020801: '크리스티아누 호날두', 846020801: '크리스티아누 호날두',
+                   852016523: '카림 벤제마'}
+        seasons = {'NO7': (839,), 'DCB': (846,), 'FAC': (852,)}
+        market = [[852016523, '카림 벤제마', 'FAC', 30, [5, 4], {'ST': 140},
+                   {'9': 140000000, '10': 300000000}, [7], [], 1]]
+        def card(sp_id, grade):
+            price = {839020801: 960000000, 846020801: 600000000, 852016523: market[0][6][str(grade)]
+                     if sp_id == 852016523 else 0}[sp_id]
+            return {'sp_id': sp_id, 'grade': grade, 'name': players[sp_id], 'bp': str(price),
+                    'season_code': next(code for code, ids in seasons.items() if sp_id // 1000000 in ids),
+                    'positions': {'ST': 150}, 'color_ids': [7], 'salary': 39 if sp_id == 839020801 else 30,
+                    'attributes': {'속력': grade + 130, '가속력': grade + 130, '위치 선정': 140, '골 결정력': 140}}
+
+        message = normalize_question('레알 10억 이하, 급여 65 이하, 침투 위주. '
+                                     '넘세두 백금 + 벤제마 9카 vs BCD두 백금 + 벤제마 10카 이거 조합 고민인데')
+        with (patch.object(group.player_name_catalog, 'get', return_value=players),
+              patch.object(group, '_season_codes', return_value=seasons),
+              patch.object(group, 'indexed_cards', return_value=market),
+              patch.object(group, 'affiliation_colors', return_value=[{'id': 7, 'name': '레알 마드리드'}]),
+              patch.object(group, '_card', side_effect=card) as quote):
+            candidates, note = group.request_groups(message)
+            result, saved = group.compare_groups(message, candidates, None)
+        self.assertIsNone(note)
+        self.assertEqual([[row[:2] for row in side] for side in saved],
+                         [[[839020801, 11], [852016523, 9]], [[846020801, 11], [852016523, 10]]])
+        self.assertEqual(len(result['sources']), 4)
+        self.assertEqual(quote.call_count, 4)
+        self.assertIn('레알 마드리드 자격 2/2', result['answer'])
+        self.assertIn('예산 초과 · 급여 초과', result['answer'])
+        self.assertIn('조건 충족 · DCB', result['answer'])
+
+    def test_style_followup_uses_exact_cards_from_previous_two_card_comparison(self):
+        first = {'answer': '비교', 'card_comparison': {'cards': [
+            {'sp_id': 820037576, 'grade': 10, 'name': '호나우두'},
+            {'sp_id': 820023981, 'grade': 11, 'name': '펠레'},
+        ]}}
+        original = 'Wg호나우두 10카랑 wg 펠레 11카 비교해줘'
+        followup = '침투 위주의 플레이에도 펠레가 나아?'
+        with (patch.object(scout_coach, 'compare_cards', return_value=first) as compare,
+              patch.object(group.player_name_catalog, 'get', return_value={37576: '호나우두', 23981: '펠레'})):
+            result = scout_coach.answer(None, None, original)
+            scout_coach.answer(None, None, followup, result['conversation'])
+        self.assertEqual(compare.call_args.args[0], original)
+        self.assertEqual(compare.call_args.kwargs['confirmed_cards'], [(820037576, 10), (820023981, 11)])
+        self.assertEqual(compare.call_args.kwargs['style_message'], followup)

@@ -97,6 +97,16 @@ def _rows(generation: int) -> list:
     return _unpack(packed, _MAX_SCOUT_BYTES)
 
 
+def indexed_cards(card_ids: set[int]) -> list:
+    if not card_ids or not (active := manifest()):
+        return []
+    try:
+        rows = _rows(active['generation'])
+    except (CatalogUnavailable, ValueError, zlib.error):
+        return []
+    return [row for row in rows if row[0] in card_ids]
+
+
 def prepared_pages(active: dict, colors: list[int], grade: int, queries: tuple) -> dict | None:
     from app.services.player_datacenter import _attack_card_key
 

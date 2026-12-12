@@ -41,6 +41,8 @@ _PLAYER_ALIASES = {
     '트릭두': '크리스티아누 호날두', '브페': '브루누 페르난데스', '제비': '에우제비우',
     '메냥': '마이크 메냥', '흐비차': '크바라츠헬리아', '쥐디거': '안토니오 뤼디거',
     '쇨로트': 'A. 쇨로트', '베켄': '프란츠 베켄바워',
+    '앙리': '티에리 앙리', '러시': '이언 러시', '고스트': '이언 러시', '오펜다': '로이스 오펜다',
+    '벤제마': '카림 벤제마', '홀란': '엘링 홀란', '홀란드': '엘링 홀란',
 }
 ROLE_SLOTS = {
     'striker': ('ST', 'LS', 'RS', 'CF', 'LF', 'RF'),
@@ -131,6 +133,8 @@ def _season_codes() -> dict[str, tuple[int, ...]]:
 
 
 def _season_at(text: str, seasons: dict[str, tuple[int, ...]]) -> tuple[str | None, tuple[int, ...]]:
+    if not seasons:
+        return None, ()
     options = sorted(seasons, key=len, reverse=True)
     pattern = re.compile(r'(?<![a-z0-9])(' + '|'.join(map(re.escape, options)) + ')' + _SEASON_END, re.I)
     match = pattern.search(text)
@@ -160,7 +164,7 @@ def _listed_season_separator(message: str, seasons: dict[str, tuple[int, ...]] |
                  and match[1].upper() in known and match[3].upper() in known), None)
 
 
-def _find_ids(text: str, catalog: dict[int, str]) -> list[int]:
+def _find_ids(text: str, catalog: dict[int, str], *, allow_surname: bool = True) -> list[int]:
     compact = normalized(text)
     folded = text.casefold().replace('i\u0307', 'i').replace('ı', 'i')
     known_names = set(catalog.values())
@@ -179,7 +183,7 @@ def _find_ids(text: str, catalog: dict[int, str]) -> list[int]:
                 r'(?<![A-Za-z가-힣])' + re.escape(token)
                 + r'(?=$|[^A-Za-z가-힣]|(?:를|이|가|은|는|을|도|랑|와|과|보다)(?:\s|$))', text, re.I):
             selected.add(name)
-    if not selected:
+    if not selected and allow_surname:
         selected = {name for name in known_names
                     if ' ' in name and len(short := name.rsplit(' ', 1)[1]) >= 2 and short in text
                     and re.search(r'(?<![가-힣])' + re.escape(short)
@@ -217,6 +221,10 @@ def _card_grade(text: str) -> int | None:
     if match := _GRADE.search(text):
         return int(match[1] or match[2]) if not match[3] else {'금': 8, '은': 5}[match[3]]
     return None
+
+
+def card_source(sp_id: int, grade: int, title: str) -> dict:
+    return {'title': title, 'url': f'https://fconline.nexon.com/DataCenter/PlayerInfo?n1Strong={grade}&spid={sp_id}'}
 
 
 def _comparison_setup(message: str) -> tuple[str, str]:
@@ -577,7 +585,8 @@ def _duo_summary(partner: str, metrics: list[dict], names: tuple[str, str], feed
 
 
 def compare_cards(message: str, profile: dict, feed: dict | None, model_focus: str | None = None,
-                  confirmed_cards: list[tuple[int, int]] | None = None, *, fallback_sp_id: int | None = None) -> dict:
+                  confirmed_cards: list[tuple[int, int]] | None = None, *, fallback_sp_id: int | None = None,
+                  style_message: str | None = None) -> dict:
     partner, comparison_message = _partner_reference(message)
     refs, note = (confirmed_cards, None) if confirmed_cards else _card_refs(comparison_message, fallback_sp_id)
     if not refs:
@@ -590,8 +599,8 @@ def compare_cards(message: str, profile: dict, feed: dict | None, model_focus: s
     cards = [future.result() for future in cards_future]
     role = role_for_question(message) or next((role for role, slots in ROLE_SLOTS.items()
                                                if all(set(slots) & card.get('positions', {}).keys() for card in cards)), 'striker')
-    focus, focus_reason = _focus(message, role, model_focus)
-    if partner and not re.search(r'침투|뒷공간|속가|크로스|헤딩|헤더|공중볼|마무리\s*(?:위주|우선)|시세|가성비|급여', message):
+    focus, focus_reason = _focus(style_message or message, role, model_focus)
+    if partner and not re.search(r'침투|뒷공간|속가|크로스|헤딩|헤더|공중볼|마무리\s*(?:위주|우선)|시세|가성비|급여', style_message or message):
         focus = 'duo'
     focus_label, attrs = FOCUS_STATS[focus if focus in FOCUS_STATS else _DEFAULT_FOCUS[role]]
     focus_label = _COST_FOCUS.get(focus, focus_label)
@@ -646,6 +655,8 @@ def compare_cards(message: str, profile: dict, feed: dict | None, model_focus: s
     gains = [row for row in metrics if row['values'][winner] > row['values'][other]]
     if gains and not situational and focus not in ('duo', 'striker_overview'):
         reasons.append('수치에서 앞서는 항목은 ' + ', '.join(f"{row['label']} {row['values'][winner]} 대 {row['values'][other]}" for row in gains[:3]) + '입니다.')
+    elif style_message and metrics and all(row['values'][0] == row['values'][1] for row in metrics):
+        reasons.append(f'{focus_label}에 쓰인 {", ".join(row["label"] for row in metrics)} 수치가 모두 같아요.')
     if sales and prices[0] != prices[1]:
         difference = prices[0] - prices[1]
         reasons.append(f"{left} 기준가는 {right}보다 {format_bp(abs(difference))} {'높아요' if difference > 0 else '낮아요'}.")
@@ -661,7 +672,8 @@ def compare_cards(message: str, profile: dict, feed: dict | None, model_focus: s
 
     display_cards = [{key: card[key] for key in ('sp_id', 'name', 'salary', 'overall', 'grade', 'season_code', 'bp', 'summary', 'profile', 'gold_traits', 'attributes', 'positions')}
                      for card in cards]
-    sources = []
+    sources = [card_source(card['sp_id'], card['grade'], f"넥슨 데이터센터 · {card['season_code']} {card['name']} {card['grade']}강")
+               for card in cards]
     if feed and feed.get('source_url') and (partner or (compatibility and team is None)):
         sources.append({'title': '연결한 공식 스쿼드 피드', 'url': feed['source_url']})
     preferred_index = None if (focus == 'duo' or situational or same_color == [False, False]

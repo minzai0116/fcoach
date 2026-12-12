@@ -24,10 +24,14 @@ _TRAITS = {'트릭': '트릭스터', '라브': '라인 브레이커'}
 _PREDATOR_COMBO = re.compile(r'(?<![가-힣])(프파|프와)(?=(?:이랑|랑|중|은|는|이|가|를|도|로)?(?![가-힣]))')
 _PREDATOR_TRAITS = {'프파': '프레데터 파이터', '프와': '프레데터 와일드 태클러'}
 _COUPON_RATE = re.compile(r'(?<![\d.,])(100|[1-9]\d?)\s*(?=수쿠)')
+_CARD_NICKNAME = re.compile(r'(?<![가-힣a-z0-9])(?:넘세두|no7두|bcd두|dcb두)(?=$|[^a-z0-9가-힣]|(?:은|는|랑|이랑|와|과|보다)(?![가-힣]))', re.I)
 
 
 def normalize_question(message: str) -> str:
     message = _SPELLING.sub(lambda match: _CANONICAL[re.sub(r'\s+', '', match[0])], message)
     message = _PREDATOR_COMBO.sub(lambda match: _PREDATOR_TRAITS[match[0]], message)
     message = _COUPON_RATE.sub(r'\1% ', message)
+    message = _CARD_NICKNAME.sub(
+        lambda match: ('NO7' if match[0].lower() in ('넘세두', 'no7두') else 'DCB') + ' 크리스티아누 호날두', message,
+    )
     return _SHORT_TRAIT.sub(lambda match: _TRAITS[match[1]], message)
