@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from time import perf_counter, sleep
+from time import perf_counter, sleep, time
 
 import requests
 
@@ -62,6 +62,14 @@ def publish(snapshot: dict, url: str, key_path: Path) -> tuple[int, str | None]:
     return len(payload), response.headers.get('Server-Timing')
 
 
+def _recent_collection(path: Path) -> bool:
+    if not path.is_file() or path.with_suffix('.building').exists():
+        return False
+    with closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True)) as db:
+        generation, scope = db.execute('SELECT started_at, scope FROM run').fetchone()
+    return scope == '[]' and 0 <= time() - generation < 1800
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', type=Path, required=True)
@@ -73,7 +81,8 @@ def main() -> int:
     index_path = args.db.parent / 'full-card-index.sqlite3'
     started = perf_counter()
     try:
-        if not args.publish_only and not refresh_locked(args.db, (), 1800, 3):
+        collect = not args.publish_only and not _recent_collection(args.db)
+        if collect and not refresh_locked(args.db, (), 1800, 3):
             sleep(10)
             if not refresh_locked(args.db, (), 600, 3):
                 return 1
@@ -82,7 +91,7 @@ def main() -> int:
         bytes_sent, timing = publish(snapshot, args.url, args.key_file)
     except (DatacenterError, requests.RequestException, ValueError, sqlite3.Error, RuntimeError, OSError) as error:
         parser.exit(1, f'{error}\n')
-    print(json.dumps({**counts, 'bytes': bytes_sent, 'seconds': round(perf_counter() - started, 2),
+    print(json.dumps({**counts, 'collected': collect, 'bytes': bytes_sent, 'seconds': round(perf_counter() - started, 2),
                       'published': True, 'server_timing': timing}), flush=True)
     return 0
 
