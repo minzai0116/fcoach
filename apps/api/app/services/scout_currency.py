@@ -138,6 +138,12 @@ def _evo_market_answer(text: str, now: datetime) -> dict | None:
         return _reply('에덴 아자르·마이콘(25HR)과 루드 굴리트(25FSL)는 12월 10일 2차 EVO 출시와 진화 대상에서 제외됐어요. '
                       '명단 공개 후 해당 재료를 구매하거나 강화했다면 넥슨 후속 공지에서 BP 보상 등 적용 조건을 확인할 수 있어요.',
                       _EVO_WAVE_TWO)
+    if wave_two and re.search(r'신규특성|신특|특성(?:도|이)?붙', text):
+        return _reply('대상 25FSL·25HR 8강 이상 카드를 DNA 토큰과 함께 에이전트에서 교환하면, '
+                      '선수별 신규 특성이 부여된 EVO 카드가 나와요. 25FSL 카드를 사는 단계에선 EVO 특성이 생기지 않아요. '
+                      '예를 들어 25FSL 토레스와 에우제비우의 EVO 신규 특성은 수정 공지 기준으로 스피드스터예요. '
+                      '직접 진화한 카드는 거래 제한 상태로 지급돼요.',
+                      _EVO_NEW_CLASSES, _EVO_WAVE_TWO)
     if wave_two and re.search(r'거래|판매|귀속|교불|워크퍼밋|반환|진화|교환|특성', text):
         return _reply('2차 EVO는 대상 25HR·25FSL 8강 이상과 DNA 토큰으로 진화할 수 있어요. '
                       '직접 진화한 카드는 거래 제한 상태로 이용하고, 재료 선수와 DNA 토큰으로 반환할 수 있어요. '

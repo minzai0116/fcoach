@@ -1,11 +1,21 @@
+from datetime import datetime
 import unittest
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from app.services import scout_coach, scout_group_compare as group
+from app.services.scout_currency import currency_answer
 from app.services.scout_language import normalize_question
 
 
 class GroupComparisonTest(unittest.TestCase):
+    def test_forum_evolution_request_answers_whether_a_trait_is_added(self):
+        message = normalize_question('FSL 진화 안 된 거 사서 진화시키면 신특도 붙는건가요?')
+        result = currency_answer(message, now=datetime(2026, 12, 12, tzinfo=ZoneInfo('Asia/Seoul')))
+        self.assertIn('신규 특성이 부여된 EVO 카드', result['answer'])
+        self.assertIn('스피드스터', result['answer'])
+        self.assertIn('6418', result['sources'][0]['url'])
+
     def test_forum_three_player_question_keeps_the_dominant_player_identity(self):
         players = {839001625: '티에리 앙리', 852000005: '이언 러시',
                    839243580: '로이스 오펜다', 852243580: '로이스 오펜다', 841070001: '로이스 오펜다'}
