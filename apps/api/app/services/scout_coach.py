@@ -13,10 +13,11 @@ from app.services.attack_search import start_search
 from app.services.cache import CacheClient
 from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades, team_color_question, trait_team_question
 from app.services.scout_attacker import attacker_answer, attacker_followup, attacker_request, class_followup, personal_request
-from app.services.scout_card_compare import FOCUS_STATS, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
+from app.services.scout_card_compare import FOCUS_STATS, card_grade_followup, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
 from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
 from app.services.scout_currency import coupon_answer, currency_answer
 from app.services.scout_feedback import Observation
+from app.services.scout_fit import fit_reply
 from app.services.scout_insights import ranker_insight, trend_insight
 from app.services.scout_inference import CoachUnavailable, infer, model_name, remote_enabled
 from app.services.scout_language import normalize_question
@@ -353,7 +354,7 @@ def _empty_recommendation(result: dict, grades: str | None = None) -> str:
 def _comparison_followup(message: str, session: dict) -> tuple[str | None, list, str | None]:
     previous = session.get('group_comparison') or {}
     rows = previous.get('cards') or [[card] for card in session.get('compare_refs', [])]
-    names = [name for group in rows for _, _, name in group]
+    names = [card[2] for group in rows for card in group]
     style = message if rows and followup_style(message, names) else None
     return style, rows, previous.get('style') or session.get('compare_style')
 
@@ -406,6 +407,10 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if price := card_market_answer(message):
         observation.intent = 'card_compare'
         return {**base, **price}
+    if fit := fit_reply(message, session.get('fit_preferences')):
+        result, state = fit
+        observation.intent = 'attack_compare' if state.get('teams_mode') else 'attacker'
+        return {**base, **result, 'conversation': _store({'fit_preferences': state})}
     if positional := position_scout(message):
         observation.intent = 'attacker'
         if not positional.get('attacker_recommendation'):
@@ -575,13 +580,14 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     original_comparison = session.get('compare_question')
     saved_cards = session.get('compare_cards')
     grade = shared_grade_followup(message, has_comparison=bool(saved_cards)) if not clear_intent else None
+    adjusted_refs = card_grade_followup(message, session.get('compare_refs') or []) if not clear_intent else None
     if clear_intent is None and original_comparison and not saved_cards and (refined := refine_comparison(original_comparison, message)):
         clear_intent, message = 'card_compare', refined
     if grade is not None and not (saved_cards and original_comparison):
         observation.intent, observation.outcome = 'card_compare', 'clarification'
         return {**base, 'answer': '어느 두 카드를 비교할까요? 선수 이름과 시즌을 알려주면 같은 강화 단계로 비교할게요.'}
     style_refs = session.get('compare_refs') if compare_style and original_comparison and not linked_candidate else None
-    if clear_intent is None and not style_refs and ambiguous_followup(message):
+    if clear_intent is None and not style_refs and not adjusted_refs and ambiguous_followup(message):
         observation.outcome = 'clarification'
         return {**base, 'conversation': conversation_key if session else None,
                 **({'candidate_context': candidate_context} if candidate_context and not session else {}),
@@ -592,6 +598,10 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         clear_intent, message = 'card_compare', original_comparison
         confirmed_cards = [(card, level) for card, level, _ in style_refs]
         decision, timings = {'intent': 'card_compare'}, {}
+    elif adjusted_refs:
+        clear_intent, message = 'card_compare', original_comparison
+        confirmed_cards = adjusted_refs
+        decision, timings = {'intent': 'card_compare', 'focus': session.get('compare_focus')}, {}
     elif grade is not None:
         clear_intent, message = 'card_compare', original_comparison
         confirmed_cards = [(sp_id, grade) for sp_id in saved_cards]

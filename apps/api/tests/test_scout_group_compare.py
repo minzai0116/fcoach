@@ -9,6 +9,34 @@ from app.services.scout_language import normalize_question
 
 
 class GroupComparisonTest(unittest.TestCase):
+    def test_mixed_positions_keep_platinum_default_and_report_off_position_card(self):
+        players = {868138449: '카카', 850138449: '카카', 877138449: '카카',
+                   848226161: '마르코스 요렌테', 868045674: '마이클 에시앙'}
+        seasons = {'FSL': (850, 868), '25FSL': (850,), '26FSL': (868,), 'WS': (848,), 'UC': (877,)}
+        roles = {848226161: {'CM': 145}, 868045674: {'CDM': 145}}
+
+        def ability(card, grade):
+            return {'sp_id': card, 'grade': grade, 'name': players[card], 'bp': '1000000000', 'salary': 29,
+                    'positions': roles.get(card, {'CAM': 145}), 'color_ids': [1018],
+                    'season_code': next(code for code, ids in seasons.items() if ids == (card // 1000000,)),
+                    'attributes': {'짧은 패스': 141, '가로채기': 138, '시야': 145}}
+
+        question = ('레알마드리드 하고있어. 백금캐미 할거고 cam에 fsl카카11카+ cdm ws마르코스요렌테 '
+                    'vs cam uc카카 9카 + cdm fsl 에시앙 11카 비교해줘')
+        with (patch.object(group.player_name_catalog, 'get', return_value=players),
+              patch.object(group, '_season_codes', return_value=seasons),
+              patch.object(group, '_card', side_effect=ability),
+              patch.object(group, 'affiliation_colors', return_value=[{'id': 1018, 'name': '레알 마드리드'}])):
+            groups, note = group.request_groups(question)
+            result, saved = group.compare_groups(question, groups, None)
+        self.assertIsNone(note)
+        self.assertEqual([(card[0], card[1], card[3]) for row in saved for card in row],
+                         [(868138449, 11, 'CAM'), (848226161, 11, 'CDM'), (877138449, 9, 'CAM'), (868045674, 11, 'CDM')])
+        self.assertIn('포지션 조합 비교', result['answer'])
+        self.assertIn('백금 1/2명', result['answer'])
+        self.assertIn('등록 포지션은 CM', result['answer'])
+        self.assertEqual(group.saved_groups(saved), groups)
+
     def test_forum_evolution_request_answers_whether_a_trait_is_added(self):
         message = normalize_question('FSL 진화 안 된 거 사서 진화시키면 신특도 붙는건가요?')
         result = currency_answer(message, now=datetime(2026, 12, 12, tzinfo=ZoneInfo('Asia/Seoul')))

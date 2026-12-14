@@ -15,7 +15,7 @@ from app.services.scout_group_compare import _names
 from app.services.scout_notices import normalized
 from app.services.scout_squad import (FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, Option, _REGISTERED, _style_evidence,
                                      build_squad, lineup_player, squad_slot_options, squad_trait_summary)
-from app.services.scout_team_names import mentions_common_team, team_mentions
+from app.services.scout_team_names import is_common_team_name, mentions_common_team, team_mentions
 from app.services.squad_evidence import LINEUP_SOURCE, MARKET_SOURCE, MOMENT_SOURCE, RANKER_SOURCE, TRAIT_SOURCE
 
 
@@ -184,12 +184,14 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
     if formation and budget and not known_team and re.search(r'[가-힣a-z]{2}', message, re.I):
         named = {color['id']: color for color, _ in team_mentions(message, affiliation_colors())}
         known_team = bool(named)
+    bare_squad = known_team and budget and is_common_team_name(re.sub(
+        r'(?:구단가치|예산)?(?:\d+(?:\.\d+)?(?:조|억)(?:bp)?)+', '', text))
     style = next((key for key, pattern in _STYLES.items() if re.search(pattern, text)), None)
     requested = field_traits(message)
     salary = _SALARY.search(message)
     pinned = _PIN.search(message)
     grade_range, all_grade = _GRADE_RANGE.search(message), _ALL_GRADE.search(message)
-    if not full and not (known_team and budget and (formation or re.search(r'짜\s*줘|맞춰\s*줘', message))) and not (
+    if not full and not bare_squad and not (known_team and budget and (formation or re.search(r'짜\s*줘|맞춰\s*줘', message))) and not (
             previous and (pinned or salary or _NO_COLOR.search(text) or _PERSONAL.search(text) or
                           grade_range or all_grade or
                           _EDIT.search(text) and (formation or budget or style or known_team or requested or '같은조건' in text) or
@@ -246,6 +248,9 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         if not 8 <= low <= high <= 11:
             return reply('전원 강화 조건과 범위는 8~11강에서 지정할 수 있어요.')
         settings.update(min_grade=low, max_grade=high)
+    assumed_formation = 'budget' in settings and 'team' in settings and 'formation' not in settings
+    if assumed_formation:
+        settings['formation'] = '4-2-2-2'
     fields = [label for key, label in (('formation', '포메이션'), ('budget', '전체 BP 예산'), ('team', '팀컬러')) if key not in settings]
     if fields:
         return reply(f"선발 11명 구성에 필요한 항목은 {', '.join(fields)}예요. {_GUIDE}")
@@ -284,4 +289,5 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         sources.append(RANKER_SOURCE)
     if board.get('ranker_lineups') or board.get('ranker_budget_lineups'):
         sources.append(LINEUP_SOURCE)
-    return {'answer': '', 'sources': sources, 'squad': board}, {'settings': settings, 'board': board}, 'answered'
+    note = '포메이션은 4-2-2-2로 잡았어요. 원하면 같은 조건에서 포메이션을 바꿔 다시 짤 수 있어요.' if assumed_formation else ''
+    return {'answer': note, 'sources': sources, 'squad': board}, {'settings': settings, 'board': board}, 'answered'

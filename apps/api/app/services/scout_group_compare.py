@@ -1,7 +1,7 @@
 """Compare named cards and two-striker lineups under the same constraints."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations, product
 import re
 
@@ -12,7 +12,7 @@ from app.services.player_names import player_name_catalog
 from app.services.scout_attack_chat import parse_budget
 from app.services.scout_card_compare import (
     FOCUS_STATS, ROLE_SLOTS, _POOL, _VERSUS, _card, _card_grade, _find_ids, _focus, _match_affiliation,
-    _season_at, _season_codes, card_source, comparison_question, role_for_question,
+    _season_at, _season_codes, card_source, comparison_question, preferred_fsl, role_for_question,
 )
 from app.services.scout_notices import normalized
 from app.services.scout_price import format_bp
@@ -26,6 +26,13 @@ _STYLE = re.compile(r'침투|뒷\s*공간|속가|헤딩|헤더|공중볼|크로�
                     r'태클|몸싸움|가성비|가격\s*우선|급여\s*우선')
 _ADD = re.compile(r'(.+?)(?:도|까지)\s*(?:같이\s*|함께\s*)?(?:후보에\s*(?:추가|넣)|(?:같이\s*)?비교|넣어서|추가)')
 _FEATURE = re.compile(r'현역|특성\s*팀컬러|(?:2\d)\s*[-/]\s*(?:2\d)')
+_PLATINUM = re.compile(r'백금\s*(?:[캐케]미|팀컬러|팀)')
+_SETUP = re.compile(r'[?!。]\s*|\.\s+(?=[가-힣A-Z0-9])', re.I)
+_POSITION = re.compile(r'(?<![a-z])(?:CDM|CAM|CM|CB|LB|RB|LW|RW|ST|CF|GK)(?![a-z])|수미|공미|중미|센터백|풀백|원톱|골키퍼', re.I)
+_POSITION_ALIAS = {'수미': 'CDM', '공미': 'CAM', '중미': 'CM', '센터백': 'CB', '풀백': 'FB', '원톱': 'ST', '골키퍼': 'GK'}
+_POSITION_SLOTS = {'CDM': ('CDM', 'LDM', 'RDM'), 'CM': ('CM', 'LCM', 'RCM'), 'CB': ('CB', 'LCB', 'RCB'),
+                   'ST': ('ST', 'LS', 'RS'), 'FB': ('LB', 'RB', 'LWB', 'RWB')}
+_POSITION_FOCUS = {'CDM': ('가로채기', '태클', '짧은 패스', '몸싸움'), 'CAM': ('시야', '짧은 패스', '볼 컨트롤', '골 결정력')}
 _UNKNOWN_SEASON = re.compile(r'(?<!\d)\d{2}\s*(?:노미니|TOTY\s*[-_]?N|TY\s*[-_]?N)', re.I)
 _MAX_ALTERNATIVES = 5
 _MAX_SHORTLIST = 16
@@ -38,6 +45,7 @@ class Candidate:
     ids: tuple[int, ...]
     grade: int | None
     explicit: bool
+    position: str = ''
 
 
 @dataclass(frozen=True)
@@ -60,13 +68,18 @@ def _names(part: str, catalog: dict[int, str], seasons: dict) -> list[Candidate]
         if card >= 100_000_000 and (not season_ids or card // 1_000_000 in season_ids):
             by_name.setdefault(catalog[card], []).append(card)
     grade = _card_grade(part) or (11 if '백금' in part else None)
+    position = ''
+    if slot := _POSITION.search(text):
+        position = _POSITION_ALIAS.get(slot[0], slot[0].upper())
     candidates = []
     for name, cards in by_name.items():
         identities = Counter(card % 1_000_000 for card in cards).most_common(2)
         if len(identities) == 2 and identities[0][1] == identities[1][1]:
             continue
         ids = tuple(card for card in cards if card % 1_000_000 == identities[0][0])
-        candidates.append(Candidate(name, ids, grade, bool(season_ids)))
+        if season == 'FSL' and (selected := preferred_fsl(list(ids), seasons)):
+            ids = (selected,)
+        candidates.append(Candidate(name, ids, grade, bool(season_ids), position))
     return candidates
 
 
@@ -77,6 +90,10 @@ def _parts(part: str, catalog: dict[int, str], seasons: dict) -> list[Candidate]
 
 def request_groups(message: str) -> tuple[list[list[Candidate]], str | None] | None:
     versus = _VERSUS.split(message)
+    if len(versus) > 1:
+        tail = _SETUP.split(versus[0])[-1]
+        if _season_at(tail, _season_codes())[1] or _PAIR_JOIN.search(tail):
+            versus[0] = tail
     if _UNKNOWN_SEASON.search(message) and (_CHOICE.search(message) or len(versus) > 1):
         return [], '노미니 카드의 공식 시즌명과 출시가 확인되면 비교할 수 있어요. 선수 검색에서 표시된 시즌명을 알려주세요.'
     pieces = _LIST.split(message)
@@ -103,6 +120,8 @@ def request_groups(message: str) -> tuple[list[list[Candidate]], str | None] | N
             return [], '비교할 양쪽의 선수 구성을 확인하지 못했어요. 투톱은 “선수 A + 선수 B vs 선수 C + 선수 D”로 적어주세요.'
         if not (group_signal or two_with_limits) and groups[0][0].name == groups[1][0].name:
             return None
+        if _PLATINUM.search(message):
+            groups = [[replace(candidate, grade=candidate.grade or 11) for candidate in group] for group in groups]
     else:
         candidates = list(dict.fromkeys(candidate for piece in pieces for candidate in _parts(piece, catalog, seasons)))
         if duo and len(candidates) in (2, 3, 4) and _CHOICE.search(message):
@@ -135,7 +154,12 @@ def extra_candidate(message: str) -> list[Candidate]:
 
 
 def saved_groups(saved: list) -> list[list[Candidate]]:
-    return [[Candidate(name, (card,), grade, True) for card, grade, name in group] for group in saved]
+    return [[Candidate(name, (card,), grade, True, pos[0] if pos else '') for card, grade, name, *pos in group]
+            for group in saved]
+
+
+def _slots(candidate: Candidate, fallback: tuple) -> tuple:
+    return _POSITION_SLOTS.get(candidate.position, (candidate.position,)) if candidate.position else fallback
 
 
 def _options(candidate: Candidate, rows: dict, slots: tuple, wanted: set[int], budget: int | None,
@@ -185,12 +209,16 @@ def compare_groups(message: str, groups: list[list[Candidate]], feed: dict | Non
                    role: str | None = None) -> tuple[dict, list[list[list]]]:
     role = role or role_for_question(message) or 'striker'
     duo = any(len(group) == 2 for group in groups)
+    positional = duo and any(candidate.position for group in groups for candidate in group)
     slots = (*ROLE_SLOTS[role], 'CAM') if duo and role == 'striker' else ROLE_SLOTS[role]
     focus, _ = _focus(style or message, role, None)
     if focus == 'cross' and role == 'striker':
         focus = 'headers'
     focus_label, stats = FOCUS_STATS.get(focus, FOCUS_STATS['striker_overview'])
     focus_label = {'value': '구매 비용', 'salary': '급여'}.get(focus, focus_label)
+    if positional and not style and not _STYLE.search(message):
+        focus_label = '포지션별 역할'
+    platinum = bool(_PLATINUM.search(message))
     budget = parse_budget(message)
     salary = int(match[1]) if (match := _SALARY.search(message)) else None
     affiliations = affiliation_colors()
@@ -207,7 +235,7 @@ def compare_groups(message: str, groups: list[list[Candidate]], feed: dict | Non
     candidates = set(candidate for group in groups for candidate in group)
     rows = {row[0]: row for row in indexed_cards({card for candidate in candidates if not candidate.explicit or len(candidate.ids) > 1
                                                  for card in candidate.ids})}
-    options = {candidate: _options(candidate, rows, slots, wanted, budget, salary) for candidate in candidates}
+    options = {candidate: _options(candidate, rows, _slots(candidate, slots), wanted, budget, salary) for candidate in candidates}
 
     def load(ref):
         try:
@@ -221,7 +249,7 @@ def compare_groups(message: str, groups: list[list[Candidate]], feed: dict | Non
         if items and items[0].ref in checked:
             selected = checked[items[0].ref]
             options[candidate] = [Option(items[0].ref, int(selected['bp']) if selected['bp'] else None, selected['salary'],
-                                         max((selected['positions'].get(slot, 0) for slot in slots), default=0),
+                                         max((selected['positions'].get(slot, 0) for slot in _slots(candidate, slots)), default=0),
                                          wanted.issubset(selected['color_ids']))] if selected else []
 
     def select_rank(lineup):
@@ -237,29 +265,44 @@ def compare_groups(message: str, groups: list[list[Candidate]], feed: dict | Non
                     key=select_rank, default=()) for group in groups]
     pending = sorted({item.ref for lineup in selected for item in lineup} - checked.keys())
     checked.update(zip(pending, _POOL.map(load, pending)))
-    title = ('투톱 조합 비교' if duo else '선수 후보 비교') + f' · {focus_label} 기준'
+    title = ('포지션 조합 비교' if positional else '투톱 조합 비교' if duo else '선수 후보 비교') + f' · {focus_label} 기준'
     scope = [f'예산 {format_bp(budget)} 이하' if budget is not None else '',
-             f'합산 급여 {salary} 이하' if salary is not None else '', *(color['name'] for color in targets)]
+             f'합산 급여 {salary} 이하' if salary is not None else '', *(color['name'] for color in targets),
+             '백금 11강 이상' if platinum else '']
     if constraints := ' · '.join(filter(None, scope)):
         title += f'\n{constraints}'
     lines, saved, viable, sources = [], [], [], {}
+    platinum_only, registered_only = [], []
     color_names = {color['id']: color['name'] for color in affiliations}
     for index, (group, lineup) in enumerate(zip(groups, selected), 1):
         cards = [checked[item.ref] for item in lineup]
         if not cards or not all(cards):
             lines.append(f"{index}. {' + '.join(candidate.name for candidate in group)} · 시즌에 맞는 카드나 시세 자료를 확인하지 못했어요.")
             continue
-        saved.append([[card['sp_id'], card['grade'], card['name']] for card in cards])
-        labels = [f"{card['season_code']} {card['name']} {card['grade']}강" for card in cards]
+        saved.append([[card['sp_id'], card['grade'], card['name'], *([candidate.position] if candidate.position else [])]
+                      for candidate, card in zip(group, cards)])
+        labels = [(f'{candidate.position} ' if candidate.position else '') + f"{card['season_code']} {card['name']} {card['grade']}강"
+                  for candidate, card in zip(group, cards)]
         name = ' + '.join(labels)
         prices = [int(card['bp']) if card['bp'] else None for card in cards]
         price = sum(prices) if None not in prices else None
         pay = sum(card['salary'] for card in cards)
         matching = [sum(color['id'] in card['color_ids'] for card in cards) for color in targets]
-        role_ok = all(any(slot in card['positions'] for slot in slots) for card in cards) and (
-            not duo or role != 'striker' or any(any(slot in card['positions'] for slot in ROLE_SLOTS['striker']) for card in cards))
+        role_ok = all(any(slot in card['positions'] for slot in _slots(candidate, slots))
+                      for candidate, card in zip(group, cards)) and (
+            positional or not duo or role != 'striker' or any(any(slot in card['positions'] for slot in ROLE_SLOTS['striker']) for card in cards))
+        metrics = [_POSITION_FOCUS.get(candidate.position, stats) if focus_label == '포지션별 역할' else stats
+                   for candidate in group]
         price_info = format_bp(price) if price is not None else '기준가 미확인'
         summary = [price_info, f'급여 {pay}']
+        if platinum:
+            platinum_count = sum(card['grade'] >= 11 for card in cards)
+            summary.append(f'백금 {platinum_count}/{len(cards)}명')
+            if positional and all(count == len(cards) for count in matching):
+                if not role_ok and platinum_count == len(cards):
+                    platinum_only.append(index)
+                if role_ok and platinum_count < len(cards):
+                    registered_only.append(index)
         if targets:
             summary.extend(f"{color['name']} 자격 {count}/{len(cards)}" for color, count in zip(targets, matching))
         elif len(cards) == 2:
@@ -268,20 +311,26 @@ def compare_groups(message: str, groups: list[list[Candidate]], feed: dict | Non
         issues = [label for label, failed in (
             ('예산 초과' if price is not None else '예산 확인 불가', budget is not None and (price is None or price > budget)),
             ('급여 초과', salary is not None and pay > salary), ('지정 팀컬러 미충족', any(count != len(cards) for count in matching)),
+            ('11강 미만 카드 포함', platinum and any(card['grade'] < 11 for card in cards)),
             ('등록 포지션 확인 필요', not role_ok),
         ) if failed]
         role_note = ''
         if not issues:
-            if duo and focus == 'striker_overview':
+            if duo and not positional and focus == 'striker_overview':
                 ability, role_note = _duo_roles(cards)
             else:
-                ability = sum(_stat_mean(card, stats) for card in cards) / len(cards)
+                ability = sum(_stat_mean(card, keys) for card, keys in zip(cards, metrics)) / len(cards)
             priority = {'value': -(price if price is not None else float('inf')), 'salary': -pay}.get(focus, ability)
             viable.append(((priority, ability, -pay, -(price if price is not None else float('inf'))), name))
-        details = [f"  • {label} · {reason}" for label, card in zip(labels, cards) if (reason := _reason(card, stats[:4]))]
+        details = [f"  • {label} · {reason}" for label, card, keys in zip(labels, cards, metrics)
+                   if (reason := _reason(card, keys[:4]))]
+        for candidate, card in zip(group, cards):
+            if candidate.position and not set(_slots(candidate, slots)).intersection(card['positions']):
+                registered = '·'.join(card['positions']) or '미확인'
+                details.append(f"  • {card['name']}의 등록 포지션은 {registered}예요. {candidate.position} 등록 OVR은 확인되지 않았어요.")
         if role_note:
             details.append(role_note)
-        if duo and role == 'striker' and role_ok:
+        if duo and not positional and role == 'striker' and role_ok:
             for label, card in zip(labels, cards):
                 if 'CAM' in card['positions'] and not any(slot in card['positions'] for slot in ROLE_SLOTS['striker']):
                     details.append(f'  • {label}의 등록 포지션은 CAM이에요. 내려와 연계하는 역할에 가깝고 ST OVR은 확인되지 않았어요.')
@@ -295,9 +344,14 @@ def compare_groups(message: str, groups: list[list[Candidate]], feed: dict | Non
         title += f'\n{"비교한 후보 중 조건 충족" if len(groups) > 1 else "검토한 조합"} · {viable[0][1]}'
     elif not viable:
         title += '\n확인한 후보 중 요청한 조건을 모두 충족한 조합은 없어요.'
+        if len(platinum_only) == len(registered_only) == 1:
+            title += (f' 백금을 우선하면 {platinum_only[0]}번, 등록 포지션을 우선하면 {registered_only[0]}번이 맞아요. '
+                      f'{registered_only[0]}번을 백금으로 맞추려면 11강 미만 카드를 올려야 해요.')
     notes = ['기준가는 데이터센터 조회값이에요. 매물과 체결 여부는 이적시장에서 확인할 수 있어요.']
     if any(not candidate.explicit for candidate in candidates):
         notes.append('시즌을 생략한 선수는 저장된 8~11강 시세와 등록 포지션을 기준으로 대표 카드 한 장을 골랐어요.')
     if _FEATURE.search(message):
         notes.append('현역 특성 팀컬러 발동은 나머지 선발 구성과 해당 팀컬러 조건을 함께 확인해야 해요.')
+    if platinum:
+        notes.append('백금 팀 조건에서 강화를 생략한 카드는 11강으로 봤어요. 팀컬러 발동은 나머지 선발 구성도 확인해야 해요.')
     return {'answer': '\n\n'.join([title, *lines, ' '.join(notes)]), 'sources': list(sources.values()) or [_DATA]}, saved

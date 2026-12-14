@@ -34,7 +34,7 @@ _TEAM_ALIASES = {
 }
 _LEFT = r'(?:(?<![가-힣a-z0-9])|(?<=[억조랑와과])|(?<=그럼)|(?<=이번엔)|(?<=그러면))'
 _RIGHT = (r'(?=$|[^가-힣a-z0-9]|(?:팀|케미|캐미|스쿼드|공격진|'
-          r'선수|현역|국대|소속|보강|원톱|투톱|쓰리톱|비교|추천|제외|빼고|말고|보다|대비)|'
+          r'선수|현역|국대|소속|보강|원톱|투톱|쓰리톱|쓰다가|쓰다|비교|추천|제외|빼고|말고|보다|대비)|'
           r'(?:이랑|랑|에서|에선|에서는|으로는|로는|으로|로|은|는|이|가|을|를|도|만|와|과|이면|면)'
           r'(?=$|[^가-힣a-z0-9]|(?:공격진|팀|스쿼드|비교|추천|짜|바꿔|다시|보강|제외|빼고|말고|보다|대비)|'
           r'(?<=[랑와과])))')
@@ -52,6 +52,10 @@ _COMMON_TEAM_PATTERN = _name_pattern(tuple(name for official, aliases in _TEAM_A
 
 def mentions_common_team(message: str) -> bool:
     return bool(_COMMON_TEAM_PATTERN.search(message))
+
+
+def is_common_team_name(message: str) -> bool:
+    return bool(_COMMON_TEAM_PATTERN.fullmatch(message.strip()))
 
 
 @lru_cache(maxsize=8)

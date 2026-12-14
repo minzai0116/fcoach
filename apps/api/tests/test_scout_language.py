@@ -69,6 +69,23 @@ class ScoutLanguageTest(TestCase):
                              [(777000002, 8), (778000002, 9)])
             self.assertIsNone(scout_card_compare._season_at('WG110카', {'WG': (778,)})[0])
 
+    def test_compact_icon_and_colloquial_season_comparisons_use_official_cards(self):
+        players = {101168473: '베켄바워', 856212622: '요주아 키미히',
+                   848020801: '크리스티아누 호날두', 877020801: '크리스티아누 호날두'}
+        seasons = {'아이콘': (101,), '25챔': (856,), 'WS': (848,), 'UC': (877,)}
+        with (patch.object(scout_card_compare.player_name_catalog, 'get', return_value=players),
+              patch.object(scout_card_compare, '_season_codes', return_value=seasons)):
+            for message, expected in (
+                ('아이콘베켄vs25챔키미히', [(101168473, 8), (856212622, 8)]),
+                ('너같으면 ws호날두 9카쓸래 아니면 uc8카쓸래', [(848020801, 9), (877020801, 8)]),
+                ('ws호날두 9강 uc8강 뭐가 더 나아?', [(848020801, 9), (877020801, 8)]),
+            ):
+                self.assertTrue(scout_card_compare.comparison_question(message))
+                self.assertEqual(scout_card_compare._card_refs(message)[0], expected)
+            self.assertEqual(scout_card_compare.card_grade_followup('그럼 UC 9카',
+                             [[848020801, 9, '호날두'], [877020801, 8, '호날두']]),
+                             [(848020801, 9), (877020801, 9)])
+
     def test_community_trait_and_coach_questions_route_to_existing_sources(self):
         with (patch.object(scout_coach, 'patch_answer', return_value={'answer': '공식 공지'}) as patch_answer,
               patch.object(scout_coach, '_ask_model') as model):
