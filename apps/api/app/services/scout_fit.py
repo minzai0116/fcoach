@@ -41,6 +41,7 @@ _FIT_SLOTS = {'CAM': ('CAM',), 'ST': _ST, 'WING': _SUPPORT[1:], 'CDM': ('CDM', '
 _DATA = {'title': '넥슨 데이터센터 선수 능력치·시세', 'url': BASE + '/datacenter'}
 _OUTFIELD_TRAITS = GOLD_TRAIT_CODES - {57, 60, 68}
 _FALLBACK_POOL = ThreadPoolExecutor(max_workers=6)
+_BALANCED_TEAM_SAMPLE = (1025, 1018, 1016, 1001, 2003)
 
 
 def _market_options(rows, grades, budget, trades):
@@ -74,7 +75,8 @@ def _base_stats(card: int) -> tuple[int, dict]:
 
 
 def _fallback_rows(ref: tuple[int, int] | None, allowed: dict, team_mode: bool) -> tuple[list, list[int]]:
-    colors = list(dict.fromkeys((*_anchor_colors(ref), *popular_team_colors(), *DEFAULT_COLORS, *allowed)))
+    recent = _BALANCED_TEAM_SAMPLE if team_mode else popular_team_colors()
+    colors = list(dict.fromkeys((*_anchor_colors(ref), *recent, *DEFAULT_COLORS, *allowed)))
     shortlist = [color for color in colors if color in allowed][:5]
     positions = (_CB, (*_ST, *_SUPPORT)) if team_mode else (tuple(dict.fromkeys((*_CB, *_ST, *_SUPPORT, 'CDM'))),)
     queries = [(color, 8, roles, None) for color in shortlist for roles in positions]
