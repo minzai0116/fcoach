@@ -185,11 +185,6 @@ def _options(candidate: Candidate, rows: dict, slots: tuple, wanted: set[int], b
     return list(dict.fromkeys([*options[:_MAX_SHORTLIST - len(cheaper)], *cheaper]))
 
 
-def _reason(card: dict, stats: tuple[str, ...]) -> str:
-    attributes = card['attributes']
-    return ' · '.join(f'{stat} {attributes[stat]}' for stat in stats if stat in attributes)
-
-
 def _stat_mean(card: dict, keys: tuple[str, ...]) -> float:
     values = [card['attributes'][key] for key in keys if key in card['attributes']]
     return sum(values) / len(values) if values else 0
@@ -265,19 +260,25 @@ def compare_groups(message: str, groups: list[list[Candidate]], feed: dict | Non
                     key=select_rank, default=()) for group in groups]
     pending = sorted({item.ref for lineup in selected for item in lineup} - checked.keys())
     checked.update(zip(pending, _POOL.map(load, pending)))
-    title = ('포지션 조합 비교' if positional else '투톱 조합 비교' if duo else '선수 후보 비교') + f' · {focus_label} 기준'
-    scope = [f'예산 {format_bp(budget)} 이하' if budget is not None else '',
-             f'합산 급여 {salary} 이하' if salary is not None else '', *(color['name'] for color in targets),
-             '백금 11강 이상' if platinum else '']
-    if constraints := ' · '.join(filter(None, scope)):
-        title += f'\n{constraints}'
+    heading = '포지션 조합 비교' if positional else '투톱 조합 비교' if duo else '선수 후보 비교'
+    scope = list(filter(None, (f'예산 {format_bp(budget)} 이하' if budget is not None else '',
+                 f'{"합산 " if duo else ""}급여 {salary} 이하' if salary is not None else '', *(color['name'] for color in targets),
+                 '백금 11강 이상' if platinum else '')))
+    title = f'{heading} · {focus_label} 기준'
+    if scope:
+        title += '\n' + ' · '.join(scope)
     lines, saved, viable, sources = [], [], [], {}
+    display = []
     platinum_only, registered_only = [], []
     color_names = {color['id']: color['name'] for color in affiliations}
     for index, (group, lineup) in enumerate(zip(groups, selected), 1):
         cards = [checked[item.ref] for item in lineup]
         if not cards or not all(cards):
-            lines.append(f"{index}. {' + '.join(candidate.name for candidate in group)} · 시즌에 맞는 카드나 시세 자료를 확인하지 못했어요.")
+            name = ' + '.join(candidate.name for candidate in group)
+            unavailable = '시즌에 맞는 카드나 시세 자료를 확인하지 못했어요.'
+            display.append({'index': index, 'label': name, 'cards': [], 'bp': None, 'salary': None,
+                            'conditions': [], 'issues': [unavailable], 'notes': []})
+            lines.append(f'{index}. {name} · {unavailable}')
             continue
         saved.append([[card['sp_id'], card['grade'], card['name'], *([candidate.position] if candidate.position else [])]
                       for candidate, card in zip(group, cards)])
@@ -321,32 +322,45 @@ def compare_groups(message: str, groups: list[list[Candidate]], feed: dict | Non
             else:
                 ability = sum(_stat_mean(card, keys) for card, keys in zip(cards, metrics)) / len(cards)
             priority = {'value': -(price if price is not None else float('inf')), 'salary': -pay}.get(focus, ability)
-            viable.append(((priority, ability, -pay, -(price if price is not None else float('inf'))), name))
-        details = [f"  • {label} · {reason}" for label, card, keys in zip(labels, cards, metrics)
-                   if (reason := _reason(card, keys[:4]))]
+            viable.append(((priority, ability, -pay, -(price if price is not None else float('inf'))), name, index))
+        display_cards = [{**{key: card[key] for key in ('sp_id', 'season_code', 'name', 'grade')},
+                          'position': candidate.position,
+                          'metrics': [{'label': key, 'value': card['attributes'][key]} for key in keys[:4] if key in card['attributes']]}
+                         for candidate, card, keys in zip(group, cards, metrics)]
+        details = [f"  • {label} · " + ' · '.join(f"{row['label']} {row['value']}" for row in card['metrics'])
+                   for label, card in zip(labels, display_cards) if card['metrics']]
+        option_notes = []
         for candidate, card in zip(group, cards):
             if candidate.position and not set(_slots(candidate, slots)).intersection(card['positions']):
                 registered = '·'.join(card['positions']) or '미확인'
-                details.append(f"  • {card['name']}의 등록 포지션은 {registered}예요. {candidate.position} 등록 OVR은 확인되지 않았어요.")
+                option_notes.append(f"{card['name']}의 등록 포지션은 {registered}예요. {candidate.position} 등록 OVR은 확인되지 않았어요.")
         if role_note:
-            details.append(role_note)
+            option_notes.append(role_note.removeprefix('  • '))
         if duo and not positional and role == 'striker' and role_ok:
             for label, card in zip(labels, cards):
                 if 'CAM' in card['positions'] and not any(slot in card['positions'] for slot in ROLE_SLOTS['striker']):
-                    details.append(f'  • {label}의 등록 포지션은 CAM이에요. 내려와 연계하는 역할에 가깝고 ST OVR은 확인되지 않았어요.')
+                    option_notes.append(f'{label}의 등록 포지션은 CAM이에요. 내려와 연계하는 역할에 가깝고 ST OVR은 확인되지 않았어요.')
+        details.extend(f'  • {note}' for note in option_notes)
+        display.append({'index': index, 'label': name, 'cards': display_cards,
+                        'bp': str(price) if price is not None else None, 'salary': pay, 'conditions': summary[2:],
+                        'issues': issues, 'notes': option_notes})
         lines.append(f"{index}. {name}\n{' · '.join([*summary, *issues])}" + ('\n' + '\n'.join(details) if details else ''))
         for label, card in zip(labels, cards):
             key = card['sp_id'], card['grade']
             sources[key] = card_source(*key, '넥슨 데이터센터 · ' + label)
+    preferred, recommendation, notice = None, '', ''
     if len(viable) > 1 and (winner := max(viable))[0] != min(viable)[0]:
-        title += f'\n추천 · {winner[1]}'
+        recommendation, preferred = '추천', winner[2]
+        title += f'\n{recommendation} · {winner[1]}'
     elif len(viable) == 1:
-        title += f'\n{"비교한 후보 중 조건 충족" if len(groups) > 1 else "검토한 조합"} · {viable[0][1]}'
+        recommendation, preferred = ('비교한 후보 중 조건 충족' if len(groups) > 1 else '검토한 조합'), viable[0][2]
+        title += f'\n{recommendation} · {viable[0][1]}'
     elif not viable:
-        title += '\n확인한 후보 중 요청한 조건을 모두 충족한 조합은 없어요.'
+        notice = '확인한 후보 중 요청한 조건을 모두 충족한 조합은 없어요.'
         if len(platinum_only) == len(registered_only) == 1:
-            title += (f' 백금을 우선하면 {platinum_only[0]}번, 등록 포지션을 우선하면 {registered_only[0]}번이 맞아요. '
+            notice += (f' 백금을 우선하면 {platinum_only[0]}번, 등록 포지션을 우선하면 {registered_only[0]}번이 맞아요. '
                       f'{registered_only[0]}번을 백금으로 맞추려면 11강 미만 카드를 올려야 해요.')
+        title += f'\n{notice}'
     notes = ['기준가는 데이터센터 조회값이에요. 매물과 체결 여부는 이적시장에서 확인할 수 있어요.']
     if any(not candidate.explicit for candidate in candidates):
         notes.append('시즌을 생략한 선수는 저장된 8~11강 시세와 등록 포지션을 기준으로 대표 카드 한 장을 골랐어요.')
@@ -354,4 +368,7 @@ def compare_groups(message: str, groups: list[list[Candidate]], feed: dict | Non
         notes.append('현역 특성 팀컬러 발동은 나머지 선발 구성과 해당 팀컬러 조건을 함께 확인해야 해요.')
     if platinum:
         notes.append('백금 팀 조건에서 강화를 생략한 카드는 11강으로 봤어요. 팀컬러 발동은 나머지 선발 구성도 확인해야 해요.')
-    return {'answer': '\n\n'.join([title, *lines, ' '.join(notes)]), 'sources': list(sources.values()) or [_DATA]}, saved
+    return {'answer': '\n\n'.join([title, *lines, ' '.join(notes)]), 'sources': list(sources.values()) or [_DATA],
+            'group_comparison': {'heading': heading, 'focus': focus_label, 'scope': scope, 'options': display,
+                                 'is_lineup': duo, 'preferred': preferred, 'recommendation': recommendation,
+                                 'notice': notice, 'notes': notes}}, saved

@@ -9,6 +9,27 @@ from app.services.scout_language import normalize_question
 
 
 class GroupComparisonTest(unittest.TestCase):
+    def test_structured_player_comparison_keeps_exact_values_and_missing_candidates(self):
+        ids = (861001625, 855000005, 851243580)
+        players = ('티에리 앙리', '이언 러시', '로이스 오펜다')
+        groups = [[group.Candidate(name, (card_id,), 10, True)] for name, card_id in zip(players, ids)]
+        data = [{'sp_id': card_id, 'grade': 10, 'name': name, 'bp': bp, 'salary': 32,
+                 'positions': {'ST': 140}, 'color_ids': [9], 'season_code': season,
+                 'attributes': {'골 결정력': finish, '속력': speed}}
+                for card_id, name, bp, season, finish, speed in zip(ids, players, ('400000000', '857000000', '826000000'),
+                                                                   ('WG', 'FAC', '25DP'), (143, 144, 137), (148, 144, 144))]
+        with (patch.object(group, 'affiliation_colors', return_value=[{'id': 9, 'name': '유벤투스'}]),
+              patch.object(group, '_card', side_effect=lambda card_id, grade: dict(zip(ids[:2], data[:2])).get(card_id))):
+            reply, saved = group.compare_groups('유벤 원톱 10억 이하', groups, None)
+        view = reply['group_comparison']
+        self.assertEqual(view['scope'], ['예산 10억 BP 이하', '유벤투스'])
+        self.assertEqual(view['preferred'], 1)
+        self.assertEqual(view['options'][0]['bp'], '400000000')
+        self.assertEqual(view['options'][0]['cards'][0]['metrics'], [{'label': '골 결정력', 'value': 143}, {'label': '속력', 'value': 148}])
+        self.assertEqual(view['options'][2]['cards'], [])
+        self.assertTrue(view['options'][2]['issues'])
+        self.assertEqual(len(saved), 2)
+
     def test_mixed_positions_keep_platinum_default_and_report_off_position_card(self):
         players = {868138449: '카카', 850138449: '카카', 877138449: '카카',
                    848226161: '마르코스 요렌테', 868045674: '마이클 에시앙'}
@@ -36,6 +57,10 @@ class GroupComparisonTest(unittest.TestCase):
         self.assertIn('백금 1/2명', result['answer'])
         self.assertIn('등록 포지션은 CM', result['answer'])
         self.assertEqual(group.saved_groups(saved), groups)
+        view = result['group_comparison']
+        self.assertTrue(view['is_lineup'])
+        self.assertIn('등록 포지션을 우선하면 2번', view['notice'])
+        self.assertEqual([card['position'] for card in view['options'][0]['cards']], ['CAM', 'CDM'])
 
     def test_forum_evolution_request_answers_whether_a_trait_is_added(self):
         message = normalize_question('FSL 진화 안 된 거 사서 진화시키면 신특도 붙는건가요?')

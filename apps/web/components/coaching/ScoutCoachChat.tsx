@@ -9,6 +9,7 @@ import type { ComparableMetric } from "../../types/comparison";
 import { AttackLineupResults, AttackSearchProgress, trackAttackSearch, waitForAttackSearch, type AttackProgress, type AttackResult, type AttackSearch } from "./AttackLineupScout";
 import { canRelaxFeatureColor, CandidateCards, RecommendationScope, type Recommendation } from "./SquadScoutPanel";
 import { ScoutCardComparison, type CardComparisonResult } from "./ScoutCardComparison";
+import { ScoutGroupComparison, type GroupComparisonResult } from "./ScoutGroupComparison";
 import { ScoutAttackerRecommendation, type AttackerRecommendation } from "./ScoutAttackerRecommendation";
 import { CoachingReviewContent, type CoachingReview } from "./CoachingReview";
 import { comparisonGap, comparisonValue, MetricComparisonCards } from "./MetricComparisonCards";
@@ -29,6 +30,7 @@ type Reply = { answer: string; sources: Source[]; recommendation?: Recommendatio
   attack_search?: AttackSearch; tactics?: TacticRecommendation | null; formation_tactics?: FormationPlan;
   coach_tactics?: CoachPlan;
   card_comparison?: CardComparisonResult; review?: CoachingReview | null; trait_usage?: TraitUsage | null; insight?: CoachInsight | null;
+  group_comparison?: GroupComparisonResult;
   shop_comparison?: ShopComparison; attacker_recommendation?: AttackerRecommendation; game_guide?: boolean; squad?: ScoutSquad };
 type Turn = { question: string; reply: Reply };
 type AnswerUpdate = { index: number; tier?: MembershipTier; error?: string };
@@ -226,7 +228,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           <div className={styles.answerLine}>
             <span className={styles.coachAvatar} aria-hidden="true">✦</span>
             <div className={styles.reply} aria-label={`${COACH_CHAT_NAME} 답변 내용`}>
-              {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && turn.reply.answer && <p>{turn.reply.answer}</p>}
+              {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && !turn.reply.group_comparison && turn.reply.answer && <p>{turn.reply.answer}</p>}
               {turn.reply.attack && <AttackLineupResults result={turn.reply.attack} compact />}
               {turn.reply.attacker_recommendation && <ScoutAttackerRecommendation result={turn.reply.attacker_recommendation} />}
               {turn.reply.attack_search && turn === newest && !pendingQuestion && attackProgress && <AttackSearchProgress search={attackProgress} startedAt={attackStartedAt} />}
@@ -234,6 +236,7 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
               {turn.reply.formation_tactics && <FormationTactics plan={turn.reply.formation_tactics} />}
               {turn.reply.coach_tactics && <FormationTactics plan={turn.reply.coach_tactics} />}
               {turn.reply.card_comparison && <ScoutCardComparison result={turn.reply.card_comparison} />}
+              {turn.reply.group_comparison && <ScoutGroupComparison result={turn.reply.group_comparison} />}
               {turn.reply.squad && <ScoutSquadPitch squad={turn.reply.squad} busy={busy} conversation={turn.reply.conversation}
                 editError={update?.error} onEdit={turn.reply.conversation
                   ? squadEdit => ask({ message: "선발 편집", squadEdit, update: { index } }) : undefined}
