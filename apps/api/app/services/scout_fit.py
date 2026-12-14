@@ -1,16 +1,20 @@
 """Find cards and affiliations that match a user's roster preferences."""
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from heapq import nsmallest
 from itertools import product
 from math import log10
 import re
 
 from app.services.analysis import _season_meta_map
+from app.services.attack_scout import DEFAULT_COLORS
+from app.services.attack_timing import submit_profiled
 from app.services.card_catalog import GRADE_OVR, published_attributes
 from app.services.feed_features import GOLD_TRAIT_CODES
 from app.services.full_card_market import lineup_catalog, lineup_evidence
-from app.services.player_datacenter import BASE, DatacenterError, affiliation_colors, card_ability, is_recruitable_card
+from app.services.player_datacenter import (BASE, DatacenterError, affiliation_colors, attack_card_batch, attack_cards,
+                                          card_ability, is_recruitable_card, popular_team_colors)
 from app.services.scout_attack_chat import parse_budget, read_grades, team_color_question, team_filters
 from app.services.scout_card_compare import _card_grade, card_class, card_source, single_card_ref, uses_versus
 from app.services.scout_notices import normalized
@@ -36,6 +40,7 @@ _FIT_STATS = {
 _FIT_SLOTS = {'CAM': ('CAM',), 'ST': _ST, 'WING': _SUPPORT[1:], 'CDM': ('CDM', 'LDM', 'RDM'), 'CB': _CB}
 _DATA = {'title': '넥슨 데이터센터 선수 능력치·시세', 'url': BASE + '/datacenter'}
 _OUTFIELD_TRAITS = GOLD_TRAIT_CODES - {57, 60, 68}
+_FALLBACK_POOL = ThreadPoolExecutor(max_workers=6)
 
 
 def _market_options(rows, grades, budget, trades):
@@ -52,6 +57,44 @@ def _market_options(rows, grades, budget, trades):
 def _score(row, grade, slots) -> tuple[int, str]:
     ovr, slot = max(((row[5].get(slot, 0), slot) for slot in slots), default=(0, ''))
     return (ovr + GRADE_OVR[grade] - GRADE_OVR[8] if ovr else 0), slot
+
+
+def _anchor_colors(ref: tuple[int, int] | None) -> list[int]:
+    try:
+        return card_ability(*ref)['color_ids'] if ref else []
+    except DatacenterError:
+        return []
+
+
+def _base_stats(card: int) -> tuple[int, dict]:
+    try:
+        return card, card_ability(card, 1)['attributes']
+    except DatacenterError:
+        return card, {}
+
+
+def _fallback_rows(ref: tuple[int, int] | None, allowed: dict, team_mode: bool) -> tuple[list, list[int]]:
+    colors = list(dict.fromkeys((*_anchor_colors(ref), *popular_team_colors(), *DEFAULT_COLORS, *allowed)))
+    shortlist = [color for color in colors if color in allowed][:5]
+    positions = (_CB, (*_ST, *_SUPPORT)) if team_mode else (tuple(dict.fromkeys((*_CB, *_ST, *_SUPPORT, 'CDM'))),)
+    queries = [(color, 8, roles, None) for color in shortlist for roles in positions]
+    rows = {}
+    checked = set()
+    with attack_card_batch(queries):
+        pending = [(query[0], submit_profiled(_FALLBACK_POOL, attack_cards, *query)) for query in queries]
+        for color, task in pending:
+            try:
+                page = task.result()
+            except DatacenterError:
+                continue
+            checked.add(color)
+            for card in page['cards']:
+                sp_id = card['sp_id']
+                row = rows.setdefault(sp_id, [sp_id, card['name'], card['season_code'], card['salary'], card.get('feet'),
+                                              {}, card.get('grade_prices') or {'8': card.get('bp') or 0}, set(), [], 0])
+                row[5].update(card['positions'])
+                row[7].add(color)
+    return list(rows.values()), [color for color in shortlist if color in checked]
 
 
 def _player_fit(ref: tuple[int, int], rows: list, grades: range, budget: int | None, allowed: set[int],
@@ -89,6 +132,9 @@ def _player_fit(ref: tuple[int, int], rows: list, grades: range, budget: int | N
             shortlist[identity] = rank, row, grade, bp, ovr
     options = nsmallest(96, shortlist.values(), key=lambda item: item[0])
     abilities = published_attributes({row[0] for _, row, *_ in options})
+    if sum(all(key in attrs for key in keys) for attrs in abilities.values()) < 3:
+        missing = [row[0] for _, row, *_ in options if not all(key in abilities.get(row[0], {}) for key in keys)][:6]
+        abilities.update(_FALLBACK_POOL.map(_base_stats, missing))
     matches = []
     for _, row, grade, bp, ovr in options:
         values = {key: value + GRADE_OVR[grade] for key, value in abilities.get(row[0], {}).items() if key in keys}
@@ -194,12 +240,15 @@ def fit_reply(message: str, previous: dict | None) -> tuple[dict, dict] | None:
     text = normalized(message)
     liked = _LIKED.search(message) and not re.search(r'안\s*맞|비교|vs', message, re.I)
     finding_team = bool(_FIND_TEAM.search(text))
+    budget_change = previous and parse_budget(message) and re.fullmatch(
+        r'(?:그럼|그러면|예산)?(?:\d+(?:\.\d+)?(?:조|억))+(?:bp)?(?:이하|까지)?(?:로|으로)?(?:다시)?', text)
     team_change = finding_team and (_TEAM_POSITIONS.search(text) or _SOLD.search(message) or '제외' in text or '빼고' in text
                                     or previous and (previous.get('anchor') or previous.get('teams_mode')))
-    followup = previous and previous.get('anchor') and (
+    followup = budget_change or previous and previous.get('anchor') and (
         finding_team or re.fullmatch(r'(?:그럼|그러면)?(?:비슷한)?(?:선수|카드|후보)(?:도|만)?(?:추천(?:해줘)?|있어|어때)?', text))
     versus = uses_versus(message)
-    team_versus = versus and mentions_common_team(message) and not _card_grade(message) and not card_class(message)[1]
+    team_versus = (versus and mentions_common_team(message) and not _TEAM_POSITIONS.search(text)
+                   and not _card_grade(message) and not card_class(message)[1])
     if (_NO_FIT.search(text) or versus and not team_versus or not (liked or team_change or followup or team_versus)
             or not (liked or _SOLD.search(message) or followup) and team_color_question(message)):
         return None
@@ -214,7 +263,7 @@ def fit_reply(message: str, previous: dict | None) -> tuple[dict, dict] | None:
     if team_versus:
         if len(mentioned) != 2 or not finding_team and not re.search(r'추천|어느|누가|고민|골라', text):
             return None
-    elif not (state.get('anchor') or team_change or liked and mentioned):
+    elif not (state.get('anchor') or team_change or budget_change or liked and mentioned):
         return None
     removed = set(state.get('excluded', ())) | excluded
     if _SOLD.search(message) or liked and not state.get('anchor'):
@@ -227,30 +276,38 @@ def fit_reply(message: str, previous: dict | None) -> tuple[dict, dict] | None:
     if _card_grade(message) and not liked:
         if error := read_grades(message, state):
             return {'answer': error, 'sources': []}, state
-    if not (loaded := lineup_catalog()):
-        return {'answer': '카드 시세를 갱신하고 있어요. 잠시 뒤 같은 질문을 보내주세요.', 'sources': [_DATA]}, state
-    active, rows = loaded
-    trades = set(lineup_evidence(active).get('trades', {}).get('cards', ()))
     grades = range(state['max_grade'], state['grade'] - 1, -1)
-    focus_team = bool(team_change or uses_versus(message) or not state.get('anchor') or finding_team)
+    focus_team = bool(team_change or team_versus or not state.get('anchor') or finding_team or budget_change and state.get('teams_mode'))
     state['teams_mode'] = focus_team
     classes = {'tots', 'toty'}
-    if focus_team:
-        for item in _season_meta_map().values():
-            classes.update(normalized(label) for label in re.split(r'\s*\(|\)\s*', item.get('name', '')) if label)
+    for item in _season_meta_map().values():
+        classes.update(normalized(label) for label in re.split(r'\s*\(|\)\s*', item.get('name', '')) if label)
     allowed = {color['id']: color['name'] for color in catalog if color['id'] not in removed
                and (not named or not (named - removed) or color['id'] in named)
                and (color['id'] in named or normalized(color['name']) not in classes)}
-    if state.get('anchor'):
-        anchor = tuple(state['anchor'])
+    anchor = tuple(state['anchor']) if state.get('anchor') else None
+    scope_note = ''
+    if loaded := lineup_catalog():
+        active, rows = loaded
+        trades = set(lineup_evidence(active).get('trades', {}).get('cards', ()))
+    else:
+        rows, searched = _fallback_rows(anchor, allowed, focus_team)
+        if not rows:
+            return {'answer': '갱신 중인 전체 시세와 데이터센터의 일부 팀 후보를 조회했지만, 지금 확인할 수 있는 카드가 없어요.',
+                    'sources': [_DATA]}, state
+        trades = set()
+        scope_note = '\n\n전체 시세 갱신 중에는 데이터센터에서 먼저 확인한 후보를 보여줘요. 조회 팀 · ' + ' · '.join(allowed[key] for key in searched)
+    if anchor:
         cards, similar_colors = _player_fit(anchor, rows, grades, state.get('budget') if not focus_team else None,
                                            (named - removed) if not focus_team else set(), removed, trades)
-        if not focus_team or liked and re.search(r'선수|카드', text):
-            if not focus_team:
-                return cards, state
-            teams = _team_fit(allowed, rows, grades, state.get('budget'), anchor, similar_colors, trades)
+        if not focus_team:
+            cards['answer'] += scope_note
+            return cards, state
+        teams = _team_fit(allowed, rows, grades, state.get('budget'), anchor, similar_colors, trades)
+        if liked and re.search(r'선수|카드', text):
             teams['answer'] = cards['answer'] + '\n\n' + teams['answer']
             teams['sources'] = cards['sources'] + teams['sources']
-            return teams, state
-        return _team_fit(allowed, rows, grades, state.get('budget'), anchor, similar_colors, trades), state
-    return _team_fit(allowed, rows, grades, state.get('budget'), None, set(), trades), state
+    else:
+        teams = _team_fit(allowed, rows, grades, state.get('budget'), None, set(), trades)
+    teams['answer'] += scope_note
+    return teams, state

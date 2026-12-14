@@ -42,3 +42,18 @@ class ScoutFitTest(unittest.TestCase):
         self.assertIn('레알 마드리드', response['answer'])
         self.assertIn('센터백 후보', response['answer'])
         self.assertNotIn('아르헨티나', response['answer'])
+
+    def test_team_fit_uses_bounded_live_team_queries_during_market_refresh(self):
+        def page(color, grade, positions, trait):
+            return {'cards': [{'sp_id': row[0], 'name': row[1], 'season_code': row[2], 'salary': row[3],
+                               'positions': row[5], 'grade_prices': row[6]} for row in self.rows
+                              if color in row[7] and set(positions).intersection(row[5])]}
+
+        with (patch.object(scout_fit, 'affiliation_colors', return_value=self.teams),
+              patch.object(scout_fit, 'lineup_catalog', return_value=None),
+              patch.object(scout_fit, 'popular_team_colors', return_value=[1, 2, 3]),
+              patch.object(scout_fit, 'attack_cards', side_effect=page) as lookup):
+            response = scout_coach.answer(None, None, '아르헨티나 다 팔았어. 센터백과 공격진이 좋은 팀 추천해줘')
+        self.assertIn('전체 시세 갱신 중', response['answer'])
+        self.assertIn('레알 마드리드', response['answer'])
+        self.assertEqual({call.args[0] for call in lookup.call_args_list}, {2, 3})
