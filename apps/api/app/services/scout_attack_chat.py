@@ -61,13 +61,26 @@ def trait_team_question(message: str) -> bool:
                  or _wing_team_question(text) or _POSITION_GROUP.search(message)))
 
 
+def field_traits(message: str) -> list[int]:
+    text = normalized(message)
+    return list(dict.fromkeys(_TRAIT_NAMES[match[0]] for match in _TRAIT_MENTION.finditer(text)
+                              if not _DROP_TRAIT.match(text, match.end())))
+
+
+def _bare_trait_budget(message: str) -> bool:
+    if not parse_budget(message) or not field_traits(message):
+        return False
+    remaining = _TRAIT_MENTION.sub('', normalized(message))
+    return bool(re.fullmatch(r'(?:구단가치|총예산|예산)?\d+(?:조(?:\d+억)?|억)(?:bp)?(?:정도|이하|추천(?:해줘)?)?', remaining))
+
+
 def team_color_question(message: str) -> bool:
     text = normalized(message)
     team = re.search(r'(?:팀컬러|팀캐미|팀케미).{0,14}(?:추천|골라|어디|뭐가좋|어디가좋|괜찮)', text)
     positional = _TEAM_CHOICE.search(text) and _POSITION_GROUP.search(message) and _TRAIT_MENTION.search(text)
     budget_traits = (_TOTAL_BUDGET.search(message) and _TRAIT_MENTION.search(text)
                      and re.search(r'어디|어떤팀|팀추천|팀으로|맞[춰쳐]줘', text))
-    return bool((team or _wing_team_question(text) or positional or budget_traits or trait_team_question(message))
+    return bool((team or _wing_team_question(text) or positional or budget_traits or _bare_trait_budget(message) or trait_team_question(message))
                 and not re.search(r'내(?:팀|스쿼드)|우리(?:팀|스쿼드)|특성팀컬러|강화팀컬러|훈련코치|유지|변경허용|적용조건', text))
 
 
@@ -151,6 +164,11 @@ def _attack_budget(message: str, text: str, settings: dict, count: int) -> str |
         return None
     scope = ('양쪽 윙' if settings['formation'] == WING_PAIR_SCOPE else
              f'요청 포지션 {count}명' if settings.get('slot_traits') else f'공격진 {count}명')
+    if _bare_trait_budget(message):
+        squad_budget = parse_budget(message)
+        settings.update(squad_budget=squad_budget, budget=squad_budget * count * _PER_ATTACK_SLOT_PERCENT // 100,
+                        estimated_attack_budget=True)
+        return None
     if total := _TOTAL_BUDGET.search(message):
         if squad_budget := parse_budget(total[1]):
             settings['squad_budget'] = squad_budget
@@ -169,7 +187,7 @@ def _attack_budget(message: str, text: str, settings: dict, count: int) -> str |
     return None
 
 
-def _position_rules(message: str, slots: dict) -> tuple[dict, str | None]:
+def position_trait_rules(message: str, slots: dict) -> tuple[dict, str | None]:
     groups = list(_POSITION_GROUP.finditer(message))
     rules = {}
     for index, group in enumerate(groups):
@@ -220,7 +238,7 @@ def attack_settings(message: str, previous: dict | None, *, preferred_formation:
     if error := read_grades(message, settings):
         return settings, error
     slots = SEARCH_SLOTS[settings['formation']]
-    rules, error = _position_rules(message, slots)
+    rules, error = position_trait_rules(message, slots)
     if error:
         return settings, error
     if rules:

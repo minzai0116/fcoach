@@ -23,6 +23,11 @@ export type ScoutSquad = {
   remaining_bp?: string; budget_utilization?: number; budget_note?: string;
   ranker_lineups?: number; ranker_budget_lineups?: number;
   allocation_basis?: "team_formation" | "formation" | "positions" | "default";
+  trait_request?: {
+    matched: number; total: number;
+    slots: { position: string; name?: string | null; matched: boolean; requested: string[];
+      match: "any" | "all"; available: string[] }[];
+  } | null;
 };
 
 const allocationLabels = {
@@ -147,6 +152,16 @@ export function ScoutSquadPitch({ squad, busy, conversation, editError, onPin, o
           <dd>{line.length ? (line.reduce((sum, card) => sum + card.ovr, 0) / line.length).toFixed(1) : "—"}</dd></div>;
       })}
     </dl>
+    {squad.trait_request && <section className={styles.requestedTraits} aria-label="요청 특성 결과">
+      <strong>요청 특성 충족 {squad.trait_request.matched}/{squad.trait_request.total}자리</strong>
+      <p>{Array.from(new Set(squad.trait_request.slots.map(slot => slot.requested.join(slot.match === "any" ? " 또는 " : " + ")))).join(" · ")}</p>
+      {squad.trait_request.matched < squad.trait_request.total && <ul>
+        {squad.trait_request.slots.filter(slot => !slot.matched).map(slot => <li key={slot.position}>
+          <b>{slot.position} {slot.name ?? "빈 자리"}</b>
+          {slot.available.length > 0 && <span>대안 · {slot.available.join(" + ")}</span>}
+        </li>)}
+      </ul>}
+    </section>}
     <div className={styles.options}>
       {onGrade && <div className={styles.gradeControls} role="group" aria-label="선발 강화 범위">
         <button type="button" disabled={busy || squad.min_grade === 11}

@@ -260,6 +260,19 @@ class ScoutLanguageTest(TestCase):
             self.assertEqual(search.call_args.kwargs['trait_codes'], [63, 65])
             model.assert_not_called()
 
+    def test_named_budget_and_pair_alone_searches_all_team_colors(self):
+        questions = ('400억 두심스스', '구단가치400억이면 두심스스를 쓴다면 어디가 효율이 제일좋아?')
+        with (patch('app.services.scout_attack_chat.comparison_colors', return_value={'colors': [], 'defaults': []}),
+              patch.object(scout_coach, 'start_search', return_value={'id': 'pending'}) as search,
+              patch.object(scout_coach, '_ask_model') as model):
+            for q in questions:
+                reply = scout_coach.answer(None, None, q)
+                self.assertIn('attack_search', reply)
+                self.assertEqual(search.call_args.kwargs['squad_budget'], 40_000_000_000)
+                self.assertEqual(search.call_args.kwargs['budget'], 16_000_000_000)
+                self.assertEqual(search.call_args.kwargs['trait_codes'], [55, 63])
+            model.assert_not_called()
+
     def test_my_defensive_midfield_shorthand_selects_only_the_defensive_slot(self):
         players = [{'position': position, 'lineup_role': 'starter', 'sp_id': sp_id, 'name': name, 'grade': 10}
                    for sp_id, position, name in ((1, 'CDM', '선수 가'), (2, 'CAM', '선수 나'))]

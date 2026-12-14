@@ -24,6 +24,33 @@ class ScoutSquadTest(unittest.TestCase):
     def _mock_market(self):
         return patch.object(scout_squad, 'lineup_catalog', return_value=({'cards': len(self.cards)}, self.cards))
 
+    def test_named_trait_pair_beats_higher_ovr_and_reports_partial_slots(self):
+        self.cards[3][8] = [52]
+        alternate = market_card(45, '조합 맞는 윙', 'RM', color=1018, ovr=123, traits=(55,))
+        self.cards[3][5] = {'RM': 155}
+        teams = [{'name': '레알 마드리드', 'id': 1018}]
+        with self._mock_market(), patch.object(scout_squad_chat, 'affiliation_colors', return_value=teams):
+            partial = scout_coach.answer(None, None, '160억 레알 4222 두심스스')['squad']
+            self.cards.append(alternate)
+            exact = scout_coach.answer(None, None, '160억 레알 4222 두개의심장 스피드스터')['squad']
+        self.assertEqual((partial['trait_request']['matched'], partial['trait_request']['total']), (3, 4))
+        alternative, = [slot for slot in partial['trait_request']['slots'] if not slot['matched']]
+        self.assertEqual(alternative['position'], 'RM')
+        self.assertIn('라인 브레이커', alternative['available'])
+        self.assertEqual((exact['trait_request']['matched'], exact['trait_request']['total']), (4, 4))
+        self.assertEqual(exact['rows'][1][1]['sp_id'], alternate[0])
+
+    def test_partial_trait_alternatives_survive_an_unavailable_full_squad(self):
+        self.cards[3][8] = [52]
+        del self.cards[6]
+        teams = [{'name': '레알 마드리드', 'id': 1018}]
+        with self._mock_market(), patch.object(scout_squad_chat, 'affiliation_colors', return_value=teams):
+            result = scout_coach.answer(None, None, '160억 레알 4222 두심스스')
+        self.assertNotIn('squad', result)
+        self.assertIn('LB 자리', result['answer'])
+        self.assertIn('요청 특성 3/4자리', result['answer'])
+        self.assertIn('대안 · 라인 브레이커', result['answer'])
+
     def test_all_eleven_obey_team_budget_salary_uniqueness_and_exact_lock(self):
         settings = {'team': '레알 마드리드', 'color_id': 1018, 'formation': '4-2-2-2', 'budget': 2_000_000_000,
                     'salary': 308, 'style': 'runs', 'min_grade': 8, 'max_grade': 11,

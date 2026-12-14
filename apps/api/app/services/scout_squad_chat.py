@@ -9,11 +9,12 @@ from app.services.feed_features import labels
 from app.services.full_card_market import lineup_catalog, lineup_evidence
 from app.services.player_datacenter import DatacenterError, affiliation_colors, is_bound_moment
 from app.services.player_names import player_name_catalog
-from app.services.scout_attack_chat import parse_budget, team_color_question
+from app.services.scout_attack_chat import field_traits, parse_budget, position_trait_rules, team_color_question
 from app.services.scout_card_compare import _PLAYER_ALIASES, _card_grade, _season_codes
 from app.services.scout_group_compare import _names
 from app.services.scout_notices import normalized
-from app.services.scout_squad import FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, Option, _style_evidence, build_squad, lineup_player, squad_slot_options
+from app.services.scout_squad import (FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, Option, _REGISTERED, _style_evidence,
+                                     build_squad, lineup_player, squad_slot_options, squad_trait_summary)
 from app.services.scout_team_names import mentions_common_team, team_mentions
 from app.services.squad_evidence import LINEUP_SOURCE, MARKET_SOURCE, MOMENT_SOURCE, RANKER_SOURCE, TRAIT_SOURCE
 
@@ -134,7 +135,7 @@ def edit_squad(previous: dict, request: ScoutSquadEditRequest) -> tuple[dict, di
             return ''
 
         if request.action == 'search':
-            ranked = nsmallest(18, options, key=lambda card: (bool(limit_error(card)), -card.fit, card.bp))
+            ranked = nsmallest(18, options, key=lambda card: (bool(limit_error(card)), not card.requested_traits_met, -card.fit, card.bp))
             return {'candidates': [{**lineup_player(option, traits), 'disabled_reason': limit_error(option)}
                                    for option in ranked]}, None
         if not options:
@@ -155,8 +156,8 @@ def edit_squad(previous: dict, request: ScoutSquadEditRequest) -> tuple[dict, di
                         max_grade=max(settings['max_grade'], request.grade))
         players.append(replacement)
     total = sum(int(card['bp']) for card in players)
-    board = {**board,
-             'rows': [[replacement if card['position'] == slot else card for card in row] for row in board['rows']],
+    rows = [[replacement if card['position'] == slot else card for card in row] for row in board['rows']]
+    board = {**board, 'rows': rows, 'trait_request': squad_trait_summary(settings, rows),
              'total_bp': str(total), 'remaining_bp': str(settings['budget'] - total),
              'budget_utilization': round(100 * total / settings['budget'], 1),
              'total_salary': sum(card['salary'] for card in players), 'budget_note': '',
@@ -172,7 +173,9 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         state = {'settings': settings, 'board': board or previous.get('board')}
         return {'answer': error, **({'squad': board} if board else {})}, state, 'clarification' if error else 'answered'
     full = bool(_SQUAD.search(message))
-    if _NARROW.search(message) or team_color_question(message) and not re.search(r'스쿼드|팀갈|선발\s*11|11\s*명', message):
+    explicit_squad = re.search(r'스쿼드|팀갈|선발\s*11|11\s*명', message)
+    if (_NARROW.search(message) and not (full and explicit_squad and re.search(r'공격진|전방', message))
+            or team_color_question(message) and not explicit_squad):
         return None
     text = normalized(message)
     formation, budget = _formation(message), parse_budget(message)
@@ -182,13 +185,14 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         named = {color['id']: color for color, _ in team_mentions(message, affiliation_colors())}
         known_team = bool(named)
     style = next((key for key, pattern in _STYLES.items() if re.search(pattern, text)), None)
+    requested = field_traits(message)
     salary = _SALARY.search(message)
     pinned = _PIN.search(message)
     grade_range, all_grade = _GRADE_RANGE.search(message), _ALL_GRADE.search(message)
     if not full and not (known_team and budget and (formation or re.search(r'짜\s*줘|맞춰\s*줘', message))) and not (
             previous and (pinned or salary or _NO_COLOR.search(text) or _PERSONAL.search(text) or
                           grade_range or all_grade or
-                          _EDIT.search(text) and (formation or budget or style or known_team or '같은조건' in text) or
+                          _EDIT.search(text) and (formation or budget or style or known_team or requested or '같은조건' in text) or
                           not previous.get('board') and (budget or formation or known_team))):
         return None
     settings = {'salary': SALARY_LIMIT, 'style': 'balanced', 'pins': [], 'min_grade': 8, 'max_grade': 11,
@@ -246,6 +250,19 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
     if fields:
         return reply(f"선발 11명 구성에 필요한 항목은 {', '.join(fields)}예요. {_GUIDE}")
     supported_slots = {slot for row in FORMATIONS[settings['formation']] for slot in row} | {'GK'}
+    if requested:
+        roles = {slot: _REGISTERED.get(slot, (slot,)) for slot in supported_slots if slot != 'GK'}
+        rules, error = position_trait_rules(message, roles)
+        if error:
+            return reply(error)
+        if rules:
+            settings['slot_traits'] = {slot: rule for slot, rule in rules.items() if slot in supported_slots}
+            settings.pop('trait_codes', None)
+        elif len(requested) <= 2:
+            settings['trait_codes'] = requested
+            settings.pop('slot_traits', None)
+        else:
+            return reply('공격진 공통 특성은 두 개까지 골라주세요. 자리마다 원하는 조합을 따로 지정할 수도 있어요.')
     pinned_slots = [pin['slot'] for pin in settings['pins'] if pin.get('slot')]
     invalid = [slot for slot in pinned_slots if slot not in supported_slots]
     if invalid:

@@ -25,6 +25,7 @@ from app.services.scout_notices import gameplay_announcement, mentioned_traits, 
 from app.services.scout_game_guide import guide_answer
 from app.services.scout_group_compare import compare_groups, extra_candidate, followup_style, request_groups, saved_groups
 from app.services.scout_player_questions import card_market_answer, market_watch, market_watch_answer, ovr_answer, ovr_request, season_upgrade_answer, season_upgrade_request
+from app.services.scout_position import position_scout
 from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
@@ -405,6 +406,11 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if price := card_market_answer(message):
         observation.intent = 'card_compare'
         return {**base, **price}
+    if positional := position_scout(message):
+        observation.intent = 'attacker'
+        if not positional.get('attacker_recommendation'):
+            observation.outcome = 'no_result'
+        return {**base, **positional}
     squad_profile = _load(analysis_key) if analysis_key and re.search(r'내\s*(?:경기|플레이|스타일|기록)', message) else {}
     if feed_id and squad_profile.get('feed_id') not in (None, feed_id):
         squad_profile = {}
@@ -679,6 +685,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                     else '공식 소속 팀컬러 전체에서 찾아볼게요.')
             if conditions.get('budget') is None:
                 text = '조건을 충족하는 팀과 확인된 최저 조합 비용을 찾아볼게요.'
+            elif conditions.get('estimated_attack_budget'):
+                text = (f"구단가치 {format_bp(conditions['squad_budget'])} 중 "
+                        f"{conditions['formation']} 공격진 예산을 {format_bp(conditions['budget'])}로 잡았어요. {text}")
             elif conditions['formation'] == WING_PAIR_SCOPE:
                 text = f"양쪽 윙 합산 {format_bp(conditions['budget'])} 기준으로 {text}"
             elif conditions.get('slot_traits'):

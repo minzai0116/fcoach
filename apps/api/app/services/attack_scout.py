@@ -144,7 +144,8 @@ def _slot_spend_limit(budget: int, size: int) -> int:
 
 
 @measure('lineup_cpu', thread_time)
-def _best_lineup(pools: dict[str, list[Option]], budget: int, minimum: int = 0) -> tuple[tuple, dict[str, Option]] | None:
+def _best_lineup(pools: dict[str, list[Option]], budget: int, minimum: int = 0, *,
+                 dual_first: bool = False) -> tuple[tuple, dict[str, Option]] | None:
     if any(not options for options in pools.values()):
         return None
     # Spending above 1.5 equal shares costs one OVR-equivalent per 4% of the budget.
@@ -152,7 +153,9 @@ def _best_lineup(pools: dict[str, list[Option]], budget: int, minimum: int = 0) 
 
     def rank(slot: str, option: Option) -> tuple:
         adjusted = option.overall * budget - 25 * max(0, option.bp - soft_limit)
-        return (*option.score[:3], int(_registered_role(slot, option.position)), adjusted, option.overall)
+        covered, preferred, dual = option.score[:3]
+        priority = (dual, preferred, covered) if dual_first else (covered, preferred, dual)
+        return (*priority, int(_registered_role(slot, option.position)), adjusted, option.overall)
 
     ranked = {slot: sorted(((rank(slot, option), option) for option in options),
                            key=lambda pair: (pair[0], -pair[1].bp, -pair[1].salary), reverse=True)
@@ -217,6 +220,9 @@ def _best_lineup(pools: dict[str, list[Option]], budget: int, minimum: int = 0) 
         picked.pop(slot, None)
 
     search(0, 0, 0, max_score[n], float('inf'))
+    if best and dual_first:
+        score, lineup = best
+        return (score[2], score[1], score[0], *score[3:]), lineup
     return best
 
 
@@ -328,7 +334,7 @@ def _search_queries(slots, requirements, traits):
 
 def _scan_team(color_id, grade, max_grade, budget, slots, traits, preferred, allow_11_fallback, wide,
                wing_min_weak_foot=0, wing_dual_traits=False, *, requirements=None, queries=None, indexed_traits=None,
-               find_trait_teams=False):
+               find_trait_teams=False, exact_pair=False):
     requirements = requirements or {}
     base_keys, trait_keys = queries or _search_queries(slots, requirements, traits)
     pages = [submit_profiled(_card_pool, attack_cards, color_id, grade, positions, trait) for positions, trait in base_keys]
@@ -343,7 +349,7 @@ def _scan_team(color_id, grade, max_grade, budget, slots, traits, preferred, all
     limit_reached = bool(base.get('limit_reached'))
     search_max = 11 if allow_11_fallback else max_grade
     cost_first = budget is None or find_trait_teams
-    price_floor = 1 if cost_first else max(1, min(budget // 200, 100_000_000))
+    price_floor = 1 if cost_first or exact_pair else max(1, min(budget // 200, 100_000_000))
     affordable = {}
 
     def add(card):
@@ -414,15 +420,16 @@ def _scan_team(color_id, grade, max_grade, budget, slots, traits, preferred, all
         if result and budget is not None and result[0][-2] > budget:
             result = None
         return len(eligible), result, None, None, None, limit_reached, False, min(price_times, default=None)
-    result = _best_lineup(active_pools, budget)
+    result = _best_lineup(active_pools, budget, dual_first=exact_pair)
     if allow_11_fallback:
         trait_slots = len(WING_SLOTS.intersection(slots)) if wing_dual_traits else len(slots)
         ideal = ((len(requirements), 0, sum(rule['match'] == 'all' and len(rule['codes']) == 2 for rule in requirements.values()))
                  if requirements else (trait_slots if traits else 0, trait_slots if preferred is not None else 0,
                                        trait_slots if len(traits) == 2 else 0))
         if (not result or result[0][:3] < ideal) and any(option.grade == 11 for options in pools.values() for option in options):
-            fallback = _best_lineup(pools, budget)
-            if fallback and (not result or fallback[0][:3] > result[0][:3]):
+            fallback = _best_lineup(pools, budget, dual_first=exact_pair)
+            priority = (2, 1, 0) if exact_pair else (0, 1, 2)
+            if fallback and (not result or tuple(fallback[0][idx] for idx in priority) > tuple(result[0][idx] for idx in priority)):
                 result, active_pools = fallback, pools
     budget_upgrade = None
     if result and (stronger := _budget_upgrade(result, pools, budget)):
@@ -431,7 +438,7 @@ def _scan_team(color_id, grade, max_grade, budget, slots, traits, preferred, all
                           'previous_lowest_overall': previous[-3]}
         result, active_pools = stronger, pools
     upgrade = (_weak_slot_upgrade(result[1], active_pools, budget, result[0][-2], result[0][2])
-               if result and not requirements and len(traits) == 2 and not wing_dual_traits else None)
+               if result and not exact_pair and not requirements and len(traits) == 2 and not wing_dual_traits else None)
     value = None
     if wide and result and result[0][-2] * 100 < budget * _VALUE_BUDGET_PERCENT:
         target = max(_MIN_VALUE_OVR, result[0][-3] - 5)
@@ -441,7 +448,7 @@ def _scan_team(color_id, grade, max_grade, budget, slots, traits, preferred, all
             floor = (budget * percent + 99) // 100
             if result[0][-2] >= floor:
                 break
-            variant = _best_lineup(value_pools, budget, floor)
+            variant = _best_lineup(value_pools, budget, floor, dual_first=exact_pair)
             if variant and variant[0][:4] == result[0][:4]:
                 value = variant
                 break
@@ -569,6 +576,7 @@ def recommend_attack(budget: int | None, grade: int, focus: str, color_ids: list
     if len(traits) > 2 or len(set(traits)) != len(traits) or any(code not in ATTACK_TRAITS for code in traits):
         raise ValueError('공격진 특성은 서로 다른 필드 선수 특성을 두 개까지 선택해주세요.')
     rules = slot_traits or {}
+    exact_pair = trait_codes is not None and len(traits) == 2 and not rules and not wing_dual_traits
     default_slots = SEARCH_SLOTS[formation]
     slots = ({slot: roles for slot, roles in {**default_slots, **DEFENCE_SLOTS}.items() if slot in rules}
              if rules else default_slots)
@@ -635,7 +643,7 @@ def recommend_attack(budget: int | None, grade: int, focus: str, color_ids: list
             submit_profiled(_team_pool, _scan_team, color_id, grade, max_grade, budget, slots, traits, preferred,
                             allow_11_fallback, wide, wing_min_weak_foot, wing_dual_traits,
                             requirements=rules, queries=(base_keys, trait_keys), indexed_traits=static_traits.get(color_id),
-                            find_trait_teams=find_trait_teams): color_id
+                            find_trait_teams=find_trait_teams, exact_pair=exact_pair): color_id
             for color_id in ids
         }
         for future in as_completed(pending):
@@ -671,7 +679,8 @@ def recommend_attack(budget: int | None, grade: int, focus: str, color_ids: list
         rankings.sort(key=lambda entry: (entry[1]['registered_slots'], entry[1]['lowest_overall'], entry[0][4],
                                           -int(entry[1]['total_bp']), -entry[1]['total_salary']), reverse=True)
     elif traits:
-        rankings.sort(key=lambda entry: (entry[0][:3], not entry[1]['uses_gold_fallback'] or bool(entry[1].get('budget_upgrade')),
+        rankings.sort(key=lambda entry: ((entry[0][2], entry[0][1], entry[0][0]) if exact_pair else entry[0][:3],
+                                          not entry[1]['uses_gold_fallback'] or bool(entry[1].get('budget_upgrade')),
                                           entry[0][3:],
                                           -order[entry[1]['id']]), reverse=True)
     else:

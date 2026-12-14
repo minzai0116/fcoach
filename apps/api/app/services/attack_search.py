@@ -61,7 +61,7 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
     full = full_card_market.manifest()
     versions = () if full else snapshot_versions(profile)
     digest = sha256(json.dumps([settings, versions, full['generation'] if full else 0], sort_keys=True).encode()).hexdigest()
-    signature = f'attack-search:v9:settings:{digest}'
+    signature = f'attack-search:v10:settings:{digest}'
 
     def track(job):
         if tracking_id is not None and job['status'] == 'searching':

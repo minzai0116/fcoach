@@ -52,6 +52,10 @@
 .ovrGroups div + div { border-inline-start: 1px solid #dbe7f4; }
 .ovrGroups dt { color: #4c617a; font-size: .72rem; }
 .ovrGroups dd { margin: 3px 0 0; color: #153959; font-size: 1.04rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.requestedTraits { padding: 9px 11px; border: 1px solid #c9ddf2; border-radius: 9px; background: #eff6fd; color: #234e75; font-size: .82rem; }
+.requestedTraits p { margin: 3px 0 0; }
+.requestedTraits ul { display: grid; gap: 3px; padding: 0; margin: 6px 0 0; list-style: none; }
+.requestedTraits li { display: flex; flex-wrap: wrap; gap: 4px 9px; align-items: baseline; }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; }
 .options:empty { display: none; }
 .gradeControls { display: flex; flex-wrap: wrap; gap: 5px; }
