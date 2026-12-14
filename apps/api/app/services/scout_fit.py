@@ -15,8 +15,9 @@ from app.services.feed_features import GOLD_TRAIT_CODES
 from app.services.full_card_market import lineup_catalog, lineup_evidence
 from app.services.player_datacenter import (BASE, DatacenterError, affiliation_colors, attack_card_batch, attack_cards,
                                           card_ability, is_recruitable_card, popular_team_colors)
-from app.services.scout_attack_chat import parse_budget, read_grades, team_color_question, team_filters
+from app.services.scout_attack_chat import field_traits, parse_budget, read_grades, team_color_question, team_filters
 from app.services.scout_card_compare import _card_grade, card_class, card_source, single_card_ref, uses_versus
+from app.services.scout_lineup import parse_formation
 from app.services.scout_notices import normalized
 from app.services.scout_price import format_bp
 from app.services.scout_team_names import mentions_common_team, team_mentions
@@ -254,7 +255,10 @@ def fit_reply(message: str, previous: dict | None) -> tuple[dict, dict] | None:
     text = normalized(message)
     liked = _LIKED.search(message) and not re.search(r'안\s*맞|비교|vs', message, re.I)
     finding_team = bool(_FIND_TEAM.search(text))
-    budget_change = previous and parse_budget(message) and re.fullmatch(
+    budget = parse_budget(message)
+    general_team_budget = bool(budget and finding_team and '팀' in text and not (
+        _TEAM_POSITIONS.search(text) or parse_formation(message) or field_traits(message) or mentions_common_team(message)))
+    budget_change = previous and budget and re.fullmatch(
         r'(?:그럼|그러면|예산)?(?:\d+(?:\.\d+)?(?:조|억))+(?:bp)?(?:이하|까지)?(?:로|으로)?(?:다시)?', text)
     team_change = finding_team and (_TEAM_POSITIONS.search(text) or _SOLD.search(message) or '제외' in text or '빼고' in text
                                     or previous and (previous.get('anchor') or previous.get('teams_mode')))
@@ -263,8 +267,8 @@ def fit_reply(message: str, previous: dict | None) -> tuple[dict, dict] | None:
     versus = uses_versus(message)
     team_versus = (versus and mentions_common_team(message) and not _TEAM_POSITIONS.search(text)
                    and not _card_grade(message) and not card_class(message)[1])
-    if (_NO_FIT.search(text) or versus and not team_versus or not (liked or team_change or followup or team_versus)
-            or not (liked or _SOLD.search(message) or followup) and team_color_question(message)):
+    if (_NO_FIT.search(text) or versus and not team_versus or not (liked or team_change or followup or team_versus or general_team_budget)
+            or not (liked or _SOLD.search(message) or followup or general_team_budget) and team_color_question(message)):
         return None
     state = dict(previous or {})
     if liked and (anchor := single_card_ref(message, default_grade=8)):
@@ -277,14 +281,16 @@ def fit_reply(message: str, previous: dict | None) -> tuple[dict, dict] | None:
     if team_versus:
         if len(mentioned) != 2 or not finding_team and not re.search(r'추천|어느|누가|고민|골라', text):
             return None
-    elif not (state.get('anchor') or team_change or budget_change or liked and mentioned):
+    elif not (state.get('anchor') or team_change or budget_change or liked and mentioned or general_team_budget):
         return None
     removed = set(state.get('excluded', ())) | excluded
     if _SOLD.search(message) or liked and not state.get('anchor'):
         removed |= mentioned
     state['excluded'] = sorted(removed)
-    if budget := parse_budget(message):
+    if budget:
         state['budget'] = budget
+    if general_team_budget:
+        state['squad_budget'] = True
     state.setdefault('grade', 8)
     state.setdefault('max_grade', 11)
     if _card_grade(message) and not liked:
@@ -301,6 +307,11 @@ def fit_reply(message: str, previous: dict | None) -> tuple[dict, dict] | None:
                and (color['id'] in named or normalized(color['name']) not in classes)}
     anchor = tuple(state['anchor']) if state.get('anchor') else None
     scope_note = ''
+    team_budget = state.get('budget')
+    budget_note = ''
+    if team_budget and state.get('squad_budget'):
+        budget_note = f'전체 예산 {format_bp(team_budget)} 중 핵심 네 자리는 {format_bp(team_budget // 2)} 이내로 잡았어요.\n\n'
+        team_budget //= 2
     if loaded := lineup_catalog():
         active, rows = loaded
         trades = set(lineup_evidence(active).get('trades', {}).get('cards', ()))
@@ -317,11 +328,11 @@ def fit_reply(message: str, previous: dict | None) -> tuple[dict, dict] | None:
         if not focus_team:
             cards['answer'] += scope_note
             return cards, state
-        teams = _team_fit(allowed, rows, grades, state.get('budget'), anchor, similar_colors, trades, partial=bool(scope_note))
+        teams = _team_fit(allowed, rows, grades, team_budget, anchor, similar_colors, trades, partial=bool(scope_note))
         if liked and re.search(r'선수|카드', text):
             teams['answer'] = cards['answer'] + '\n\n' + teams['answer']
             teams['sources'] = cards['sources'] + teams['sources']
     else:
-        teams = _team_fit(allowed, rows, grades, state.get('budget'), None, set(), trades, partial=bool(scope_note))
-    teams['answer'] += scope_note
+        teams = _team_fit(allowed, rows, grades, team_budget, None, set(), trades, partial=bool(scope_note))
+    teams['answer'] = budget_note + teams['answer'] + scope_note
     return teams, state

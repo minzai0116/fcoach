@@ -28,7 +28,8 @@ _CLASS_REFINEMENT = re.compile(r'(?<![A-Za-z0-9])(?:\d{2}\s*(?:FSL|TOTS|TS|토�
                                r'EVO[-_ ]?(?:CU|EP)|ECU|EEP|에보(?:씨유|이피))(?![A-Za-z0-9])', re.I)
 _SEASON_LABELS = {'UCL': ('챔스', '챔'), 'TS': ('토츠',), 'TOTS': ('토츠',), 'TOTY': ('토티',)}
 _NUMERIC_GRADE = r'(?:1[0-3]|[1-9])\s*(?:강|카)(?!드)'
-_SEASON_END = rf'(?=$|[^a-z0-9]|{_NUMERIC_GRADE})'
+_SHORT_GRADE = re.compile(r'(?:1[0-3]|[1-9])(?=$|[\s/+,.?!)~～]|vs\b)(?!\s*(?:억|조|만|천|bp|원|시|등|명|번|장|회|시즌))', re.I)
+_SEASON_END = rf'(?=$|[^a-z0-9]|{_NUMERIC_GRADE}|{_SHORT_GRADE.pattern})'
 _SEASON_TOKEN = r'(?:\d{2}(?:토츠|토티|챔스|챔)|[a-z0-9_-]{2,12}?)'
 _LISTED_SEASONS = re.compile(
     rf'(?<![a-z0-9])({_SEASON_TOKEN})(?:\s*(?:{_NUMERIC_GRADE}|[금은]카))?'
@@ -48,6 +49,8 @@ _PLAYER_ALIASES = {
     '호날두': '크리스티아누 호날두', '모드리치': '루카 모드리치', '베컴': '데이비드 베컴',
     '쿠르투아': '티보 쿠르투아', '발베르데': '페데리코 발베르데',
     '비니': '비니시우스', '벨링엄': '주드 벨링엄',
+    '에밀신': '에미 마르티네스', '에밀마': '에미 마르티네스', '편케파': '케파 아리사발라가',
+    '게히': '마크 게히', '캠벨': '솔 캠벨', '엔소': '엔소 페르난데스', '쿨리발리': '칼리두 쿨리발리',
 }
 ROLE_SLOTS = {
     'striker': ('ST', 'LS', 'RS', 'CF', 'LF', 'RF'),
@@ -154,6 +157,19 @@ def _season_at(text: str, seasons: dict[str, tuple[int, ...]]) -> tuple[str | No
     if name in ('모먼트', 'ICONTM', 'ICON TM') and re.search(r'귀속|교불|거래\s*불가', text[:match.end()+12]):
         return name, seasons.get('ICONTM_B', ())
     return name, seasons.get(name, ())
+
+
+def normalize_card_grades(message: str) -> str:
+    if not re.search(r'[a-z]\d{1,2}(?=$|[\s/+,.?!)~～]|vs\b)', message, re.I):
+        return message
+    seasons = _season_codes()
+    added = []
+    for season in _season_pattern(tuple(seasons)).finditer(message) if seasons else ():
+        if grade := _SHORT_GRADE.match(message, season.end()):
+            added.append(grade.end())
+    for offset in reversed(added):
+        message = message[:offset] + '강' + message[offset:]
+    return message
 
 
 def card_class(message: str) -> tuple[str | None, tuple[int, ...]]:
@@ -267,6 +283,7 @@ def _comparison_setup(message: str) -> tuple[str, str]:
 
 
 def _card_refs(message: str, fallback_sp_id: int | None = None) -> tuple[list[tuple[int, int]], str | None]:
+    message = normalize_card_grades(message)
     message, _ = _comparison_setup(message)
     separator = (_VERSUS if uses_versus(message) else _OR if _OR.search(message) else
                  _BETTER_THAN if _BETTER_THAN.search(message) else _SEPARATOR)
@@ -657,7 +674,7 @@ def compare_cards(message: str, profile: dict, feed: dict | None, model_focus: s
     focus, focus_reason = _focus(style_message or message, role, model_focus)
     if different_roles and focus == 'striker_overview':
         focus = 'pass' if any('CDM' in card['positions'] for card in cards) else 'defence'
-    if partner and not re.search(r'침투|뒷공간|속가|크로스|헤딩|헤더|공중볼|마무리\s*(?:위주|우선)|시세|가성비|급여', style_message or message):
+    if partner and role == 'striker' and not re.search(r'침투|뒷공간|속가|크로스|헤딩|헤더|공중볼|마무리\s*(?:위주|우선)|시세|가성비|급여', style_message or message):
         focus = 'duo'
     focus_label, attrs = FOCUS_STATS[focus if focus in FOCUS_STATS else _DEFAULT_FOCUS[role]]
     focus_label = _COST_FOCUS.get(focus, focus_label)
@@ -694,7 +711,7 @@ def compare_cards(message: str, profile: dict, feed: dict | None, model_focus: s
     if partner and focus == 'duo':
         reasons.append(_duo_summary(partner, metrics, (left, right), feed, same_color))
     elif partner:
-        reasons.append(f'{partner}의 투톱 파트너를 고르는 질문이에요. {focus_reason}')
+        reasons.append(f'{partner}와 함께 쓸 선수를 고르는 질문이에요. {focus_reason}')
     else:
         reasons.append('등록 포지션과 공통 능력치를 확인했어요.' if different_roles else focus_reason)
     if different_roles:

@@ -25,9 +25,11 @@ _PREDATOR_COMBO = re.compile(r'(?<![가-힣])(프파|프와)(?=(?:이랑|랑|중
 _PREDATOR_TRAITS = {'프파': '프레데터 파이터', '프와': '프레데터 와일드 태클러'}
 _COUPON_RATE = re.compile(r'(?<![\d.,])(100|[1-9]\d?)\s*(?=수쿠)')
 _CARD_NICKNAME = re.compile(r'(?<![가-힣a-z0-9])(?:넘세두|no7두|bcd두|dcb두)(?=$|[^a-z0-9가-힣]|(?:은|는|랑|이랑|와|과|보다)(?![가-힣]))', re.I)
+_FSL_TYPO = re.compile(r'(?<![a-z])((?:25|26)?)fls(?=$|[^a-z0-9]|(?:1[0-3]|[1-9])\s*(?:강|카))', re.I)
 
 
 def normalize_question(message: str) -> str:
+    message = _FSL_TYPO.sub(r'\1FSL', message)
     message = _SPELLING.sub(lambda match: _CANONICAL[re.sub(r'\s+', '', match[0])], message)
     message = _PREDATOR_COMBO.sub(lambda match: _PREDATOR_TRAITS[match[0]], message)
     message = _COUPON_RATE.sub(r'\1% ', message)

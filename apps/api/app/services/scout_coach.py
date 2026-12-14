@@ -13,7 +13,8 @@ from app.services.attack_search import start_search
 from app.services.cache import CacheClient
 from app.services.scout_attack_chat import attack_settings, parse_budget, prefers_gold_grades, team_color_question, trait_team_question
 from app.services.scout_attacker import attacker_answer, attacker_followup, attacker_request, class_followup, personal_request
-from app.services.scout_card_compare import FOCUS_STATS, card_grade_followup, compare_cards, comparison_question, refine_comparison, shared_grade_followup, uses_versus
+from app.services.scout_card_compare import (FOCUS_STATS, card_grade_followup, compare_cards, comparison_question,
+                                            normalize_card_grades, refine_comparison, shared_grade_followup, uses_versus)
 from app.services.scout_conversation import ambiguous_followup, candidate_followup, settings_followup, split_new_topic
 from app.services.scout_currency import coupon_answer, currency_answer
 from app.services.scout_feedback import Observation
@@ -25,7 +26,8 @@ from app.services.scout_lineup import describe_lineup, lineup_question, parse_fo
 from app.services.scout_notices import gameplay_announcement, mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
 from app.services.scout_game_guide import guide_answer
 from app.services.scout_group_compare import compare_groups, extra_candidate, followup_style, request_groups, saved_groups
-from app.services.scout_player_questions import card_market_answer, market_watch, market_watch_answer, ovr_answer, ovr_request, season_upgrade_answer, season_upgrade_request
+from app.services.scout_player_questions import (card_market_answer, card_role_answer, market_watch, market_watch_answer,
+                                                 ovr_answer, ovr_request, season_upgrade_answer, season_upgrade_request)
 from app.services.scout_position import position_scout
 from app.services.scout_review import build_review, review_choices
 from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
@@ -364,7 +366,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
            tracking_id: str | None = None, supports_unbudgeted_attack: bool = True) -> dict:
     observation = observation or Observation()
     message, new_topic = split_new_topic(message)
-    message = normalize_question(message)
+    message = normalize_card_grades(normalize_question(message))
     base = {'model': model_name(), 'timings_ms': {}, 'sources': [], 'conversation': None}
     if coupon := coupon_answer(message):
         observation.intent = 'shop'
@@ -407,6 +409,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if price := card_market_answer(message):
         observation.intent = 'card_compare'
         return {**base, **price}
+    if card := card_role_answer(message):
+        observation.intent = 'card_compare'
+        return {**base, **card}
     if fit := fit_reply(message, session.get('fit_preferences')):
         result, state = fit
         observation.intent = 'attack_compare' if state.get('teams_mode') else 'attacker'

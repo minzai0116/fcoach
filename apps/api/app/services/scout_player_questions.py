@@ -7,7 +7,8 @@ from app.services.attack_scout import GRADE_OVR
 from app.services.player_datacenter import BASE, DatacenterError, attack_cards, card_ability, card_price, is_recruitable_card
 from app.services.player_names import player_name_catalog
 from app.services.scout_attack_chat import parse_budget, read_grades
-from app.services.scout_card_compare import ROLE_SLOTS, card_source, named_affiliation, role_for_question, single_card_ref
+from app.services.scout_card_compare import (FOCUS_STATS, ROLE_SLOTS, _card, _card_grade, card_class, card_source,
+                                            comparison_question, named_affiliation, role_for_question, single_card_ref)
 from app.services.scout_notices import normalized
 from app.services.scout_price import format_bp
 from app.services.scout_team_names import mentions_common_team
@@ -22,6 +23,7 @@ _MARKET_TERMS = re.compile(r'우상향|떡상|시세(?:가)?(?:오를|오르는|
                            r'(?:사[놓둘]|투자).{0,10}코인|(?:시세|가격).{0,6}(?:오를만|오를것같)|투자용|'
                            r'묵히면.{0,6}(?:오를|떡상)')
 _TEAM_CHANGE_TIMING = re.compile(r'팀갈(?:이)?(?:시기|타이밍|언제)')
+_RELEASE_MARKET = re.compile(r'출시|나오면|나오고|풀리면|공급|패키지')
 _POSITION_ONLY = re.compile(r'(?:그럼|그러면)?(?:공격수|스트라이커|수비수|센터백|풀백|골키퍼|미드필더|윙)(?:중에|로|만)?')
 _BARE = re.compile(r'기본(?:ovr|오버롤)|팀(?:컬러|[캐케]미)(?:없이|제외)|보너스없이')
 _FEED = re.compile(r'내(?:팀|스쿼드|공개피드|피드)|연결한(?:팀|스쿼드|피드)')
@@ -50,12 +52,55 @@ def card_market_answer(message: str) -> dict | None:
                       '지금 확인한 기준가만으로 적정 매수가를 단정하기는 어려워요.', 'sources': [source]}
 
 
+def card_role_answer(message: str) -> dict | None:
+    text = normalized(message)
+    existence = re.search(r'시즌(?:이|은|도)?(?:있|나왔|추가)|클래스(?:가|도)?(?:있|나왔)', text)
+    if (not (existence or re.search(r'어때|좋나|좋음|쓸만|괜찮|실사용', text))
+            or re.search(r'보강|추천|갈아타|집중훈련|훈련코치|특성추천|전술|패치|조합|빠칭코', text)
+            or comparison_question(message)):
+        return None
+    if not (ref := single_card_ref(message, default_grade=8)):
+        return None
+    sp_id, grade = ref
+    if existence:
+        name = player_name_catalog.get()[sp_id]
+        season = card_class(message)[0]
+        source = card_source(sp_id, grade, f'넥슨 데이터센터 · {name}')
+        return {'answer': f'공식 선수 목록에서 {season} {name} 카드를 확인했어요. 등록 포지션과 강화별 기준가는 선수 카드에서 볼 수 있어요.',
+                'sources': [source]}
+    card = _card(sp_id, grade)
+    name = f"{card['season_code']} {card['name']} {grade}강"
+    registered = card['positions']
+    source = card_source(sp_id, grade, f'넥슨 데이터센터 · {name}')
+    if not registered:
+        return {'answer': f'{name}의 등록 포지션을 확인하지 못했어요.', 'sources': [source]}
+    position = max(registered, key=registered.get)
+    role = role_for_question(message) or next((role for role, slots in ROLE_SLOTS.items() if position in slots), 'middle')
+    focus = {'keeper': 'keeper', 'striker': 'finish', 'middle': 'pass', 'wide': 'control', 'defence': 'defence'}[role]
+    stats = card['attributes']
+    evidence = ' · '.join(f'{stat} {stats[stat]}' for stat in FOCUS_STATS[focus][1] if stat in stats)
+    price = format_bp(int(card['bp'])) if card['bp'] else '기준가 미확인'
+    parts = [f"{name} · {'·'.join(registered)} 등록 · 급여 {card['salary']} · {price}"]
+    if not _card_grade(message):
+        parts.append('강화가 생략돼 8강 기준으로 확인했어요.')
+    if not set(registered).intersection(ROLE_SLOTS[role]):
+        parts.append('요청한 역할의 등록 OVR은 선수 카드에서 확인되지 않았어요.')
+    if evidence:
+        parts.append(f'{FOCUS_STATS[focus][0]} 능력치 · {evidence}')
+    if traits := [item['label'] for item in card.get('gold_traits', [])]:
+        parts.append('고유 신규 특성 · ' + ' · '.join(traits))
+    if role == 'keeper':
+        parts.append('선방이 우선이면 반응속도와 다이빙을, 수비 라인을 높게 써서 키퍼를 자주 내보내면 속력·가속력도 같이 보세요.')
+    return {'answer': '\n\n'.join(parts), 'sources': [source]}
+
+
 def market_watch(message: str, previous: dict | None) -> dict | None:
     text = normalized(message)
     role = role_for_question(message)
     if _TEAM_CHANGE_TIMING.search(text):
         return {'team_change': True}
-    if not _MARKET_TERMS.search(text) and not (previous and not previous.get('team_change') and _POSITION_ONLY.fullmatch(text)):
+    release_question = '시세' in text and _RELEASE_MARKET.search(text) and re.search(r'토티|토츠|클래스|시즌', text)
+    if not _MARKET_TERMS.search(text) and not release_question and not (previous and not previous.get('team_change') and _POSITION_ONLY.fullmatch(text)):
         return None
     if re.search(r'현질|빠칭코|패키지|프리미엄코인', text):
         return None

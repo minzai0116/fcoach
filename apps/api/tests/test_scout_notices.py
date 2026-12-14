@@ -9,6 +9,34 @@ from app.services.cache import CacheClient
 
 
 class ScoutNoticeTests(TestCase):
+    def test_forum_controls_and_attributes_use_official_guides(self):
+        with patch.object(scout_coach, '_ask_model') as model:
+            for prompt, phrase, article in (
+                ('얼리 크로스는 멀리서 A 누르는 건가요?', 'Q+A', '160'),
+                ('공 안뺐기기 키가 따로 있나요?', '키보드 C', '160'),
+                ('수비할 때 달리기 키를 언제 떼야 하나요?', 'C+E', '160'),
+                ('윙어 민첩성 159 vs 밸런스 156', '태클을 버티고', '162'),
+                ('128짜리 12에서 13강 풀칸강화하려면 133인가요?', '1회 성공률 1%', '5106'),
+                ('PTG 홀란 집훈 뭐 줘야 할까요?', '골 결정력·침착성', '5511'),
+            ):
+                with self.subTest(prompt=prompt):
+                    reply = scout_coach.answer(None, None, prompt)
+                    self.assertIn(phrase, reply['answer'])
+                    self.assertTrue(any(source['url'].endswith(article) for source in reply['sources']))
+            model.assert_not_called()
+
+    def test_forum_event_answers_use_current_schedule_and_evo_trade_rules(self):
+        now = scout_currency._date('2026-12-14T13:00')
+        for prompt, expected in (
+            ('FSL 앙리 11카 즉구는 저녁 8시 전에 안돼?', ('200개', '그 전에도')),
+            ('교불 에보를 교가로 바꾸거나 반환 가능해?', ('2월 18일', '워크 퍼밋')),
+            ('신규/복귀유저 보상 뭐 뽑지?', ('2027년 1월 13일', '25DP·24EP')),
+        ):
+            with self.subTest(prompt=prompt):
+                reply = scout_currency.currency_answer(prompt, now=now)
+                for phrase in expected:
+                    self.assertIn(phrase, reply['answer'])
+
     def test_december_receiver_announcement_is_source_backed_and_preserves_recent_patch_routing(self):
         today = date(2026, 12, 2)
         with (patch.object(scout_coach, 'gameplay_announcement',

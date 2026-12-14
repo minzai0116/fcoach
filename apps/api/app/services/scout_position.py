@@ -7,13 +7,14 @@ import re
 from app.services.card_catalog import GRADE_OVR, published_attributes
 from app.services.feed_features import GOLD_TRAIT_CODES
 from app.services.full_card_market import lineup_catalog, lineup_evidence
-from app.services.player_datacenter import BASE, DatacenterError, affiliation_colors, card_ability, is_recruitable_card
+from app.services.player_datacenter import BASE, DatacenterError, affiliation_colors, attack_cards, card_ability, is_recruitable_card
 from app.services.scout_attack_chat import field_traits, parse_budget, read_grades, team_color_question, team_filters
 from app.services.scout_notices import normalized, trait_name
+from app.services.scout_price import format_bp
 from app.services.scout_squad import SALARY_LIMIT, _trait_setup
 
 
-_ROLE = re.compile(r'센터백|센백|중앙수비수|풀백|윙백|수비형\s*미드필더|수미|중미|'
+_ROLE = re.compile(r'센터백|센백|중앙수비수|풀백|윙백|수비형\s*미드필더|수미|중미|볼란치|'
                    r'(?<![A-Z])(?:LCB|RCB|CB|LWB|RWB|LB|RB|CDM|CM)(?![A-Z])', re.I)
 _GROUPS = {
     'CB': ('CB', 'LCB', 'RCB'), 'LB': ('LB', 'LWB'), 'RB': ('RB', 'RWB'),
@@ -22,15 +23,18 @@ _GROUPS = {
 _ALIAS = {
     '센터백': 'CB', '센백': 'CB', '중앙수비수': 'CB', 'LCB': 'CB', 'RCB': 'CB',
     '풀백': 'FB', '윙백': 'FB', 'LWB': 'LB', 'RWB': 'RB',
-    '수비형미드필더': 'CDM', '수미': 'CDM', '중미': 'CM',
+    '수비형미드필더': 'CDM', '수미': 'CDM', '볼란치': 'CDM', '중미': 'CM',
 }
 _SALARY = re.compile(
     r'급여\s*(?:가|는|를)?\s*(\d{1,3})(?!\d)(?:\s*(?:[~～–—-]|에서|부터)\s*(\d{1,3})(?!\d))?'
     r'(?:\s*(이하|이상|미만|초과))?'
 )
-_SUGGEST = re.compile(r'추천|골라|찾아|누구|누가|쓸만|괜찮')
+_SUGGEST = re.compile(r'추천|골라|찾아|누구|누가|쓸만|괜찮|선택장애')
+_PAIR = re.compile(r'두명|2명|조합|듀오|짝꿍|짝추천')
+_COMBINED_SALARY = re.compile(r'(?:합산급여|총급여|급여합계?|급여합)\s*(\d{1,3})(?!\d)')
 _FULL = re.compile(r'선발\s*11|팀갈|풀\s*스쿼드|스쿼드.{0,7}(?:짜|맞[춰추])|\bvs\b|비교|훈련코치', re.I)
 _SPEED = re.compile(r'속도|속력|가속|스피드|빠른|빠르|잘따라')
+_TURN = re.compile(r'둔하|둔해|역동작|기동력|턴이|방향전환')
 _PASSES = re.compile(r'패스|빌드업|연계')
 _POWER = re.compile(r'몸싸움|피지컬|경합')
 _SOURCE = {'title': '넥슨 데이터센터 선수 능력치·시세', 'url': BASE + '/datacenter'}
@@ -42,6 +46,28 @@ def _base_attributes(sp_id: int) -> tuple[int, dict]:
         return sp_id, card_ability(sp_id, 1)['attributes']
     except DatacenterError:
         return sp_id, {}
+
+
+def _live_position(color_id: int, positions: tuple[str, ...]) -> list:
+    try:
+        page = attack_cards(color_id, 8, positions, None)
+    except DatacenterError:
+        return []
+    return [(card['sp_id'], card['name'], card['season_code'], card['salary'], card.get('feet'), card['positions'],
+             card.get('grade_prices') or {'8': card.get('bp') or 0}, [color_id], [], page.get('price_checked_at', 0))
+            for card in page['cards']]
+
+
+def _ranked_pair(cards: list[dict], budget: int | None, salary: int | None, color_ids: set[int]) -> list[dict]:
+    for index, left in enumerate(cards):
+        match = next((right for right in cards[index + 1:]
+                      if left['sp_id'] % 1_000_000 != right['sp_id'] % 1_000_000
+                      and (budget is None or int(left['bp']) + int(right['bp']) <= budget)
+                      and (salary is None or left['salary'] + right['salary'] <= salary)
+                      and (not color_ids or set(left['colors']).intersection(right['colors']))), None)
+        if match:
+            return [left, match]
+    return []
 
 
 def position_scout(message: str) -> dict | None:
@@ -69,16 +95,29 @@ def position_scout(message: str) -> dict | None:
         return {'answer': error, 'sources': []}
     low_grade, high_grade = grades['grade'], grades.get('max_grade', grades['grade'])
     budget = parse_budget(message)
+    pair = position in ('CB', 'CDM', 'CM') and bool(_PAIR.search(text))
+    combined = _COMBINED_SALARY.search(text) if pair else None
+    total_salary = int(combined[1]) if combined else None
+    if total_salary is not None and total_salary < 2:
+        return {'answer': '두 선수 급여 합계를 다시 확인해주세요.', 'sources': []}
+    if combined and not re.search(r'개별급여|선수당급여|한명당급여', text):
+        low, high = 1, SALARY_LIMIT
     catalog = affiliation_colors()
     team_ids, excluded = team_filters(message, catalog)
     names = {row['id']: row['name'] for row in catalog}
-    if not (cached := lineup_catalog()):
-        return {'answer': '선수 시세를 갱신하고 있어요. 잠시 뒤 같은 조건으로 다시 물어보세요.', 'sources': [_SOURCE]}
-    snapshot, market = cached
-    trades = set(lineup_evidence(snapshot).get('trades', {}).get('cards', ()))
     wanted = field_traits(message)
     if len(wanted) > 2:
         return {'answer': '이 자리에 쓸 특성은 두 개까지 골라주세요.', 'sources': [_SOURCE]}
+    live = False
+    if cached := lineup_catalog():
+        snapshot, market = cached
+        trades = set(lineup_evidence(snapshot).get('trades', {}).get('cards', ()))
+    elif team_ids and len(team_ids) <= 4 and not wanted:
+        market = [row for page in _DETAILS.map(lambda color: _live_position(color, _GROUPS[position]), sorted(team_ids))
+                  for row in page]
+        trades, live = set(), True
+    else:
+        return {'answer': '선수 시세를 갱신하고 있어요. 팀컬러 하나를 알려주면 확인 가능한 후보부터 찾아볼게요.', 'sources': [_SOURCE]}
     rule = {'codes': wanted, 'match': 'all'} if wanted else {}
     options = []
     for sp_id, name, season, pay, feet, positions, prices, memberships, traits, _ in market:
@@ -97,14 +136,21 @@ def position_scout(message: str) -> dict | None:
                 continue
             options.append((sp_id, grade, name, season, bp, pay, feet, registered,
                             positions[registered] + GRADE_OVR[grade] - GRADE_OVR[8], memberships, known, extra, matched))
-            break
+            if not pair:
+                break
     if not options:
         return {'answer': '지정한 팀컬러·포지션·급여·강화·예산을 만족하는 시세 확인 카드를 찾지 못했어요.', 'sources': [_SOURCE]}
-    focus, metrics = ('스피드', ('속력', '가속력', '가로채기')) if _SPEED.search(text) else (
+    focus, metrics = ('방향 전환과 기동력', ('민첩성', '가속력', '가로채기')) if _TURN.search(text) else (
+        ('스피드', ('속력', '가속력', '가로채기')) if _SPEED.search(text) else
         ('패스와 연계', ('짧은 패스', '긴 패스', '시야')) if _PASSES.search(text) or position in ('CDM', 'CM') else
         ('몸싸움과 수비', ('몸싸움', '대인 수비', '태클')) if _POWER.search(text) else
         ('수비 능력', ('가로채기', '태클', '속력')))
     short = nsmallest(140, options, key=lambda card: (not card[12], -card[8], card[4]))
+    if pair and budget:
+        cheap = nsmallest(35, (card for card in options if card[4] * 2 <= budget),
+                          key=lambda card: (not card[12], -card[8], card[4]))
+        known_options = {(card[0], card[1], tuple(card[9])) for card in short}
+        short.extend(card for card in cheap if (card[0], card[1], tuple(card[9])) not in known_options)
     abilities = published_attributes({card[0] for card in short})
     measured = {sp_id % 1_000_000 for sp_id, values in abilities.items() if all(metric in values for metric in metrics)}
     if len(measured) < 4:
@@ -122,7 +168,7 @@ def position_scout(message: str) -> dict | None:
         stats = [{'label': metric, 'value': values[metric] + GRADE_OVR[grade]} for metric in metrics if metric in values]
         rank = (not matched, len(stats) < len(metrics),
                 -sum(stat['value'] * weight for stat, weight in zip(stats, (3, 3, 1))),
-                -ovr, bp)
+                -ovr, bp, pay)
         ranked.append((rank, {
             'sp_id': sp_id, 'grade': grade, 'name': name, 'season_code': season, 'bp': str(bp), 'salary': pay,
             'feet': feet, 'position': registered, 'overall': ovr,
@@ -131,20 +177,53 @@ def position_scout(message: str) -> dict | None:
             'additional_trait': trait_name(extra) if wanted and extra else None, 'metrics': stats,
         }))
     cards = {}
-    for _, card in sorted(ranked, key=lambda item: item[0]):
+    ordered = [card for _, card in sorted(ranked, key=lambda item: item[0])]
+    for card in ordered:
         cards.setdefault(card['sp_id'] % 1_000_000, card)
         if len(cards) == 4:
             break
     if not any(card['metrics'] for card in cards.values()):
         focus = '등록 OVR'
     scope = '지정한 팀컬러' if team_ids else '등록 포지션 전체'
+    answer = ''
+    selected = list(cards.values())
+    paired = False
+    if pair:
+        # Keep cheaper and lower-salary versions alongside each player's highest-ranked card.
+        candidates = {}
+        for card in ordered:
+            player = card['sp_id'] % 1_000_000
+            best, cheapest, lowest_pay = candidates.get(player, (card, card, card))
+            candidates[player] = (best, min(cheapest, card, key=lambda item: (int(item['bp']), item['salary'])),
+                                  min(lowest_pay, card, key=lambda item: (item['salary'], int(item['bp']))))
+        eligible = {(card['sp_id'], card['grade']) for group in list(candidates.values())[:12] for card in group}
+        options = {}
+        for card in ordered:
+            if (key := (card['sp_id'], card['grade'])) in eligible:
+                options.setdefault(key, card)
+        if selection := _ranked_pair(list(options.values()), budget, total_salary, team_ids):
+            selected = selection
+            paired = True
+            pair_bp = sum(int(card['bp']) for card in selected)
+            pair_salary = sum(card['salary'] for card in selected)
+            role = {'CB': '센터백', 'CDM': '수비형 미드필더', 'CM': '중앙 미드필더'}[position]
+            answer = f'{role} 두 자리 추천 · 합산 {format_bp(pair_bp)} · 급여 {pair_salary}'
+            if budget:
+                answer += f' · 두 자리 예산 {format_bp(budget)} 이하'
+            if total_salary:
+                answer += f' · 합산 급여 {total_salary} 이하'
+        else:
+            answer = '조회한 후보에서 두 자리의 합산 조건을 충족하는 조합을 찾지 못했어요. 아래는 개별 후보예요.'
+    basis = '카드에 등록된 포지션과 급여를 적용하고 요청한 능력치를 비교했어요.'
+    if live:
+        basis += ' 전체 시세 갱신 중이라 데이터센터에서 확인한 후보를 보여줘요.'
     return {
-        'answer': '', 'sources': [_SOURCE],
+        'answer': answer, 'sources': [_SOURCE],
         'attacker_recommendation': {
             'position': position, 'scope': scope, 'colors': [names[color] for color in sorted(team_ids)],
             'budget_bp': str(budget) if budget else None, 'grade': low_grade, 'max_grade': high_grade,
-            'salary_range': [low, high] if salary else None, 'focus': focus,
-            'basis': '카드에 등록된 포지션과 급여를 적용하고 요청한 능력치를 비교했어요.',
-            'cards': list(cards.values()), 'partial': any(not card['metrics'] for card in cards.values()),
+            'salary_range': [low, high] if salary and not combined else None, 'focus': focus, 'pair': paired,
+            'basis': basis,
+            'cards': selected, 'partial': any(not card['metrics'] for card in selected),
         },
     }

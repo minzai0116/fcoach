@@ -2,9 +2,20 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from app.services import scout_attack_chat, scout_attacker, scout_card_compare, scout_coach, scout_shop, scout_tactics, scout_training, scout_upgrade
+from app.services.scout_language import normalize_question
 
 
 class ScoutLanguageTest(TestCase):
+    def test_forum_compact_season_grades_and_typo_do_not_consume_bp_amounts(self):
+        players = {861037576: '호나우두', 845037576: '호나우두', 863202811: '에미 마르티네스'}
+        seasons = {'WG': (861,), 'CH': (845,), 'FSL': (868,), 'PTG': (863,)}
+        with (patch.object(scout_card_compare.player_name_catalog, 'get', return_value=players),
+              patch.object(scout_card_compare, '_season_codes', return_value=seasons)):
+            self.assertEqual(scout_card_compare._card_refs('호나우두 wg8vs ch10카')[0], [(861037576, 8), (845037576, 10)])
+            self.assertEqual(scout_card_compare.normalize_card_grades('WG8억'), 'WG8억')
+            self.assertEqual(scout_card_compare.single_card_ref('ptg 에밀신 어때?', default_grade=8), (863202811, 8))
+        self.assertEqual(normalize_question('fls 앙리 즉구'), 'FSL 앙리 즉시 구매')
+
     def test_team_aliases_scope_attacks_and_carry_conditions_between_questions(self):
         colors = [{'id': color_id, 'name': name} for color_id, name in (
             (1005, '맨체스터 유나이티드'), (1000, '맨체스터 시티'), (1016, 'FC 바르셀로나'),

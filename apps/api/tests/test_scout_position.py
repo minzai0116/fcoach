@@ -9,6 +9,26 @@ def card(sp_id, name, color, salary, position='CB'):
 
 
 class ScoutPositionTest(unittest.TestCase):
+    def test_forum_center_back_pair_uses_distinct_players_within_combined_limits(self):
+        records = [card(870_000_001, '브라질 A', 2003, 30),
+                   card(871_000_001, '브라질 A', 2003, 28),
+                   card(870_000_002, '브라질 B', 2003, 29),
+                   card(870_000_003, '브라질 C', 2003, 27)]
+        for row in records[:3]:
+            row[6] = {'8': '40000000', '10': '100000000'}
+        attrs = dict.fromkeys(('민첩성', '가로채기', '가속력'), 127)
+        with (patch.object(scout_position, 'affiliation_colors', return_value=[{'id': 2003, 'name': '브라질'}]),
+              patch.object(scout_position, 'lineup_catalog', return_value=({}, records)),
+              patch.object(scout_position, 'published_attributes', return_value={row[0]: attrs for row in records}),
+              patch.object(scout_position, '_base_attributes', side_effect=lambda sp_id: (sp_id, attrs))):
+            reply = scout_coach.answer(None, None, '브라질 센백 조합 추천 좀 둔하지 않은 카드로, 1억 합산 급여 58 이하')
+        result = reply['attacker_recommendation']
+        self.assertTrue(result['pair'])
+        self.assertEqual(len({card['sp_id'] % 1_000_000 for card in result['cards']}), 2)
+        self.assertLessEqual(sum(int(card['bp']) for card in result['cards']), 100_000_000)
+        self.assertLessEqual(sum(card['salary'] for card in result['cards']), 58)
+        self.assertEqual(result['focus'], '방향 전환과 기동력')
+
     def test_salary_speed_request_filters_team_and_recovers_uncached_stats(self):
         cards = [
             card(870_000_001, '빠른 선수', 1018, 28),

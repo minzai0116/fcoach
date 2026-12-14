@@ -19,6 +19,8 @@ EVO_SCHEDULE = f'{NEXON}/news/notice/view?n4ArticleSN=6385'
 _EVO_WAVE_TWO = ('넥슨 2차 EVO 운영 변경 공지', f'{NEXON}/news/notice/view?n4ArticleSN=6421')
 _EVO_NEW_CLASSES = ('넥슨 신규 EVO 클래스 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6418')
 _EVO_INSTANT_BUY = ('넥슨 12월 10일 즉시 구매 운영 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6427')
+_EVO_TOKEN_TWO = ('넥슨 2차 EVO 토큰·반환 기한', f'{EVENTS}/261210/s/illitRewards')
+_BOOST_START = ('넥슨 BOOST START 신규·복귀 보상 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6417')
 CURRENCY_ALIASES = {
     'fc': 'FC', '에프씨': 'FC', '에프시': 'FC', 'mc': 'MC', '엠씨': 'MC', '엠시': 'MC',
     'mp': 'MP', '마일리지': 'MP', 'bp': 'BP', '비피': 'BP', 'cp': 'CP', '씨피': 'CP',
@@ -113,19 +115,20 @@ def _evo_market_answer(text: str, now: datetime) -> dict | None:
     evo = re.search(r'evo|에보|진화', text)
     wave_two = re.search(r'2차|25hr|25fsl|fsl.*진화|진화.*fsl', text)
     instant_buy = re.search(r'즉구|즉시구매', text)
-    if instant_buy and (evo or '고정' in text or re.search(r'8시|0배|재고|100개', text)):
+    if instant_buy and (evo or '고정' in text or re.search(r'8시|20시|0배|재고|100개|200개|(?:25)?(?:hr|fsl).{0,12}11(?:강|카)', text)):
         if not (_date('2026-12-10T13:00') <= now < _date('2026-12-17') or '12월10일' in text):
             return None
         return _reply(
             '이번 즉시 구매는 2차 EVO 재료인 25HR·25FSL 11강 대상이에요. '
             '12월 10일 점검 후 처음 적용된 가격으로 12월 16일 오후 11시 59분까지 운영한다고 안내됐어요.\n\n'
-            '• 매일 오후 8시에 매물별 서버 공용 수량 100개가 다시 채워져요. '
-            '가격은 그대로지만 수량이 소진되면 구매할 수 없어요.\n'
+            '• 매일 오후 8시는 즉시 구매 수량이 초기화되는 시간이에요. 남은 수량이 있으면 그 전에도 살 수 있어요. '
+            '기본 서버 공용 수량은 매물당 100개이며, 일부 선수는 200개로 확대됐어요. 대상 선수와 잔여 수량은 인게임에서 확인하세요.\n'
             '• 같은 매물은 운영 기간 중 1회만 살 수 있고, 구매 후 3일 동안 재판매가 제한돼요. '
             '화면의 기준가 0배는 고정가 운영에 따른 표시이며, 결제할 BP는 확인 화면에 표시돼요.',
             _EVO_INSTANT_BUY,
         )
-    if not evo or not (_date('2026-12-10T13:00') <= now < _date('2027-01-01') or '2026년' in text):
+    trading = re.search(r'거래|판매|귀속|교불|교가|워크퍼밋|반환|진화|교환|특성', text)
+    if not evo or not (_date('2026-12-10T13:00') <= now < _date('2027-02-18') or '2026년' in text):
         return None
     if wave_two and re.search(r'복구|강화.{0,6}되돌|강화.{0,6}원복', text):
         return _reply('2차 EVO 재료 카드의 강화 복구는 12월 8일 오후 6시부터 12월 9일 오후 11시까지 '
@@ -144,12 +147,13 @@ def _evo_market_answer(text: str, now: datetime) -> dict | None:
                       '예를 들어 25FSL 토레스와 에우제비우의 EVO 신규 특성은 수정 공지 기준으로 스피드스터예요. '
                       '직접 진화한 카드는 거래 제한 상태로 지급돼요.',
                       _EVO_NEW_CLASSES, _EVO_WAVE_TWO)
-    if wave_two and re.search(r'거래|판매|귀속|교불|워크퍼밋|반환|진화|교환|특성', text):
+    if trading and (wave_two or re.search(r'교불|교가|거래가능|반환|워크퍼밋', text)):
         return _reply('2차 EVO는 대상 25HR·25FSL 8강 이상과 DNA 토큰으로 진화할 수 있어요. '
                       '직접 진화한 카드는 거래 제한 상태로 이용하고, 재료 선수와 DNA 토큰으로 반환할 수 있어요. '
                       '워크 퍼밋으로 거래 가능 상태로 바꾸는 방식은 2차 EVO에서 제외됐어요. '
-                      '거래 가능한 EVO 카드는 별도 이벤트 등으로 공급된다고 안내됐어요.',
-                      _EVO_WAVE_TWO, _EVO_NEW_CLASSES)
+                      '거래 가능한 EVO는 별도 공급분이에요. 이적시장 구매 주문은 그 거래 가능 카드에 적용돼요. '
+                      '직접 진화한 카드의 원재료·토큰 반환 교환은 공식 안내 기준 2027년 2월 18일 점검 전까지예요.',
+                      _EVO_WAVE_TWO, _EVO_TOKEN_TWO)
     return None
 
 
@@ -158,6 +162,15 @@ def currency_answer(message: str, *, now: datetime | None = None) -> dict | None
     now = now or datetime.now(KST)
     if not re.search(r'\bvs\b|비교', message, re.I) and (evo := _evo_market_answer(text, now)):
         return evo
+    if (_date('2026-12-10T13:00') <= now < _date('2027-01-14')
+            and (re.search(r'booststart|부스트스타트|squadboost', text)
+                 or re.search(r'신규복귀|복귀유저|복귀구단주|복귀보상|복귀이벤트', text)
+                 and re.search(r'보상|선수|이벤트|혜택|복귀할만', text))):
+        return _reply('신규·복귀 전용 BOOST START는 2027년 1월 13일 오후 11시 59분까지예요. '
+                      'SQUAD BOOST에서 직접 조작하는 모드 미션을 하면 거래 제한 선수 최대 3명을 선택할 수 있어요. '
+                      '대상은 공지상 26UP 최대 8강, 25DP·24EP 최대 11강 현역 카드예요. 현역 퀵스쿼드 이용권도 따로 지급돼요.\n\n'
+                      '챙길 선수를 고를 땐 로그인 후 선택 목록에서 원하는 팀컬러와 가장 오래 쓸 자리를 먼저 보세요. '
+                      '선택 화면에 보이는 후보 이름을 적어주면 급여와 포지션을 비교할 수 있어요.', _BOOST_START)
     if (re.search(r'evo|에보|dna토큰', text)
             and not re.search(r'2차|25hr|25fsl', text)
             and re.search(r'교환|반환|토큰|워크퍼밋', text)

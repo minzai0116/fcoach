@@ -25,6 +25,8 @@ _ENHANCE_ODDS = ('넥슨 강화 성공·복구 확률 안내', f'{_NEXON}/news/n
 _TRANSFER_FEE = ('넥슨 이적시장 수수료 할인 쿠폰 안내', f'{_NEXON}/news/guide/view?n4articlesn=95')
 _MATCH_MODES = ('넥슨 공식 경기 모드 구분', 'https://open.api.nexon.com/static/fconline/meta/matchtype.json')
 _MARKET_ORDERS = ('넥슨 이적시장 기준가·거래 주문 안내', f'{_NEXON}/news/notice/view?n4ArticleSN=5307')
+_CONTROLS = ('넥슨 키보드·패드 기본 조작법', f'{_NEXON}/news/guide/view?n4ArticleSN=160')
+_ATTRIBUTES = ('넥슨 선수 능력치 가이드', f'{_NEXON}/news/guide/view?n4ArticleSN=162')
 
 # 별칭과 설명은 공식 조건표 및 가이드의 항목 단위로 관리한다.
 _TRAINING = (
@@ -116,6 +118,31 @@ def guide_answer(message: str) -> dict | None:
     text = normalized(message)
     action = _ACTION.search(text)
     question = _TRIGGERS.search(text) or '?' in message
+    if '얼리크로스' in text and question and not (action or '전술' in text or '훈련코치' in text):
+        return _answer('공식 기본 조작은 키보드 Q+A, 패드 LB+X예요. 일반 크로스는 A 또는 X예요. '
+                       '측면 깊이 들어가기 전에 공격수가 달려드는 앞 공간으로 한 박자 빠르게 올려 보세요. '
+                       '키를 바꿔 쓰면 인게임 조작 설정에 표시된 키를 따르세요.', _CONTROLS)
+    if re.search(r'공(?:을)?안(?:뺏|뺐|빼앗)기|공지키기', text) and question and not action:
+        return _answer('공을 소유한 상태에서 기본 공 지키기 입력은 키보드 C, 패드 LT예요. '
+                       '상대와 공 사이에 몸을 두고, 붙어 들어오는 방향의 반대로 공을 돌리거나 가까운 동료에게 연결해 보세요. '
+                       '직접 바꾼 키는 인게임 조작 설정에서 확인할 수 있어요.', _CONTROLS)
+    if re.search(r'수비.{0,10}(?:달리기|전력질주)|달리며견제', text) and question and not action:
+        return _answer('상대와 거리가 벌어졌을 때 달려서 따라가고, 가까워지면 질주를 풀어 진행 방향을 막아 보세요. '
+                       '기본 입력에서 달리며 견제는 키보드 C+E, 패드 LT+RT예요. 상대가 공을 길게 터치할 때까지 '
+                       '정면 태클보다 패스 길이나 안쪽 진입 경로를 먼저 좁히면 대응하기 쉬워요.', _CONTROLS)
+    if '민첩' in text and '밸런스' in text and not (action or re.search(r'\d+\s*(?:강|카)', message)):
+        return _answer('윙어가 공을 몰면서 짧게 방향을 바꾸는 게 중요하면 민첩성을 먼저 보세요. '
+                       '몸싸움이나 태클을 버티고 턴을 이어가는 장면이 많으면 밸런스도 중요해요. '
+                       '두 능력치는 역할이 달라 표시 숫자만으로 우열을 정하기 어려워요. 후보 카드가 있다면 약발·드리블·볼 컨트롤도 같이 비교해 보세요.',
+                       _ATTRIBUTES)
+    if re.search(r'강화.{0,8}(?:풀칸|풀게이지|재료)|(?:풀칸|풀게이지).{0,6}강화', text) and question:
+        grades = [int(level) for level in re.findall(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카|(?=\s*에서))', message)]
+        odds = ''
+        if len(grades) == 2 and grades[0] + 1 == grades[1] <= 13:
+            odds = f'{grades[0]}→{grades[1]}강은 풀게이지 기준 1회 성공률 {_FULL_GAUGE_ODDS[grades[1] - 2]}%예요. '
+        return _answer(odds + '풀칸을 채울 재료는 데이터센터 [강화 부스트 도우미]에서 대상 카드와 현재 강화, '
+                       '실제로 넣을 재료를 설정해 100%가 되는지 확인할 수 있어요. 대상 OVR과 목표 등급만으로 재료 OVR 하나를 확정하기는 어려워요.',
+                       _ENHANCE, _ENHANCE_ODDS)
     if re.search(r'모바일출석|pc출석|출석체크|출석여정', text) and re.search(r'모바일|pc|프리롬|출석여정', text):
         return _answer('FC 온라인 M의 [출석 체크] 메뉴에 들어가면 모바일 접속, PC에서 로그인하고 프리롬에 들어가면 PC 접속으로 인정돼요. '
                        '접속 기록 반영에는 최대 약 30분이 걸릴 수 있어요. 둘 다 달성했다면 모바일 보상부터 받으세요. '
@@ -155,6 +182,8 @@ def guide_answer(message: str) -> dict | None:
         description = '집중 훈련은 선택한 세부 능력치를 각각 2씩 올려요. 최대 5개까지 고를 수 있고, 11강부터는 최대 6개예요.'
         if re.search(r'키퍼|골키퍼|(?<![a-z])gk(?![a-z])', text):
             description += '\n\n선방이 고민이면 GK 반응속도와 다이빙부터 비교해 보세요. 키퍼를 자주 전진시켜 공을 먼저 잡는 플레이라면 속력과 가속력도 후보로 볼 만해요.'
+        elif re.search(r'홀란|원톱|스트라이커|격수|공격수', text) and question:
+            description += '\n\n홀란처럼 박스에서 마무리하는 원톱이라면 골 결정력·침착성을 먼저 보세요. 침투 위주면 가속력·위치 선정, 크로스 위주면 헤더·점프를 우선하세요. 이미 찍은 항목을 제외하고 플레이에 맞는 항목을 고르면 돼요.'
         return _answer(description, _FOCUSED_TRAINING)
     if '퀵스쿼드' in text and not re.search(r'패치|업데이트|정기점검', text) and (
             question or re.search(r'사용|변경|안돼|안되|어케|쓰는법|쓰나요|가능', text)):

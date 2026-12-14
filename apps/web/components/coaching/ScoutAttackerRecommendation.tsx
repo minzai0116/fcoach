@@ -11,6 +11,7 @@ type AttackerCard = {
 export type AttackerRecommendation = {
   position: string; scope: string; colors: string[]; budget_bp: string | null; grade: number; max_grade: number;
   salary_range?: [number, number] | null;
+  pair?: boolean;
   season_label?: string;
   focus: string; basis: string; cards: AttackerCard[]; partial: boolean;
 };
@@ -19,9 +20,9 @@ export function ScoutAttackerRecommendation({ result }: { result: AttackerRecomm
   const position = ({ GK: "골키퍼", WING: "측면 공격수", CB: "센터백", FB: "풀백", LB: "왼쪽 풀백",
     RB: "오른쪽 풀백", CDM: "수비형 미드필더", CM: "중앙 미드필더" } as Record<string, string>)[result.position] ?? result.position;
   const grade = result.grade === result.max_grade ? `${result.grade}강` : `${result.grade}~${result.max_grade}강`;
-  const details = [result.season_label ? `${result.season_label} 단일` : "한 자리", grade,
+  const details = [result.season_label ? `${result.season_label} 단일` : result.pair ? "두 자리 조합" : "한 자리", grade,
     result.salary_range ? `급여 ${result.salary_range[0]}~${result.salary_range[1]}` : "",
-    result.budget_bp ? `${priceText(result.budget_bp)} 이하` : ""].filter(Boolean).join(" · ");
+    result.budget_bp ? `${result.pair ? "합산 " : ""}${priceText(result.budget_bp)} 이하` : ""].filter(Boolean).join(" · ");
   return <section className={styles.attackResults} aria-label={`${position} 추천`}>
     <div className={styles.heading}><h3>{position} 추천 · {result.focus}</h3>
       <p>{details}</p></div>
