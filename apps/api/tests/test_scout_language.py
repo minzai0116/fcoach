@@ -127,6 +127,7 @@ class ScoutLanguageTest(TestCase):
         metadata = {841: {'image': '/25TOTS.png'}, 864: {'image': '/26TOTS.png'}}
         catalog = {'colors': [], 'defaults': []}
         with (patch.object(scout_card_compare, '_season_meta_map', return_value=metadata),
+              patch.object(scout_attack_chat, 'comparison_colors', return_value=catalog),
               patch.object(scout_attacker, 'comparison_colors', return_value=catalog),
               patch.object(scout_attacker, '_recommend', return_value=([{'sp_id': 864000001}], False)) as recommend,
               patch.object(scout_coach, '_ask_model') as model):

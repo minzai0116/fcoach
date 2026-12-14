@@ -162,7 +162,7 @@ def _player_fit(ref: tuple[int, int], rows: list, grades: range, budget: int | N
 
 
 def _team_fit(teams: dict, rows: list, grades: range, budget: int | None,
-              player_anchor: tuple[int, int] | None, similar_colors: set[int], trades: set[str]) -> dict:
+              player_anchor: tuple[int, int] | None, similar_colors: set[int], trades: set[str], *, partial: bool = False) -> dict:
     slots = (_CB, _ST, _SUPPORT)
     pools = defaultdict(lambda: ({}, {}, {}))
     anchored = set()
@@ -199,37 +199,49 @@ def _team_fit(teams: dict, rows: list, grades: range, budget: int | None,
     for color, grouped in pools.items():
         defenders, strikers, attackers = map(shortlist, grouped)
         backs = [(left, right) for i, left in enumerate(defenders) for right in defenders[i + 1:]]
+        if partial:
+            backs.extend((left, None) for left in defenders)
+            strikers.append(None)
+            attackers.append(None)
         best_key, best = (), ()
         for pair, striker, support in product(backs, strikers, attackers):
-            squad = (*pair, striker, support)
+            if not (striker or support):
+                continue
+            slots = (*pair, striker, support)
+            squad = tuple(filter(None, slots))
             price = sum(item[1] for item in squad)
-            if budget is not None and price > budget or len({item[2][0] % 1_000_000 for item in squad}) != 4:
+            if budget is not None and price > budget or len({item[2][0] % 1_000_000 for item in squad}) != len(squad):
                 continue
             weakest = min(item[0] for item in squad)
             strength = sum(item[0] for item in squad)
             traits = sum(item[4] for item in squad)
-            quality = weakest + strength / 4 + 2 * traits
-            key = (quality, strength, -price) if budget else (quality - 5 * log10(max(1, price / 100_000_000)), strength, -price)
+            quality = weakest + strength / len(squad) + 2 * traits
+            if not budget:
+                quality -= 5 * log10(max(1, price / 100_000_000))
+            key = (len(squad), quality, strength, -price)
             if key > best_key:
-                best_key, best = key, squad
+                best_key, best = key, slots
         if best:
-            ranking.append(((color in anchored, color in similar_colors, *best_key), color, best))
+            ranking.append(((best_key[0], color in anchored, color in similar_colors, *best_key[1:]), color, best))
 
     lines = ['센터백과 공격진을 같이 쓰기 좋은 팀',
              '센터백 2명·중앙 공격수 1명·2선 1명의 등록 OVR과 확인된 기준가를 비교했어요.'
-             + (f' 네 자리 합계가 {format_bp(budget)} 이하인 예시예요. 선발 11명 예산은 별도로 계산해야 해요.' if budget else
-                ' 금액은 아래 네 자리 합계예요.')]
+             + (f' 표시된 카드 합계가 {format_bp(budget)} 이하인 예시예요. 선발 11명 예산은 별도로 계산해야 해요.' if budget else
+                ' 금액은 표시된 카드의 합계예요.')]
     sources = [_DATA]
-    for _, color, cards in sorted(ranking, key=lambda entry: entry[0], reverse=True)[:3]:
+    for _, color, slots in sorted(ranking, key=lambda entry: entry[0], reverse=True)[:3]:
+        cards = list(filter(None, slots))
         tags = []
         if color in anchored:
             tags.append('기준 카드 소속')
         elif color in similar_colors:
             tags.append('유사 후보 소속')
+        if len(cards) < 4:
+            tags.append(f'확인한 핵심 자리 {len(cards)}/4')
+        selections = [(slot, item) for slot, item in zip(('CB', 'CB', 'ST', '2선'), slots) if item]
+        examples = [f'{slot} {row[2]} {row[1]} {grade}강' for slot, (_, _, row, grade, _) in selections]
         lines.append(f"• {teams[color]} · {format_bp(sum(item[1] for item in cards))}"
-                     + (' · ' + ' · '.join(tags) if tags else '')
-                     + '\n  ' + ' / '.join(f'{slot} {row[2]} {row[1]} {grade}강' for slot, (_, _, row, grade, _) in zip(
-                         ('CB', 'CB', 'ST', '2선'), cards)))
+                     + (' · ' + ' · '.join(tags) if tags else '') + '\n  ' + ' / '.join(examples))
         sources.extend(card_source(row[0], grade, f'넥슨 데이터센터 · {row[1]} {grade}강') for _, _, row, grade, _ in cards)
     if not ranking:
         lines.append('지금 확인한 시세와 등록 포지션으로 네 자리를 모두 채운 팀을 찾지 못했어요.')
@@ -303,11 +315,11 @@ def fit_reply(message: str, previous: dict | None) -> tuple[dict, dict] | None:
         if not focus_team:
             cards['answer'] += scope_note
             return cards, state
-        teams = _team_fit(allowed, rows, grades, state.get('budget'), anchor, similar_colors, trades)
+        teams = _team_fit(allowed, rows, grades, state.get('budget'), anchor, similar_colors, trades, partial=bool(scope_note))
         if liked and re.search(r'선수|카드', text):
             teams['answer'] = cards['answer'] + '\n\n' + teams['answer']
             teams['sources'] = cards['sources'] + teams['sources']
     else:
-        teams = _team_fit(allowed, rows, grades, state.get('budget'), None, set(), trades)
+        teams = _team_fit(allowed, rows, grades, state.get('budget'), None, set(), trades, partial=bool(scope_note))
     teams['answer'] += scope_note
     return teams, state

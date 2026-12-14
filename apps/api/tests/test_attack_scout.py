@@ -532,7 +532,8 @@ class AttackScoutTest(unittest.TestCase):
     def test_chat_rejects_grades_outside_8_to_11_and_preserves_feed_questions(self):
         self.assertIn('8강부터 11강', scout_attack_chat.attack_settings('4222 공격진 7강, 예산 1000억', None)[1])
         self.assertIn('8강부터 11강', scout_attack_chat.attack_settings('4222 공격진 8~12강, 예산 1000억', None)[1])
-        settings, error = scout_attack_chat.attack_settings('4222 공격진 8~11강, 예산 1000억, 트릭스터 우선에 라인 브레이커', None)
+        with patch.object(scout_attack_chat, 'comparison_colors', return_value={'colors': [], 'defaults': []}):
+            settings, error = scout_attack_chat.attack_settings('4222 공격진 8~11강, 예산 1000억, 트릭스터 우선에 라인 브레이커', None)
         self.assertIsNone(error)
         self.assertEqual((settings['grade'], settings['max_grade'], settings['trait_codes'], settings['preferred_trait']), (8, 11, [65, 52], 65))
         self.assertIn('4-2-2-2', scout_attack_chat.attack_settings('5-3-2 공격진, 예산 500억', None)[1])

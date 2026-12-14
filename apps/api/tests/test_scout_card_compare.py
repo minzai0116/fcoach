@@ -122,7 +122,9 @@ class ScoutCardCompareTest(TestCase):
         feed = {'team_colors': [{'id': 2, 'name': '레알 마드리드', 'category': 'affiliation', 'players': 11}]}
         sample = {'date': '2026-11-24', 'appearances': 1875}
         self.ranker_usage.side_effect = {1: sample, 2: None}.get
-        with (patch.object(compare, '_card_refs', return_value=([(1, 8), (2, 8)], None)), patch.object(compare, '_card', side_effect=lambda i, g: cards[i-1])):
+        with (patch.object(compare, 'affiliation_colors', return_value=feed['team_colors']),
+              patch.object(compare, '_card_refs', return_value=([(1, 8), (2, 8)], None)),
+              patch.object(compare, '_card', side_effect=lambda i, g: cards[i-1])):
             plain = compare.compare_cards('모먼트 vs FSL', profile, feed)
             result = compare.compare_cards('모먼트 vs FSL 내 팀컬러 유지', profile, feed)['card_comparison']
         self.assertEqual(plain['card_comparison']['team_colors'], [])

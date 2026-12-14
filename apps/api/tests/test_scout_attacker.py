@@ -96,6 +96,7 @@ class ScoutAttackerTest(TestCase):
             return {'name': str(sp_id), 'attributes': attributes, 'gold_traits': [], 'salary': 28}
 
         with (patch.object(scout_attacker, 'comparison_colors', return_value=_CATALOG),
+              patch.object(scout_attack_chat, 'comparison_colors', return_value=_CATALOG),
               patch.object(scout_attacker, 'attack_cards', return_value={'cards': [finisher, linker, over_budget, restricted]}) as fetch,
               patch.object(scout_attacker, 'card_ability', side_effect=ability) as details,
               patch.object(scout_coach, '_ask_model') as model):

@@ -183,7 +183,8 @@ class ScoutCoachTest(unittest.TestCase):
         self.assertEqual(scout_coach._clear_intent(question, 0), 'upgrade')
         self.assertEqual(scout_coach._clear_intent('LM 보강에 A 10강 vs B 10강 비교해줘', 0), 'card_compare')
         feed = {'players': [{'sp_id': 7, 'name': '선발 윙어', 'position': 'LM', 'grade': 10, 'lineup_role': 'starter'}]}
-        settings, error = scout_coach.upgrade_settings(feed, question, {}, None)
+        with patch('app.services.scout_upgrade.named_affiliation', return_value=None):
+            settings, error = scout_coach.upgrade_settings(feed, question, {}, None)
         self.assertIsNone(error)
         self.assertEqual(settings['budget'], 50_000_000_000)
         self.assertFalse(settings['keep_feature'])
