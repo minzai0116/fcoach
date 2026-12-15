@@ -3019,6 +3019,15 @@ code {
 .match-search-form label { font-size: 14px; font-weight: 750; color: #2d4767; }
 .match-search-form input { min-width: 0; min-height: 48px; font: inherit; font-size: 16px; }
 .match-search-form .btn { min-height: 48px; padding-inline: 16px; background: var(--workspace-blue); border-color: var(--workspace-blue); }
+.recent-club-shortcut { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 720px; padding: 9px 12px; border: 1px solid #dbe5f2; border-radius: 10px; background: #f4f8fd; color: #243f60; }
+.recent-club-shortcut div { min-width: 0; }
+.recent-club-shortcut small, .recent-club-shortcut strong { display: block; }
+.recent-club-shortcut small { color: #46617e; font-size: .75rem; }
+.recent-club-shortcut strong { overflow-wrap: anywhere; }
+.recent-club-shortcut button { flex: 0 0 auto; min-height: 40px; }
+.match-search-feed summary { cursor: pointer; color: #34567c; font-size: .88rem; font-weight: 650; }
+.match-search-feed .squad-feed-selector { margin-top: 9px; }
+.coach-match-context { margin: 0 0 8px; padding: 8px 12px; border: 1px solid #d3e2f4; border-radius: 9px; background: #f0f6fe; color: #2c537d; font-size: .85rem; }
 .match-search .squad-feed-selector { display: grid; justify-items: start; gap: 10px; margin: 0; padding: 14px; background: var(--workspace-soft); border: 1px solid var(--workspace-line); border-radius: 12px; }
 .feed-selector-heading { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
 .feed-selector-heading h3 small { margin-inline-start: 4px; color: #596e86; font-size: 12px; font-weight: 600; }

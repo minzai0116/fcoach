@@ -64,6 +64,7 @@ import { AssistOriginMap } from "./coaching/AssistOriginMap";
 import { DomainScorePanel } from "./coaching/DomainScorePanel";
 import { PrescriptionPanel } from "./coaching/PrescriptionPanel";
 import { MatchReviewPanel } from "./coaching/MatchReviewPanel";
+import { MatchSearchOverview, type MatchSearchResult } from "./coaching/MatchSearchOverview";
 import { PositionCoachingPanel } from "./coaching/PositionCoachingPanel";
 import { ScoutCoachChat, type CoachingPrompt } from "./coaching/ScoutCoachChat";
 import { AttackLineupScout } from "./coaching/AttackLineupScout";
@@ -83,6 +84,9 @@ import {
 type HabitLabWireframeProps = {
   initialScreen?: ScreenKey;
 };
+
+const MATCH_COACH_EXAMPLE = "최근 경기에서 실점이 늘었는지 알려줘.";
+const RECENT_CLUB_KEY = "fcoach-recent-club";
 
 type PlayerSpotlight = {
   title: string;
@@ -603,10 +607,18 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
   const matchType: MatchType = 0;
   const windowSize: WindowSize = 30;
   const [nicknameInput, setNicknameInput] = useState("");
+  const [recentClub, setRecentClub] = useState("");
+  useEffect(() => {
+    try {
+      setRecentClub(window.localStorage.getItem(RECENT_CLUB_KEY) ?? "");
+    } catch { /* 브라우저 저장소가 막혀도 경기 조회는 가능하다. */ }
+  }, []);
   const sampleOptions: MatchSampleOptions = { include_forfeit_wins: true, include_forfeit_losses: true, start_match_id: null, end_match_id: null };
   const [selectedFeed, setSelectedFeed] = useState<SquadFeedSnapshot | null>(null);
   const [feedLoading, setFeedLoading] = useState(false);
   const [resolvedUser, setResolvedUser] = useState<UserSearchResponse | null>(null);
+  const [matchSearch, setMatchSearch] = useState<MatchSearchResult | null>(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
   const [ouidInput, setOuidInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null);
@@ -615,7 +627,6 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     if (loading) return revealSection(analysisProgressTarget.current);
   }, [loading]);
   const [analysisStartedAt, setAnalysisStartedAt] = useState(0);
-  const [analysisLoadingMode, setAnalysisLoadingMode] = useState<"quick" | null>(null);
   const [notice, setNotice] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [analysis, setAnalysis] = useState<AnalysisPayload | null>(null);
@@ -775,14 +786,54 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
 
 
 
-  async function onQuickRun(nextScreen: "diagnosis" | "rankers" = "diagnosis") {
-    if (loading) return;
-    const targetNickname = nicknameInput.trim();
+  async function onMatchLookup() {
+    const nickname = nicknameInput.trim();
+    if (nickname.length < 2 || lookupBusy || loading) return;
+    setLookupBusy(true);
+    setMatchSearch(null);
+    setAnalysis(null);
+    setActions([]);
+    setError("");
+    setNotice("");
+    try {
+      const directOuid = /^[a-f0-9]{32}$/i.test(nickname);
+      const user = directOuid ? { ouid: nickname, nickname, source: "direct_ouid_input" }
+        : await requestApi<UserSearchResponse>(`/users/search?nickname=${encodeURIComponent(nickname)}`);
+      setResolvedUser(user);
+      const records = await requestApi<Omit<MatchSearchResult, "user">>(
+        `/matches/recent?ouid=${encodeURIComponent(user.ouid)}&match_type=${matchType}&limit=5`, undefined, { timeoutMs: 60_000 });
+      setMatchSearch({ user, ...records });
+      if (!directOuid && records.items.length) {
+        setRecentClub(user.nickname);
+        try {
+          window.localStorage.setItem(RECENT_CLUB_KEY, user.nickname);
+        } catch { /* 이 탭에서는 최근 구단을 계속 사용할 수 있다. */ }
+      }
+      trackEvent("search_user", { screen: "search", matchType, properties: { mode: "recent", source: user.source } });
+    } catch (lookupError) {
+      setError(normalizeErrorMessage(lookupError, "최근 경기를 불러오지 못했어요."));
+    } finally {
+      setLookupBusy(false);
+    }
+  }
+
+  async function onQuickRun(nextScreen: "diagnosis" | "rankers" | "coach" = "diagnosis", shortcutNickname?: string) {
+    if (loading || lookupBusy) return;
+    const targetNickname = shortcutNickname ?? nicknameInput.trim();
     if (targetNickname.length < 2) {
       setError("감독명을 2글자 이상 입력해주세요.");
       return;
     }
-    setAnalysisLoadingMode("quick");
+    const feed = shortcutNickname ? null : selectedFeed;
+    if (shortcutNickname) {
+      setNicknameInput(shortcutNickname);
+      setSelectedFeed(null);
+    }
+    if (nextScreen === "coach" && coachAnalysisKey && analysis?.ouid === matchSearch?.user.ouid
+      && coachFeedId === (selectedFeed?.feed_id ?? undefined)) {
+      prepareCoachQuestion(MATCH_COACH_EXAMPLE);
+      return;
+    }
     setAnalysisStartedAt(Date.now());
     setAnalysisProgress({stage:"user",status:"running",label:"감독명을 확인하고 있어요"});
     setLoading(true);
@@ -790,16 +841,16 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     setNotice("");
     setAnalysis(null);
     setActions([]);
-    const targetUser = /^[a-f0-9]{32}$/i.test(targetNickname)
+    const targetUser = (shortcutNickname ? undefined : matchSearch?.user) ?? (/^[a-f0-9]{32}$/i.test(targetNickname)
       ? { ouid: targetNickname, nickname: targetNickname, source: "direct_ouid_input" }
-      : resolvedUser?.nickname === targetNickname && resolvedUser.ouid.trim().length >= 8 ? resolvedUser : undefined;
+      : resolvedUser?.nickname === targetNickname && resolvedUser.ouid.trim().length >= 8 ? resolvedUser : undefined);
     try {
       const payload = await requestAnalysis({
           ...(targetUser ? { ouid: targetUser.ouid } : { nickname: targetNickname }),
           match_type: matchType,
           window: 30,
           current_tactic: null,
-          squad_feed_id: selectedFeed?.feed_id ?? null,
+          squad_feed_id: feed?.feed_id ?? null,
           ...sampleOptions,
       }, setAnalysisProgress);
       const found = payload.resolved_user ?? targetUser;
@@ -814,7 +865,18 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
       setAnalysis(payload);
       setActions(payload.actions ? toActionCards(payload.actions) : []);
       setNotice(syncNoticeText(payload, "완료: 경기 분석"));
-      goToScreen(nextScreen);
+      if (nextScreen === "coach") {
+        const scope = payload.scout_coach_analysis;
+        if (scope) {
+          setCoachingPrompt({ scope, message: MATCH_COACH_EXAMPLE });
+          openCoachChat();
+        } else {
+          setError("경기 기록을 COACH톡에 연결하지 못했어요. 경기 분석 화면에 결과를 표시했어요.");
+          goToScreen("diagnosis");
+        }
+      } else {
+        goToScreen(nextScreen);
+      }
       trackEvent("run_analysis", {
         screen: "search",
         matchType,
@@ -824,10 +886,10 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
           has_tactic_input: false,
           action_count: payload.actions?.length ?? 0,
           analyzed_matches: payload.sample_count ?? null,
-          with_feed: Boolean(selectedFeed),
+          with_feed: Boolean(feed),
         },
       });
-      if (selectedFeed) trackFeedConnection(payload.coaching?.squad_feed, matchType);
+      if (feed) trackFeedConnection(payload.coaching?.squad_feed, matchType);
     } catch (quickRunError) {
       const errorMessage = normalizeErrorMessage(quickRunError, "빠른 실행 실패");
       setError(errorMessage);
@@ -838,13 +900,12 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
         properties: { mode: "quick", stage,
           ...(lookupFailed ? { nickname_length: targetNickname.length } : {}), ...analyticsError(quickRunError) },
       });
-      if (selectedFeed) trackEvent("squad_feed_connection_failed", {
+      if (feed) trackEvent("squad_feed_connection_failed", {
         screen: "search", matchType,
         properties: { stage, ...analyticsError(quickRunError) },
       });
     } finally {
       setLoading(false);
-      setAnalysisLoadingMode(null);
       setAnalysisProgress(null);
     }
   }
@@ -923,6 +984,9 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
           <button type="button" aria-pressed={coachView === "attack"} onClick={() => setCoachView("attack")}>공격진 추천</button>
         </nav>
         <div hidden={coachView !== "chat"}>
+          {coachAnalysisKey && resolvedUser && <p className="coach-match-context">
+            <strong>{resolvedUser.nickname}</strong> · {MATCH_LABELS[analysisMatchType]} {analysisSampleCount}경기 연결
+          </p>}
           <ScoutCoachChat key={coachScope} feedId={coachFeedId} selection={coachSelection}
             active={screen === "coach" && coachView === "chat"} entry={coachEntry}
             analysis={coachAnalysisKey}
@@ -934,14 +998,14 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
       {screen === "search" && (
         <section className="panel match-search">
           <header><h2 className="section-title">경기 검색</h2>
-            <p>공식경기·공식 친선 최근 30경기</p></header>
-          <form className="match-search-form" onSubmit={event => { event.preventDefault(); void onQuickRun(); }}>
-            <label htmlFor="match-search-nickname">감독명</label>
+            <p>구단주명을 입력해 최근 경기 기록을 확인하세요.</p></header>
+          <form className="match-search-form" onSubmit={event => { event.preventDefault(); void onMatchLookup(); }}>
+            <label htmlFor="match-search-nickname">구단주명</label>
             <input
               id="match-search-nickname"
-              placeholder="감독명 입력"
+              placeholder="게임에서 쓰는 구단주명"
               autoComplete="off"
-              disabled={loading}
+              disabled={loading || lookupBusy}
               value={nicknameInput}
               onChange={(event) => {
                 const nextValue = event.target.value;
@@ -949,24 +1013,37 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
                 setError("");
                 setNotice("");
                 setSelectedFeed(null);
+                setMatchSearch(null);
                 if (resolvedUser && resolvedUser.nickname !== nextValue.trim()) {
                   setResolvedUser(null);
                 }
               }}
             />
-            <button className="btn" type="submit" disabled={loading || feedLoading || nicknameInput.trim().length < 2}>
-              {loading && analysisLoadingMode === "quick" ? (
+            <button className="btn" type="submit" disabled={loading || lookupBusy || feedLoading || nicknameInput.trim().length < 2}>
+              {lookupBusy ? (
                 <span className="btn-loading">
                   <span className="spinner" />
-                  분석 중…
+                  조회 중…
                 </span>
               ) : (
-                "분석 시작"
+                "경기 조회"
               )}
             </button>
           </form>
+          {!matchSearch && !lookupBusy && recentClub && <div className="recent-club-shortcut">
+            <div><small>최근 조회한 구단</small><strong>{recentClub}</strong></div>
+            <button type="button" className="btn secondary" disabled={loading} onClick={() => void onQuickRun("diagnosis", recentClub)}>
+              바로 분석
+            </button>
+          </div>}
+          {lookupBusy && <p className="search-feedback" role="status">구단주와 최근 경기 기록을 불러오고 있어요.</p>}
+          {matchSearch && <MatchSearchOverview key={matchSearch.user.ouid} result={matchSearch} busy={loading || feedLoading}
+            onAnalyze={() => void onQuickRun()} onCoach={scoutEnabled ? () => void onQuickRun("coach") : undefined} />}
           {loading && analysisProgress && <div ref={analysisProgressTarget}><AnalysisProgressPanel progress={analysisProgress} startedAt={analysisStartedAt} /></div>}
-          <SquadFeedSelector key={nicknameInput.trim()} nickname={nicknameInput} selected={selectedFeed} disabled={loading} onChange={setSelectedFeed} onLoadingChange={setFeedLoading} />
+          {matchSearch && <details className="match-search-feed"><summary>스쿼드 피드 연결{selectedFeed && " · 연결됨"}</summary>
+            <SquadFeedSelector key={matchSearch.user.ouid} nickname={matchSearch.user.nickname} selected={selectedFeed} disabled={loading}
+              onChange={setSelectedFeed} onLoadingChange={setFeedLoading} />
+          </details>}
         </section>
       )}
 

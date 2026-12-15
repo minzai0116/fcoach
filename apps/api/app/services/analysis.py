@@ -2062,9 +2062,14 @@ def _load_rows_for_analysis(
     return rows, refreshed_match_rows, refresh_warning, should_refresh
 
 
-def get_recent_matches(ouid: str, match_type: int, limit: int = 100) -> dict:
-    rows, new_rows, warning, _ = _load_rows_for_analysis(ouid, match_type, 30, True, manual_refresh_probe=True)
-    return {'items': _recent_match_summary(rows, limit), 'fetched_at': utc_now_iso(),
+def get_recent_matches(ouid: str, match_type: int, limit: int | None = None) -> dict:
+    options = dict(window_size=limit or 30, live_sync_enabled=True, manual_refresh_probe=True,
+                   include_forfeits=limit is not None)
+    if match_type == 0:
+        rows, new_rows, warning, _ = load_recent_modes(ouid, _load_rows_for_analysis, **options)
+    else:
+        rows, new_rows, warning, _ = _load_rows_for_analysis(ouid, match_type, **options)
+    return {'items': _recent_match_summary(rows, limit or 100), 'fetched_at': utc_now_iso(),
             'sync_new_rows': new_rows, 'sync_warning': warning}
 
 

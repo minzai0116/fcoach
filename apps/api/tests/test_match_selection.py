@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from app.db import init_db
 from app.services.match_selection import select_match_sample
-from app.services.analysis import run_analysis, get_latest_analysis
+from app.services.analysis import get_recent_matches, run_analysis, get_latest_analysis
 from test_position_coaching import sample, POSITIONS
 
 
@@ -17,6 +17,17 @@ def rows():
 
 
 class MatchSelectionTest(unittest.TestCase):
+    def test_recent_match_preview_loads_a_small_window_and_combines_modes(self):
+        matches = rows()
+        by_mode = {50: matches[::2], 60: matches[1::2]}
+        with patch('app.services.analysis._load_rows_for_analysis',
+                   side_effect=lambda *, match_type, **_: (by_mode[match_type], 0, None, False)) as load:
+            result = get_recent_matches('test-ouid', 0, 5)
+        self.assertEqual([item['match_id'] for item in result['items']], [row.match_id for row in matches[:5]])
+        self.assertEqual([item['match_type'] for item in result['items']], [50, 60, 50, 60, 50])
+        self.assertEqual({request.kwargs['window_size'] for request in load.call_args_list}, {5})
+        self.assertTrue(all(request.kwargs['include_forfeits'] for request in load.call_args_list))
+
     def test_range_includes_both_boundaries_and_applies_forfeit_filter(self):
         selected, meta = select_match_sample(rows(), None, start_match_id='match0005', end_match_id='match0001')
         self.assertEqual([r.match_id for r in selected], ['match0001', 'match0003', 'match0005'])
@@ -107,7 +118,7 @@ class SelectionPersistenceTest(unittest.TestCase):
     def test_recent_match_route_accepts_query_numbers_and_rejects_unknown_modes(self):
         import asyncio
         from app.main import app
-        async def request(mode):
+        async def request(mode, suffix=''):
             messages = []
             async def receive():
                 await asyncio.Event().wait()
@@ -115,10 +126,12 @@ class SelectionPersistenceTest(unittest.TestCase):
                 messages.append(message)
             scope = {'type': 'http', 'http_version': '1.1', 'method': 'GET', 'scheme': 'http',
                      'path': '/matches/recent', 'root_path': '', 'headers': [],
-                     'query_string': f'ouid=test-ouid&match_type={mode}'.encode(), 'client': ('127.0.0.1', 1)}
+                     'query_string': f'ouid=test-ouid&match_type={mode}{suffix}'.encode(), 'client': ('127.0.0.1', 1)}
             await app(scope, receive, send)
             return next(m['status'] for m in messages if m['type'] == 'http.response.start')
         with patch('app.main.get_recent_matches', return_value={'items': []}) as fetch, patch('app.main._enforce_rate_limit'):
             self.assertEqual(asyncio.run(request(60)), 200)
             fetch.assert_called_once_with('test-ouid', 60)
             self.assertEqual(asyncio.run(request(51)), 400)
+            self.assertEqual(asyncio.run(request(0, '&limit=5')), 200)
+            fetch.assert_called_with('test-ouid', 0, 5)

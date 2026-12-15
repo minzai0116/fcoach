@@ -439,11 +439,12 @@ def user_divisions(request: Request, ouid: str = Query(..., min_length=8, max_le
 
 
 @app.get('/matches/recent')
-def recent_matches(request: Request, ouid: str = Query(..., min_length=8), match_type: int = Query(60)) -> dict:
+def recent_matches(request: Request, ouid: str = Query(..., min_length=8), match_type: int = Query(60),
+                   limit: int | None = Query(None, ge=1, le=10)) -> dict:
     _enforce_rate_limit(request, scope='recent_matches', max_requests=12, window_sec=60)
-    if match_type not in (50, 60, 52):
+    if match_type not in (50, 60, 52) and not (match_type == 0 and limit is not None):
         raise HTTPException(status_code=400, detail='지원하는 경기 모드를 선택해주세요.')
-    return get_recent_matches(ouid, match_type)
+    return get_recent_matches(ouid, match_type, limit) if limit is not None else get_recent_matches(ouid, match_type)
 
 
 @app.get('/matches/{match_id}/review')
