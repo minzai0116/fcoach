@@ -13,13 +13,15 @@ def refresh_production(url: str, key_file: Path) -> int:
     with requests.Session() as session:
         session.headers['Authorization'] = 'Bearer ' + key_file.read_text().strip()
         season = official_season()
-        reply = session.post(f'{url}/claim', timeout=(4, 15), allow_redirects=False)
+        reply = session.post(f'{url}/claim', params={'active': season}, timeout=(4, 15), allow_redirects=False)
         reply.raise_for_status()
-        accounts = reply.json()['accounts']
+        work = reply.json()
+        accounts = work['accounts']
+        previous = work.get('previous')
         failures = 0
         for ouid in accounts:
             try:
-                sync_account(ouid, season)
+                sync_account(ouid, season, previous=previous)
                 reports = [report for report in reports_for(ouid, season, False) if report['matches']]
                 reply = session.post(f'{url}/snapshot', json={'ouid': ouid, 'active': season, 'reports': reports},
                                      timeout=(4, 20), allow_redirects=False)

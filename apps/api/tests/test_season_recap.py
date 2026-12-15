@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -124,7 +125,8 @@ class SeasonRecapTest(unittest.TestCase):
                     self.assertEqual(finished, [older for older in ids if older < season])
 
     def test_publication_rejects_current_and_accepts_finished_seasons(self):
-        finished = {'season': '202606', 'finished': True, 'current': False, 'matches': 3}
+        finished = {'season': '202606', 'finished': True, 'current': False, 'matches': 3,
+                    'checked': datetime.now(timezone.utc).isoformat()}
         payload = {'ouid': 'test-ouid', 'active': '202701', 'reports': [finished]}
         with patch.object(season_recap_store._CACHE, 'run_script', return_value=1) as redis:
             for invalid in ({'season': '202701'}, {'finished': False}, {'current': True}, {'matches': 0}):
@@ -133,3 +135,10 @@ class SeasonRecapTest(unittest.TestCase):
             redis.assert_not_called()
             season_recap_store.publish(payload)
             redis.assert_called_once()
+
+    def test_first_collection_after_rollover_also_checks_the_previous_season(self):
+        with (TemporaryDirectory() as temp, patch.object(season_recap, '_root', return_value=Path(temp)),
+              patch.object(season_recap, 'collect_season') as collect, patch.object(season_recap, 'NexonOpenApiClient')):
+            season_recap.sync_account('test-ouid', '202701', previous='202606')
+        self.assertEqual([(call.args[1], call.kwargs.get('finished', False)) for call in collect.call_args_list],
+                         [('202606', True), ('202701', False)])

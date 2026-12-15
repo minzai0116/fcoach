@@ -169,18 +169,19 @@ def collect_season(ouid: str, season: str, client: NexonOpenApiClient, *, finish
     _store_days(ouid, season, updates, finished, head)
 
 
-def sync_account(ouid: str, live_season: str, progress=None) -> None:
+def sync_account(ouid: str, live_season: str, progress=None, *, previous: str | None = None) -> None:
     token = hashlib.sha256(ouid.encode()).hexdigest()
     root = _root()
     root.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (root / f'{token}.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with _db() as db:
-            unfinished = db.execute("""
-                SELECT season FROM sync WHERE ouid=? AND season<? AND finished=0 ORDER BY season
-            """, (ouid, live_season)).fetchall()
+            history = db.execute("SELECT season, finished FROM sync WHERE ouid=? AND season<?", (ouid, live_season)).fetchall()
+        pending = {season for season, finished in history if not finished}
+        if previous and previous < live_season and previous not in dict(history):
+            pending.add(previous)
         client = NexonOpenApiClient(timeout_sec=10, retries=2)
-        for (season,) in unfinished:
+        for season in sorted(pending):
             collect_season(ouid, season, client, finished=True)
         collect_season(ouid, live_season, client, progress=progress)
 

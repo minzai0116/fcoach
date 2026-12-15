@@ -719,10 +719,12 @@ async def _publication_body(request: Request, authorization: str | None, key_nam
 
 
 @app.post('/internal/season-recap/claim', include_in_schema=False)
-def claim_season_recaps(authorization: str | None = Header(default=None)) -> dict:
+def claim_season_recaps(active: str, authorization: str | None = Header(default=None)) -> dict:
     _authorize_publication(authorization, 'HABIT_LAB_RANKER_PUBLISH_KEY')
     try:
-        return {'accounts': season_recap_store.claim()}
+        return season_recap_store.claim(active)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail='Invalid active season.') from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail='Season recap queue unavailable.') from error
 
