@@ -13,6 +13,7 @@ import {
 import { ApiRequestError, requestApi, trackEvent } from "../lib/apiClient";
 import { requestAnalysis, type AnalysisProgress } from "../lib/analysisRequest";
 import { revealSection } from "../lib/revealSection";
+import type { RecapFocus } from "../lib/seasonRecapImage";
 import { AnalysisProgressPanel } from "./coaching/AnalysisProgressPanel";
 import { analyticsError, trackFeedConnection } from "../lib/analytics";
 import {
@@ -83,6 +84,8 @@ import {
 
 type HabitLabWireframeProps = {
   initialScreen?: ScreenKey;
+  recapEnabled?: boolean;
+  recapLanding?: { club: string; focus: RecapFocus | "analysis" };
 };
 
 const MATCH_COACH_EXAMPLE = "최근 경기에서 실점이 늘었는지 알려줘.";
@@ -571,7 +574,7 @@ function normalizeErrorMessage(error: unknown, fallbackMessage: string): string 
   return message;
 }
 
-export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframeProps) {
+export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recapLanding }: HabitLabWireframeProps) {
   const [screen, setScreen] = useState<ScreenKey>(initialScreen === "habits" ? "players" : initialScreen);
   const goToScreen = useCallback((nextScreen: ScreenKey) => {
     if (nextScreen === "habits") nextScreen = "players";
@@ -630,6 +633,16 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
   const [notice, setNotice] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [analysis, setAnalysis] = useState<AnalysisPayload | null>(null);
+  const [recapEligibleUser, setRecapEligibleUser] = useState("");
+  const recapOuid = analysis?.ouid;
+  useEffect(() => {
+    if (!recapEnabled || !recapOuid) return;
+    let active = true;
+    requestApi<{ available: boolean }>(`/season-recap/availability?ouid=${encodeURIComponent(recapOuid)}`)
+      .then(value => { if (active) setRecapEligibleUser(value.available ? recapOuid : ""); })
+      .catch(() => { if (active) setRecapEligibleUser(""); });
+    return () => { active = false; };
+  }, [recapEnabled, recapOuid]);
   const [coachingPrompt, setCoachingPrompt] = useState<CoachingPrompt & { scope: string }>();
   const [coachView, setCoachView] = useState<"chat" | "attack">("chat");
   const [coachEntry, setCoachEntry] = useState(0);
@@ -817,7 +830,7 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     }
   }
 
-  async function onQuickRun(nextScreen: "diagnosis" | "rankers" | "coach" = "diagnosis", shortcutNickname?: string) {
+  async function onQuickRun(nextScreen: "diagnosis" | "players" | "matches" | "rankers" | "coach" = "diagnosis", shortcutNickname?: string) {
     if (loading || lookupBusy) return;
     const targetNickname = shortcutNickname ?? nicknameInput.trim();
     if (targetNickname.length < 2) {
@@ -910,6 +923,23 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
     }
   }
 
+  const openedRecapLanding = useRef<typeof recapLanding>(undefined);
+  useEffect(() => {
+    if (!recapLanding || openedRecapLanding.current === recapLanding) return;
+    const timer = setTimeout(() => {
+      openedRecapLanding.current = recapLanding;
+      const target = initialScreen === "players" || initialScreen === "matches" ? initialScreen : "diagnosis";
+      void onQuickRun(target, recapLanding.club);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialScreen, recapLanding, onQuickRun]);
+
+  useEffect(() => {
+    if (!analysis || !recapLanding || recapLanding.focus === "players" || recapLanding.focus === "analysis") return;
+    if (recapLanding.focus === "goals" && screen !== "diagnosis" || recapLanding.focus === "combo" && screen !== "players") return;
+    return revealSection(document.getElementById(recapLanding.focus === "goals" ? "goal-shot-types" : "goal-chemistry"), "center");
+  }, [analysis, recapLanding, screen]);
+
   const primaryActions = useMemo(() => {
     const topAction = actions.reduce<ActionCard | null>(
       (best, action) => (best === null || action.rank < best.rank ? action : best),
@@ -965,13 +995,26 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
         </div>}
         {analysis && (isAnalysisScreen(screen) || screen === "actions") && <div className="analysis-context">
           <span>{MATCH_LABELS[analysisMatchType]} · <b>{analysisSampleCount}경기</b></span>
-          {sampleSelection && <details className="analysis-context-details" key={screen}>
-            <summary>분석 범위</summary>
-            <div>
-              {sampleSelection.start_match_date && <p>{formatDate(sampleSelection.start_match_date)} ~ {formatDate(sampleSelection.end_match_date || analysis.latest_match_date || undefined)}</p>}
-              <p>정상 {sampleSelection.normal_count} · 몰수승 {sampleSelection.forfeit_win_count} · 몰수패 {sampleSelection.forfeit_loss_count}</p>
-            </div>
-          </details>}
+          <div className="analysis-context-actions">
+            {recapEligibleUser === analysis.ouid && isAnalysisScreen(screen) && resolvedUser?.nickname &&
+              <a className="analysis-recap-link" href={`/season-recap?${new URLSearchParams({ club: resolvedUser.nickname, from: screen })}`}
+                onClick={event => {
+                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                  const url = new URL(window.location.href);
+                  if (!url.searchParams.has("recap")) {
+                    url.searchParams.set("club", resolvedUser.nickname);
+                    url.searchParams.set("recap", "analysis");
+                    window.history.replaceState(window.history.state, "", url);
+                  }
+                }}>시즌결산</a>}
+            {sampleSelection && <details className="analysis-context-details" key={screen}>
+              <summary>분석 범위</summary>
+              <div>
+                {sampleSelection.start_match_date && <p>{formatDate(sampleSelection.start_match_date)} ~ {formatDate(sampleSelection.end_match_date || analysis.latest_match_date || undefined)}</p>}
+                <p>정상 {sampleSelection.normal_count} · 몰수승 {sampleSelection.forfeit_win_count} · 몰수패 {sampleSelection.forfeit_loss_count}</p>
+              </div>
+            </details>}
+          </div>
         </div>}
         {!!notice && !notice.startsWith("완료:") && !notice.startsWith("선택한 조건에 맞는 경기") && <div className="notice ok">{notice}</div>}
         {!!error && <div className="notice error">{error}</div>}
@@ -1134,7 +1177,7 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
                     })}
                   </div>
                 </div>
-                <div className="zone-card">
+                <div className="zone-card" id="goal-shot-types">
                   <p className="action-title">득점 슈팅 유형</p>
                   {goalTypeFor.length === 0 && <p className="muted compact">확인된 득점 슈팅 종류가 없습니다.</p>}
                   {goalTypeFor.length > 0 && (
@@ -1161,7 +1204,8 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
 
       {screen === "players" && analysis && (
         <PlayerAnalysisLayout active={!!analysis?.coaching}>
-          <PositionCoachingPanel key="players" section="players" nickname={resolvedUser?.nickname} coaching={analysis?.coaching}
+          <PositionCoachingPanel key="players" section="players" initialView={recapLanding?.focus === "players" || recapLanding?.focus === "combo" ? "report" : undefined}
+            nickname={resolvedUser?.nickname} coaching={analysis?.coaching}
             scoutCoachAnalysis={analysis?.scout_coach_analysis} onOpenScoutCoach={(context, message) => {
               if (!coachFeedId) return;
               setScoutSelection({ feedId: coachFeedId, context, analysisKey: coachAnalysisKey });
@@ -1210,7 +1254,7 @@ export function HabitLabWireframe({ initialScreen = "guide" }: HabitLabWireframe
               )}
 
               {chemistryPairs.length > 0 && (
-                <article className="panel">
+                <article className="panel" id="goal-chemistry">
                   <h4 className="section-title">골 찬스 콤비</h4>
                   <div className="chemistry-grid">
                     {chemistryPairs.map((pair) => {

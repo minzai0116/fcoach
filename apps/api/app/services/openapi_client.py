@@ -181,9 +181,12 @@ class NexonOpenApiClient:
         raise RuntimeError("감독명 조회 응답을 확인할 수 없습니다. 잠시 후 다시 시도해주세요.")
 
     def fetch_match_ids(self, ouid: str, match_type: int, limit: int = 100) -> list[str]:
+        return self._dedupe_match_ids(self.fetch_match_id_page(ouid, match_type, limit=limit))
+
+    def fetch_match_id_page(self, ouid: str, match_type: int, *, offset: int = 0, limit: int = 100) -> list[str]:
         payload = self._get(
             "/fconline/v1/user/match",
-            {"ouid": ouid, "matchtype": str(match_type), "offset": "0", "limit": str(limit)},
+            {"ouid": ouid, "matchtype": str(match_type), "offset": str(offset), "limit": str(limit)},
         )
         if isinstance(payload, list):
             ids: list[str] = []
@@ -192,8 +195,11 @@ class NexonOpenApiClient:
                     ids.append(item)
                 elif isinstance(item, dict) and isinstance(item.get("matchId"), str):
                     ids.append(str(item["matchId"]))
-            return self._dedupe_match_ids(ids)
+            return ids
         return []
+
+    def fetch_match_details(self, match_ids: list[str]) -> list[dict[str, Any]]:
+        return self._fetch_match_details(match_ids)
 
     @staticmethod
     def _dedupe_match_ids(match_ids: list[str]) -> list[str]:

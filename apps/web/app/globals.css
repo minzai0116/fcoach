@@ -2991,6 +2991,9 @@ code {
 .analysis-context { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 0 10px; color: #51657d; font-size: 13px; }
 .analysis-context > span { padding-block: 6px; }
 .analysis-context b { color: #2e4868; }
+.analysis-context-actions { display: flex; align-items: center; gap: 10px; }
+.analysis-recap-link { display: inline-flex; align-items: center; min-height: 34px; padding: 4px 9px; border: 1px solid #c9dcf6; border-radius: 8px; background: #edf5ff; color: #224c84; white-space: nowrap; text-decoration: none; font-weight: 750; }
+.analysis-recap-link:hover { background: #e0edff; }
 .analysis-context-details > summary { display: list-item; cursor: pointer; min-height: 36px; align-content: center; color: var(--workspace-blue); font-weight: 650; white-space: nowrap; }
 .analysis-context-details > div { position: absolute; z-index: 10; inset: 100% 4px auto auto; width: max-content; max-width: 100%; padding: 10px 14px; border: 1px solid var(--workspace-line); border-radius: 10px; background: #fff; box-shadow: 0 6px 20px #1733541c; }
 .analysis-context-details p { margin: 3px 0; }

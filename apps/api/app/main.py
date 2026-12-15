@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import re
+import sqlite3
 import threading
 import time
 import zlib
@@ -56,7 +57,7 @@ from app.services.scout_notices import MAX_PUBLICATION_BYTES as MAX_PATCH_PUBLIC
 from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
 from app.services.attack_search import AttackSearchBusy, get_search, get_tracked_search, start_search
-from app.services import attack_market, card_catalog, full_card_market
+from app.services import attack_market, card_catalog, full_card_market, season_recap_store
 from app.services.ranker_source import ensure_official_rankers, fetch_official_rankers, list_official_rankers
 from app.services.ranker_benchmark import MAX_RANKER_PUBLICATION_BYTES, publish_ranker_benchmark
 
@@ -322,6 +323,19 @@ def health() -> dict[str, str]:
 
 @app.get("/users/search", response_model=UserSearchResponse)
 def users_search(request: Request, nickname: str = Query(..., min_length=2)) -> UserSearchResponse:
+    user = _resolve_user(request, nickname)
+    if season_recap_store.enabled() and season_recap_store.preview_enabled():
+        from app.services.season_recap import remember_account
+        try:
+            remember_account(user.ouid, user.nickname)
+        except (OSError, sqlite3.Error):
+            getLogger(__name__).warning('Unable to register the resolved club for season recaps')
+    elif season_recap_store.enabled():
+        season_recap_store.register(user.ouid)
+    return user
+
+
+def _resolve_user(request: Request, nickname: str) -> UserSearchResponse:
     _enforce_rate_limit(request, scope="users_search", max_requests=12, window_sec=60)
     target_nickname = nickname.strip()
     normalized_nickname = normalize_nickname(target_nickname)
@@ -458,6 +472,40 @@ def match_review(request: Request, match_id: str, ouid: str = Query(..., min_len
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post('/season-recap', include_in_schema=False)
+def start_season_recap(request: Request, nickname: str = Query(..., min_length=2, max_length=32)) -> dict:
+    if not season_recap_store.enabled():
+        raise HTTPException(status_code=404, detail='시즌결산 미리보기를 사용할 수 없어요.')
+    user = _resolve_user(request, nickname)
+    if season_recap_store.preview_enabled():
+        from app.services.season_recap import start_recap
+
+        try:
+            return {'job': start_recap(user.ouid, user.nickname, True)}
+        except OverflowError as error:
+            raise HTTPException(status_code=429, detail=str(error)) from error
+    if reports := season_recap_store.reports(user.ouid):
+        return {'status': 'ready', 'collected': reports[0]['matches'], 'nickname': user.nickname, 'reports': reports}
+    raise HTTPException(status_code=404, detail='시즌 종료 후 준비된 결산을 볼 수 있어요.')
+
+
+@app.get('/season-recap/availability', include_in_schema=False)
+def season_recap_availability(request: Request, ouid: str = Query(..., min_length=8, max_length=128)) -> dict:
+    if not season_recap_store.enabled():
+        return {'available': False}
+    _enforce_rate_limit(request, scope='season_recap_availability', max_requests=40, window_sec=60)
+    return {'available': season_recap_store.preview_enabled() or season_recap_store.available(ouid)}
+
+
+@app.get('/season-recap/{job_id}', include_in_schema=False)
+def season_recap_status(job_id: str = Path(pattern=r'^[0-9a-f]{32}$')) -> dict:
+    from app.services.season_recap import recap_job
+
+    if season_recap_store.enabled() and season_recap_store.preview_enabled() and (result := recap_job(job_id)):
+        return result
+    raise HTTPException(status_code=404, detail='시즌결산을 다시 불러와 주세요.')
 
 
 @app.get('/squad-feeds')
@@ -668,6 +716,28 @@ async def _publication_body(request: Request, authorization: str | None, key_nam
             raise HTTPException(status_code=413, detail='Snapshot too large.')
         snapshot.extend(chunk)
     return snapshot
+
+
+@app.post('/internal/season-recap/claim', include_in_schema=False)
+def claim_season_recaps(authorization: str | None = Header(default=None)) -> dict:
+    _authorize_publication(authorization, 'HABIT_LAB_RANKER_PUBLISH_KEY')
+    try:
+        return {'accounts': season_recap_store.claim()}
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail='Season recap queue unavailable.') from error
+
+
+@app.post('/internal/season-recap/snapshot', include_in_schema=False, status_code=204)
+async def publish_season_recap(request: Request, authorization: str | None = Header(default=None)) -> Response:
+    body = await _publication_body(request, authorization, 'HABIT_LAB_RANKER_PUBLISH_KEY',
+                                   season_recap_store.MAX_PUBLICATION_BYTES)
+    try:
+        await run_in_threadpool(season_recap_store.publish, json.loads(body))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail='Invalid season recap snapshot.') from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail='Season recap publication unavailable.') from error
+    return Response(status_code=204)
 
 
 @app.post('/internal/attack-market/claim', include_in_schema=False)

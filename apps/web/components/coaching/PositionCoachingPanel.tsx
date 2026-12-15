@@ -28,10 +28,11 @@ type PositionCoachingPanelProps = {
   reportPlayers?: PlayerReportEntry[];
   renderReport?: () => ReactNode;
   renderOverview?: () => ReactNode;
+  initialView?: "report";
 };
 
-export function PositionCoachingPanel({ section, coaching, reportPlayers, renderReport, renderOverview, rankerCoaching, comparisonGroups, benchmark, nickname, ouid, playStyle, scoutCoachAnalysis, onOpenScoutCoach }: PositionCoachingPanelProps) {
-  const [view, setView] = useState(section === "team" ? "overview" : "players");
+export function PositionCoachingPanel({ section, coaching, reportPlayers, renderReport, renderOverview, rankerCoaching, comparisonGroups, benchmark, nickname, ouid, playStyle, scoutCoachAnalysis, onOpenScoutCoach, initialView }: PositionCoachingPanelProps) {
+  const [view, setView] = useState(initialView ?? (section === "team" ? "overview" : "players"));
   const scoutEnabled = process.env.NEXT_PUBLIC_ENABLE_SQUAD_SCOUT === "1";
   const title = section === "team" ? "팀 분석" : "선수 분석";
   if (!coaching) return <article className="panel screen-empty">
