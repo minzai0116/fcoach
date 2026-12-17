@@ -38,6 +38,20 @@ def split_new_topic(message: str) -> tuple[str, bool]:
     return remainder.strip() or message, bool(reset)
 
 
+def missing_question_detail(message: str, *, has_feed: bool = False) -> tuple[str, str] | None:
+    text = normalized(message)
+    if re.fullmatch(r'(?:내|현재|우리)(?:팀|스쿼드)(?:에서|에)?(?:바꿀(?:부분|자리)(?:이)?(?:있는지)?(?:알려줘)?|뭐가부족해|보강추천)', text):
+        detail = ('보강을 먼저 보고 싶은 자리를 골라주세요. 예를 들어 “센터백 한 자리”만 알려주면 돼요.' if has_feed else
+                  '현재 팀에서 어느 자리부터 볼까요? 그 자리에 쓰는 선수 이름과 팀컬러를 알려주세요. 공개 피드를 연결하면 선발을 바로 확인할 수 있어요.')
+        return 'upgrade', detail
+    if parse_budget(message) and re.fullmatch(r'(?:그럼|그러면)?[\d.]+(?:조(?:[\d.]+억)?|억)(?:bp|비피)?(?:가|이)?(?:필요하면|이면|으로|로)?', text):
+        amount = re.search(r'[\d.]+(?:조(?:[\d.]+억)?|억)', text)[0]
+        return 'other', f'{amount} BP를 마련하는 데 필요한 결제액이 궁금한가요? 이미 보유한 예산이라면 어떤 포지션에 쓸지 알려주세요.'
+    if re.fullmatch(r'(?:그럼|그러면)?(?:둘|두선수)(?:다|모두)(?:[1-9]|1[0-3])(?:카|강)', text):
+        return 'card_compare', '같은 강화로 맞출 두 선수의 이름을 알려주세요. 시즌이 정해졌다면 같이 적어주세요.'
+    return None
+
+
 def _budget_fragment(message: str, text: str) -> bool:
     return bool(_BUDGET_FRAGMENT.fullmatch(text) and parse_budget(message))
 

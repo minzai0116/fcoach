@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from app.services import scout_coach, scout_group_compare as group
+from app.services import scout_coach, scout_currency, scout_group_compare as group, scout_player_questions
 from app.services.scout_currency import currency_answer
 from app.services.scout_language import normalize_question
 
@@ -125,3 +125,82 @@ class GroupComparisonTest(unittest.TestCase):
         self.assertEqual(compare.call_args.args[0], original)
         self.assertEqual(compare.call_args.kwargs['confirmed_cards'], [(820037576, 10), (820023981, 11)])
         self.assertEqual(compare.call_args.kwargs['style_message'], followup)
+
+    def test_fixed_striker_keeps_budget_players_and_style_across_turns(self):
+        players = {820037576: '호나우두', 877138449: '카카', 881045674: '안드리 셰우첸코'}
+        seasons = {'WG': (820,), 'UC': (877,), 'DR': (881,)}
+
+        def ability(card_id, grade):
+            return {'sp_id': card_id, 'grade': grade, 'name': players[card_id], 'bp': '1800000000',
+                    'salary': 32 if card_id != 881045674 else 35, 'positions': {'ST': 150}, 'color_ids': [7],
+                    'season_code': next(code for code, ids in seasons.items() if ids == (card_id // 1000000,)),
+                    'attributes': dict.fromkeys(('골 결정력', '헤더', '점프', '위치 선정', '몸싸움'), 147)}
+
+        with (patch.object(group.player_name_catalog, 'get', return_value=players),
+              patch.object(group, '_season_codes', return_value=seasons),
+              patch.object(group, 'affiliation_colors', return_value=[{'id': 7, 'name': '밀라노 FC'}]),
+              patch.object(group, '_card', side_effect=ability), patch.object(group, 'indexed_cards', return_value=[])):
+            initial = scout_coach.answer(None, None, '밀란 예산 20억 이하, 급여 32 이하, WG 호돈 8카 vs UC 카카 9카')
+            fixed = scout_coach.answer(None, None, 'DR 셰우 9카 고정하고', initial['conversation'])
+            direct = scout_coach.answer(None, None, 'wg호돈 8카 uc카카 9카 중 dr셰우 9카와 투톱할 선수 추천')
+            changed = scout_coach.answer(None, None, '크로스 위주로는?', fixed['conversation'])
+        for result in (fixed, direct, changed):
+            options = result['group_comparison']['options']
+            self.assertEqual({(row['cards'][1]['sp_id'], row['cards'][1]['grade']) for row in options},
+                             {(820037576, 8), (877138449, 9)})
+            self.assertTrue(all(row['cards'][0]['sp_id'] == 881045674 and row['cards'][0]['grade'] == 9 and not row['issues']
+                                for row in options))
+        self.assertIn('교체 후보 예산 20억 BP 이하', changed['group_comparison']['scope'])
+        self.assertIn('밀라노 FC', changed['group_comparison']['scope'])
+        self.assertEqual(changed['group_comparison']['focus'], '헤딩 마무리')
+
+    def test_named_cf_correction_retains_the_previous_st_card(self):
+        names = ('에르난 크레스포', '사뮈엘 에토', '호나우두', '즐라탄', '라우타로')
+        ids = (868000001, 848000002, 872000003, 872000004, 872000005)
+        players = dict(zip(ids, names))
+        rows = [[card, players[card], 'WG', 31, [], {'CF': 141}, {'10': 600_000_000}, [5], [], 0]
+                for card in ids[1:]]
+        def ability(card, grade):
+            return {'sp_id': card, 'grade': grade, 'name': players[card], 'bp': '600000000', 'salary': 31,
+                    'positions': {'ST' if card == ids[0] else 'CF': 141}, 'color_ids': [5], 'season_code': 'WG',
+                    'attributes': {'골 결정력': 141}}
+
+        with (patch.object(group.player_name_catalog, 'get', return_value=players),
+              patch.object(group, '_season_codes', return_value={'FSL': (868,), 'WS': (848,)}),
+              patch.object(group, 'indexed_cards', return_value=rows),
+              patch.object(group, 'affiliation_colors', return_value=[{'id': 5, 'name': '롬바르디아 FC'}]),
+              patch.object(scout_coach, 'position_scout', return_value={'attacker_recommendation': {'cards': [
+                  {'sp_id': ids[2], 'grade': 10, 'name': names[2]}]}}) as find,
+              patch.object(group, '_card', side_effect=ability)):
+            initial = scout_coach.answer(None, None, '롬바르디아 st는 fsl크레스포 10카 쓰는데 cf 추천해줘 지금은 ws에토9카 쓰고있고 급여는 32까지 가능')
+            result = scout_coach.answer(None, None, '아니 크레스포는 st에 쭉 쓸거고 cf자리에 에토 호나우두 즐라탄 라우타로 고민중', initial['conversation'])
+        self.assertEqual(find.call_args.kwargs, {'requested_position': 'CF', 'excluded_players': {1, 2}})
+        options = result['group_comparison']['options']
+        self.assertTrue(all(len(item['cards']) == 2 for item in options), result['answer'])
+        self.assertEqual({item['cards'][1]['name'] for item in options}, set(names[1:]))
+        self.assertTrue(all(item['cards'][0]['sp_id'] == ids[0] and item['cards'][0]['grade'] == 10 and not item['issues']
+                            for item in options))
+        self.assertIn('교체 후보 급여 32 이하', result['group_comparison']['scope'])
+        self.assertIn('롬바르디아 FC', result['group_comparison']['scope'])
+
+    def test_market_question_asks_only_for_missing_grade_and_uses_the_reply(self):
+        card = 881030110
+        with (patch('app.services.scout_card_compare._season_codes', return_value={'DR': (881,)}),
+              patch.object(group.player_name_catalog, 'get', return_value={30110: '디미타르 베르바토프', card: '디미타르 베르바토프'}),
+              patch.object(scout_player_questions, 'card_price', return_value={'bp': '2000000000'}) as quote):
+            missing = scout_coach.answer(None, None, '베르바토프 dr시즌 적정가격얼마일것같아?')
+            self.assertIn('몇 강', missing['answer'])
+            quote.assert_not_called()
+            resolved = scout_coach.answer(None, None, '11강', missing['conversation'])
+            self.assertIn('기준가 20억 BP', resolved['answer'])
+            direct = scout_coach.answer(None, None, '베르바토프 dr시즌 11카 적정가격얼마일것같아?')
+        self.assertIn('베르바토프 11강', direct['answer'])
+
+    def test_evo_exchange_advice_filters_by_position_with_a_short_reply(self):
+        with patch.object(scout_currency, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 15, tzinfo=ZoneInfo('Asia/Seoul'))
+            advice = scout_coach.answer(None, None, 'evo 교환으로 추천할만한 선수추천해줘')
+            defence = scout_coach.answer(None, None, '센터백', advice['conversation'])
+        self.assertIn('DNA 토큰', advice['answer'])
+        self.assertIn('파울로 말디니', defence['answer'])
+        self.assertNotIn('페르난도 토레스', defence['answer'])

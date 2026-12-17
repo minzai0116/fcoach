@@ -7,7 +7,7 @@ from app.services.attack_scout import GRADE_OVR
 from app.services.player_datacenter import BASE, DatacenterError, attack_cards, card_ability, card_price, is_recruitable_card
 from app.services.player_names import player_name_catalog
 from app.services.scout_attack_chat import parse_budget, read_grades
-from app.services.scout_card_compare import (FOCUS_STATS, ROLE_SLOTS, _card, _card_grade, card_class, card_source,
+from app.services.scout_card_compare import (FOCUS_STATS, ROLE_SLOTS, _card, _card_grade, _find_ids, card_class, card_source,
                                             comparison_question, named_affiliation, role_for_question, single_card_ref)
 from app.services.scout_notices import normalized
 from app.services.scout_price import format_bp
@@ -31,13 +31,32 @@ _ALL_COLORS = re.compile(r'(?:전체|모든)팀(?:컬러|[캐케]미)|팀(?:컬�
 _BONUS = re.compile(r'(?:ovr|오버롤|보너스|합산)\s*\+\s*(\d{1,2})(?!\d)|^\s*\+\s*(\d{1,2})\s*$', re.I)
 
 
-def card_market_answer(message: str) -> dict | None:
+def card_market_answer(message: str, *, previous: str | None = None) -> dict | None:
+    if previous and re.fullmatch(r'[a-zA-Z0-9가-힣\s.+-]{1,25}', message) and (
+            _card_grade(message) or card_class(message)[1]):
+        message = f'{previous} {message}'
     if not re.search(r'적정\s*(?:가|가격)|기준가|시세|얼마', message) or re.search(r'비교|vs|확률|현질', message, re.I):
         return None
-    if not re.search(r'\d\s*(?:카|강)|[금은]카|\+\s*\d', message):
-        return None
     if not (ref := single_card_ref(message)):
-        return None
+        text = re.sub(r'(?<=[A-Za-z0-9])(?=시즌|클래스)', ' ', message)
+        season, season_ids = card_class(text)
+        names = player_name_catalog.get()
+        base = {card: name for card, name in names.items() if card < 1_000_000}
+        if season:
+            text = re.sub(re.escape(season), ' ', text, count=1, flags=re.I)
+        players = list(dict.fromkeys(base[card] for card in _find_ids(text, base)))
+        label = '·'.join(players[:3])
+        if players and not season_ids:
+            answer = (f'{label}의 시즌 코드와 강화 단계를 알려주세요. “DR 11강”처럼 적으면 돼요.' if not _card_grade(message) else
+                      f'{label} {_card_grade(message)}강의 어느 시즌을 볼까요? 카드에 표시된 클래스 코드만 알려주세요.')
+        elif players and season_ids and not _card_grade(message):
+            answer = f'{season} {label}의 몇 강 기준가를 볼까요? “10강”처럼 강화만 알려주세요.'
+        elif season_ids and _card_grade(message):
+            answer = (f'{season} {label or "선수"} {_card_grade(message)}강 카드를 하나로 특정하지 못했어요. '
+                      '데이터센터에 표시된 선수 전체 이름과 시즌 코드를 확인해주세요.')
+        else:
+            return None
+        return {'answer': answer, 'sources': [_DATA], '_market_question': message[:600]}
     card, grade = ref
     quote = card_price(card, grade)
     name = player_name_catalog.get()[card]

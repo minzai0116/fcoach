@@ -18,6 +18,7 @@ TOKEN_GUIDE = f'{EVENTS}/261029/s/EVOClassRewards'
 EVO_SCHEDULE = f'{NEXON}/news/notice/view?n4ArticleSN=6385'
 _EVO_WAVE_TWO = ('넥슨 2차 EVO 운영 변경 공지', f'{NEXON}/news/notice/view?n4ArticleSN=6421')
 _EVO_NEW_CLASSES = ('넥슨 신규 EVO 클래스 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6418')
+_EVO_ROSTER = ('넥슨 EVO 교환 가능 선수와 신규 특성', 'https://fco.vod.nexoncdn.co.kr/list/2026/12/EVO_vDE6lEjp.html')
 _EVO_INSTANT_BUY = ('넥슨 12월 10일 즉시 구매 운영 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6427')
 _EVO_TOKEN_TWO = ('넥슨 2차 EVO 토큰·반환 기한', f'{EVENTS}/261210/s/illitRewards')
 _BOOST_START = ('넥슨 BOOST START 신규·복귀 보상 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6417')
@@ -155,6 +156,39 @@ def _evo_market_answer(text: str, now: datetime) -> dict | None:
                       '직접 진화한 카드의 원재료·토큰 반환 교환은 공식 안내 기준 2027년 2월 18일 점검 전까지예요.',
                       _EVO_WAVE_TWO, _EVO_TOKEN_TWO)
     return None
+
+
+def evo_exchange_advice(message: str, *, followup: bool = False, now: datetime | None = None) -> dict | None:
+    text = normalized(message)
+    now = now or datetime.now(KST)
+    if not _date('2026-12-10T13:00') <= now < _date('2027-02-18'):
+        return None
+    role = re.search(r'센터백|풀백|수비|공격|침투|원톱|투톱|마무리|공미|연계|수미|미드필더|윙|골키퍼|gk', text)
+    request = (re.search(r'evo|에보|진화', text) and re.search(r'교환|진화', text)
+               and re.search(r'추천|쓸만|누구|뭐가|할만', text))
+    if not request and not (followup and role and re.fullmatch(r'(?:그럼|그러면)?[a-z가-힣]{2,16}', text)):
+        return None
+    if re.search(r'1차|evocu|evoep|에보씨유|에보이피', text):
+        return None
+    groups = {
+        'attack': '침투 공격수 · 25FSL 페르난도 토레스 또는 에우제비우는 진화 시 스피드스터를 받아요.',
+        'middle': '중원 · 25FSL 프랑크 레이카르트나 안드레아 피를로는 커맨더를 받아요. 전진하는 수미를 원하면 라인 브레이커가 붙는 파트리크 비에이라를 볼 수 있어요.',
+        'defence': '센터백 · 25FSL 파울로 말디니는 체이서, 네마냐 비디치는 와일드 태클러, 25HR 야프 스탐은 타이탄을 받아요.',
+    }
+    positions = {
+        '풀백': '풀백 · 25FSL 카푸는 2개의 심장, 호베르투 카를루스는 스피드스터를 받아요.',
+        '윙': '윙 · 25FSL 조지 베스트는 트릭스터, 루이스 피구는 스피드스터를 받아요.',
+        '공미': '공격형 미드필더 · 25FSL 카카는 스피드스터, 요한 크루이프는 트릭스터를 받아요.',
+        '골키퍼': '골키퍼 · 25HR 팀 하워드는 GK 빠른반응을 받아요.',
+    }
+    key = ('defence' if re.search(r'센터백|수비수|수비', text) else
+           'middle' if re.search(r'연계|수미|미드필더', text) else 'attack')
+    position = '골키퍼' if role and role[0] == 'gk' else role[0] if role else ''
+    recommendations = [positions.get(position, groups[key])] if role else list(groups.values())
+    return _reply('2차 EVO 교환 후보\n\n' + '\n'.join(f'• {item}' for item in recommendations)
+                  + '\n\n대상 25FSL·25HR 8강 이상과 DNA 토큰이 필요해요.'
+                  + ('' if role else ' 원하는 자리가 있으면 “센터백”처럼 포지션만 알려주세요.'),
+                  _EVO_WAVE_TWO, _EVO_ROSTER)
 
 
 def currency_answer(message: str, *, now: datetime | None = None) -> dict | None:

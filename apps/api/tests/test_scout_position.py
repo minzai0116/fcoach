@@ -9,6 +9,33 @@ def card(sp_id, name, color, salary, position='CB'):
 
 
 class ScoutPositionTest(unittest.TestCase):
+    def test_requested_ranker_use_prioritizes_center_back_pick_rate(self):
+        records = [card(870_000_001, 'A', 1016, 30), card(870_000_002, 'B', 1016, 30), card(870_000_003, 'C', 1016, 30)]
+        attrs = dict.fromkeys(('속력', '태클', '가로채기'), 115)
+        evidence = {'ranker': {'positions': {'CB': {'870000002:10': 0.09, '870000003:10': 0.12}}}}
+        with (patch.object(scout_position, 'affiliation_colors', return_value=[{'id': 1016, 'name': 'FC 바르셀로나'}]),
+              patch.object(scout_position, 'lineup_catalog', return_value=({}, records)),
+              patch.object(scout_position, 'lineup_evidence', return_value=evidence),
+              patch.object(scout_position, 'published_attributes', return_value={row[0]: attrs for row in records}),
+              patch.object(scout_position, '_base_attributes', side_effect=lambda card_id: (card_id, attrs))):
+            reply = scout_coach.answer(None, None, '바르셀로나 수비수조합 추천해줘. 랭커들 픽률 기준으로')
+        result = reply['attacker_recommendation']
+        self.assertEqual(result['focus'], '랭커 포지션별 사용률')
+        self.assertEqual([item['name'] for item in result['cards']], ['C', 'B'])
+
+    def test_juventus_duo_applies_the_individual_salary_limit(self):
+        records = [card(870_000_001, '유벤 A', 141, 34, 'ST'), card(870_000_002, '유벤 B', 141, 33, 'CF'),
+                   card(870_000_003, '유벤 C', 141, 35, 'ST'), card(870_000_004, '다른 팀', 142, 32, 'ST')]
+        attrs = dict.fromkeys(('골 결정력', '위치 선정', '가속력'), 122)
+        with (patch.object(scout_position, 'affiliation_colors', return_value=[{'id': 141, 'name': '유벤투스'}]),
+              patch.object(scout_position, 'lineup_catalog', return_value=({}, records)),
+              patch.object(scout_position, 'published_attributes', return_value={row[0]: attrs for row in records}),
+              patch.object(scout_position, '_base_attributes', side_effect=lambda card_id: (card_id, attrs))):
+            reply = scout_coach.answer(None, None, '유벤투스에서 급여34이하로 투톱 조합 추천해줘')
+        info = reply['attacker_recommendation']
+        self.assertTrue(info['pair'])
+        self.assertCountEqual([row['salary'] for row in info['cards']], [34, 33])
+
     def test_forum_center_back_pair_uses_distinct_players_within_combined_limits(self):
         records = [card(870_000_001, '브라질 A', 2003, 30),
                    card(871_000_001, '브라질 A', 2003, 28),

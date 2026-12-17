@@ -45,6 +45,7 @@ _PLAYER_ALIASES = {
     '메냥': '마이크 메냥', '흐비차': '크바라츠헬리아', '쥐디거': '안토니오 뤼디거',
     '쇨로트': 'A. 쇨로트', '베켄': '베켄바워', '요랜테': '마르코스 요렌테',
     '앙리': '티에리 앙리', '러시': '이언 러시', '고스트': '이언 러시', '오펜다': '로이스 오펜다',
+    '크레스포': '에르난 크레스포', '에토': '사뮈엘 에토', '즐라탄': '즐라탄 이브라히모비치', '라우타로': '라우타로 마르티네스',
     '벤제마': '카림 벤제마', '홀란': '엘링 홀란', '홀란드': '엘링 홀란',
     '호날두': '크리스티아누 호날두', '모드리치': '루카 모드리치', '베컴': '데이비드 베컴',
     '쿠르투아': '티보 쿠르투아', '발베르데': '페데리코 발베르데',
@@ -59,6 +60,7 @@ ROLE_SLOTS = {
     'defence': ('CB', 'LCB', 'RCB', 'LB', 'RB', 'SW', 'LWB', 'RWB'),
     'keeper': ('GK',),
 }
+CF_NEARBY_POSITIONS = ('ST', 'LS', 'RS', 'CAM')
 _CROSS_FINISH_STATS = ('골 결정력', '위치 선정', '발리슛', '헤더')
 _RUN_SPEED_STATS = ('속력', '가속력')
 _LINK_STATS = ('짧은 패스', '시야', '볼 컨트롤')
@@ -315,7 +317,10 @@ def _card_refs(message: str, fallback_sp_id: int | None = None) -> tuple[list[tu
     for i, part in enumerate(segments):
         label, season_ids = _season_at(part, seasons)
         if not season_ids:
-            return [], '두 카드의 시즌을 각각 알려주세요. 예를 들어 “모먼트”나 “26FSL”처럼 적어주세요.'
+            player_ids = _find_ids(_GRADE.sub(' ', part), {card: name for card, name in catalog.items() if card < 1_000_000})
+            players = list(dict.fromkeys(catalog[card] for card in player_ids))
+            who = players[0] if len(players) == 1 else f'{i + 1}번 카드'
+            return [], f'{who}의 시즌 코드를 알려주세요. 카드에 적힌 모먼트, 26FSL 같은 표시를 그대로 적으면 돼요.'
         narrowed = {sp_id: name for sp_id, name in catalog.items() if sp_id // 1_000_000 in season_ids}
         names = re.sub(re.escape(label), ' ', part, count=1, flags=re.I)
         player_text = _GRADE.sub(' ', names)
@@ -356,11 +361,13 @@ def _card_refs(message: str, fallback_sp_id: int | None = None) -> tuple[list[tu
 
 def single_card_ref(message: str, *, default_grade: int | None = None) -> tuple[int, int] | None:
     seasons = _season_codes()
-    season, season_ids = _season_at(message, seasons)
+    # “베르바토프 DR시즌” and “DR 베르바토프” refer to the same card.
+    text = re.sub(r'(?<=[A-Za-z0-9])(?=시즌|클래스)', ' ', message)
+    season, season_ids = _season_at(text, seasons)
     if not season_ids:
         return None
     catalog = player_name_catalog.get()
-    names = re.sub(re.escape(season), ' ', message, count=1, flags=re.I)
+    names = re.sub(re.escape(season), ' ', text, count=1, flags=re.I)
     ids = _find_ids(_GRADE.sub(' ', names),
                     {sp_id: name for sp_id, name in catalog.items() if sp_id // 1_000_000 in season_ids})
     grade = _card_grade(message) or default_grade

@@ -62,6 +62,7 @@ _RUDOLPH = re.compile(r'루돌프(?:의)?\s*(?:비밀\s*(?:상점|샵)|빠칭코
 _COIN_TARGET = re.compile(r'빠칭코|프리미엄\s*코인|붕어빵\s*상자')
 _SPECIAL_REWARD = re.compile(r'빠칭코|루돌프|스페셜\s*(?:게임|SSS|SS|S|A|B)', re.I)
 _REWARD_GRADE = re.compile(r'(?<![a-z])(?:SSS|SS|S|A|B)(?=\s*(?:등급|보상|\]|[, ?. !]|$))', re.I)
+_REWARD_BOX_HINT = re.compile(r'(?P<season>\d{0,2}[a-z]{2,8})\s*(?P<grade>\d{1,2})\s*(?:강|카)\s*(?:기회\s*)?상자', re.I)
 _REWARD_CHOICE = re.compile(
     r'(?:상자|아이템|보상).{0,12}(?:이랑|랑|와|하고|대|vs)\s*(?:프리미엄\s*)?코인|'
     r'코인(?:\s*\d+\s*개)?\s*(?:이랑|랑|하고|과|와|대|아니면|중|vs)', re.I
@@ -774,13 +775,16 @@ def _pachinko_reward_answer(now: datetime, question: str) -> dict:
     compact = item_key(question)
     boxes = [row for row in rows if '상자' in row['name']
              and item_key(row['name']).split('][')[-1].replace('[', '').replace(']', '') in compact]
+    if not boxes and (hint := _REWARD_BOX_HINT.search(question)):
+        key = re.compile(r'(?<![a-z0-9])' + re.escape(hint['season']) + r'\s*' + hint['grade'] + r'\s*강', re.I)
+        boxes = [row for row in rows if '상자' in row['name'] and key.search(row['name'])]
     if grade_match:
         grade = grade_match[0].upper()
     elif boxes and len({row['grade'] for row in boxes}) == 1:
         grade = boxes[0]['grade']
     else:
-        return {'answer': '스페셜 게임에서 뜬 보상의 등급이나 상자명을 알려주세요. 예를 들어 “A 보상 상자랑 코인 비교”라고 물어볼 수 있어요.',
-                'sources': sources, '_needs_budget': True}
+        return {'answer': '지금 뜬 스페셜 보상의 등급이 뭔가요? 화면에 표시된 SSS·SS·S·A·B 중 하나만 알려주세요.',
+                'sources': sources, '_needs_budget': True, 'shop_context': {'reward_question': question[:540]}}
     choices = [row for row in rows if row['grade'] == grade]
     items = [row for row in choices if row in boxes or ('상자' in question and '상자' in row['name'])] or choices
     coins = PACHINKO_COINS[grade]

@@ -39,7 +39,6 @@ _GRADE_RANGE = re.compile(r'(?<!\d)(\d{1,2})\s*(?:강|카)?\s*[~～∼–-]\s*(\
 _ALL_GRADE = re.compile(r'(?:전원|모두|전체|선발)\s*(\d{1,2}\s*(?:강|카)|백금|금카)|'
                         r'(?<!\d)(\d{1,2}\s*(?:강|카)|백금|금카)\s*(?:팀|스쿼드|으로만|로만|통일)')
 _MATCH_STYLE = {'tiki': 'possession', 'control': 'possession', 'second': 'possession', 'left': 'cross', 'right': 'cross'}
-_GUIDE = '“550억 레알 4222, 총급여 310 이하, 침투 위주, 호날두 고정”처럼 적을 수 있어요.'
 
 
 def _formation(message: str) -> str | None:
@@ -253,7 +252,7 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         settings['formation'] = '4-2-2-2'
     fields = [label for key, label in (('formation', '포메이션'), ('budget', '전체 BP 예산'), ('team', '팀컬러')) if key not in settings]
     if fields:
-        return reply(f"선발 11명 구성에 필요한 항목은 {', '.join(fields)}예요. {_GUIDE}")
+        return reply(f"선발 11명을 구성하려면 {'와 '.join(fields) if len(fields) == 2 else ', '.join(fields)}만 알려주세요. 앞에서 정한 조건은 그대로 쓸게요.")
     supported_slots = {slot for row in FORMATIONS[settings['formation']] for slot in row} | {'GK'}
     if requested:
         roles = {slot: _REGISTERED.get(slot, (slot,)) for slot in supported_slots if slot != 'GK'}
