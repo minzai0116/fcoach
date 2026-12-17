@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { requestApi } from "../../lib/apiClient";
 import type { PositionCoaching } from "../../types/coaching";
 import type { PlayerReportEntry } from "../../types/analysis";
+import type { FeedFeature } from "../../types/squadFeed";
 import { buildPitchLineup, feedPortraits, layoutPitchPlayers, lineupKey, pitchPositionOptions, selectedPitchLineup, type PitchPlayer } from "../../lib/pitchLineup";
 import { PitchPlayerAppearance } from "./PitchPlayerAppearance";
 import { OfficialPlayerBadges } from "../player/OfficialPlayerBadges";
@@ -23,6 +25,7 @@ export function PlayerPitch({ coaching, reportPlayers = [], nickname = "" }: { c
   const [showPlayerOptions, setShowPlayerOptions] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [mobileDetails, setMobileDetails] = useState(false);
+  const [cardTraits, setCardTraits] = useState<Record<number, FeedFeature[] | null>>({});
   const workspaceRef = useRef<HTMLDivElement>(null);
   const pitchRef = useRef<HTMLDivElement>(null);
   const [cardLayout, setCardLayout] = useState<PitchCardLayout | null>(null);
@@ -54,6 +57,28 @@ export function PlayerPitch({ coaching, reportPlayers = [], nickname = "" }: { c
   const positionOptions = useMemo(() => pitchPositionOptions(records.values(), latestLineup), [records, latestLineup]);
   const defaultPlayer = lineup.find(p => p.comparison?.plans?.some(plan => plan.status === "priority" || plan.status === "review")) ?? lineup[0] ?? records.values().next().value;
   const selected = selectedKey ? records.get(selectedKey) ?? defaultPlayer : defaultPlayer;
+  const traitRequest = [...new Set([selected, ...nodes].flatMap(player => {
+    if (!player || !Number.isInteger(player.spId) || player.spId < 100_000_000 || player.spId >= 1_000_000_000 || player.spId in cardTraits) return [];
+    const source = player.traitSource ?? player.settings;
+    if (source?.intrinsic_features?.status === "present" || source?.intrinsic_features?.status === "unset") return [];
+    return [player.spId];
+  }))].slice(0, 12).sort((a, b) => a - b).map(id => `sp_id=${id}`).join("&");
+  const showTraits = nodes.some(player => newPlayerTraits(player.traitSource ?? player.settings).length || cardTraits[player.spId]?.length);
+  useEffect(() => {
+    if (!traitRequest) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      let traits: Record<number, FeedFeature[] | null> = {};
+      try {
+        ({ traits } = await requestApi<{ traits: typeof traits }>(`/player-card-traits?${traitRequest}`));
+      } catch { /* 카드 특성 조회와 경기 기록 표시는 독립적이다. */ }
+      if (active) {
+        const requested = new URLSearchParams(traitRequest).getAll("sp_id");
+        setCardTraits(current => ({ ...current, ...Object.fromEntries(requested.map(id => [id, traits[Number(id)] ?? null])) }));
+      }
+    }, 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [traitRequest]);
   const pitchPositions = new Set(latestLineup.map(player => player.position));
   const otherRecords = [...records.values()].filter(player => !pitchPositions.has(player.position));
   const badges = (player: PitchPlayer) => <OfficialPlayerBadges seasonImg={portraits.get(`${player.spId}:${player.grade}`)?.season_img || player.settings?.season_img} seasonName={player.record?.season_name || player.settings?.season_code} grade={player.grade} />;
@@ -64,14 +89,13 @@ export function PlayerPitch({ coaching, reportPlayers = [], nickname = "" }: { c
     const update = () => {
       const bounds = field.getBoundingClientRect();
       if (!bounds.width || !bounds.height) return;
-      setCardLayout(layoutPitchCards(nodes, bounds.width, bounds.height, window.innerWidth <= 900,
-        nodes.some(player => newPlayerTraits(player.traitSource ?? player.settings).length > 0)));
+      setCardLayout(layoutPitchCards(nodes, bounds.width, bounds.height, window.innerWidth <= 900, showTraits));
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(field);
     return () => observer.disconnect();
-  }, [nodes]);
+  }, [nodes, showTraits]);
   useEffect(() => {
     if (!window.matchMedia("(max-width: 900px)").matches || (!selectedKey && !mobileDetails)) return;
     const target = mobileDetails ? ".mobile-detail-back" : '.pitch-player[aria-pressed="true"]';
@@ -104,7 +128,7 @@ export function PlayerPitch({ coaching, reportPlayers = [], nickname = "" }: { c
           const card = cardLayout?.positions[player.key];
           return <button type="button" className={`pitch-player tone-${state.tone}`} data-player-key={player.key} data-position-source={player.exact ? "saved" : "role"} data-pitch-role={player.position} key={player.key} title={`${player.position} · ${player.name}`} style={card ? { left: `${card.x}px`, top: `${card.y}px` } : { left: `${player.left}%`, top: `${player.top}%` }}
             aria-label={`${player.position} ${player.name} +${player.grade ?? "?"} · ${state.label} · 상세 보기`} aria-pressed={selected?.key === player.key} aria-controls={detailId} onClick={() => selectPlayer(player)}>
-            <PitchPlayerAppearance player={player} report={portraits.get(`${player.spId}:${player.grade}`)} />
+            <PitchPlayerAppearance player={player} report={portraits.get(`${player.spId}:${player.grade}`)} cardTraits={cardTraits[player.spId]} />
           </button>;
         })}
         {!nodes.length && <p className="pitch-empty">배치할 선수 정보가 없습니다.</p>}</div>
@@ -118,6 +142,7 @@ export function PlayerPitch({ coaching, reportPlayers = [], nickname = "" }: { c
       <div>{selectedKey && selected ? <><strong>{selected.position} · {selected.name}</strong><span>{badges(selected)}</span></> : <strong>선수를 선택하세요</strong>}</div>
       <button type="button" className="btn" disabled={!selectedKey} aria-controls={detailId} onClick={() => setMobileDetails(true)}>자세히 보기 →</button>
     </div>
-    <PlayerDetailPanel key={selected?.key ?? "empty"} player={selected} report={selected ? portraits.get(`${selected.spId}:${selected.grade}`) : undefined} observation={coaching.mode === "observation"} id={detailId} onBack={() => setMobileDetails(false)} />
+    <PlayerDetailPanel key={selected?.key ?? "empty"} player={selected} report={selected ? portraits.get(`${selected.spId}:${selected.grade}`) : undefined}
+      cardTraits={selected ? cardTraits[selected.spId] : undefined} observation={coaching.mode === "observation"} id={detailId} onBack={() => setMobileDetails(false)} />
   </div>;
 }

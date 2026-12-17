@@ -3,6 +3,7 @@
 import { useId, useState } from "react";
 import type { PitchPlayer } from "../../lib/pitchLineup";
 import type { PlayerReportEntry } from "../../types/analysis";
+import type { FeedFeature } from "../../types/squadFeed";
 import { PlayerPortrait } from "../player/PlayerPortrait";
 import { OfficialPlayerBadges } from "../player/OfficialPlayerBadges";
 import { FeatureIcons } from "./FeatureIcons";
@@ -11,8 +12,9 @@ import { PlayerCoachingSummary } from "./PlayerCoachingSummary";
 import { PlayerRecordDetails } from "./PlayerRecordDetails";
 import { newPlayerTraits, savedPlayerSettings, traitSourceLabel } from "../../lib/playerTraits";
 
-export function PlayerDetailPanel({ player, report, observation, id, onBack }: {
-  player?: PitchPlayer; report?: PlayerReportEntry; observation: boolean; id: string; onBack: () => void;
+export function PlayerDetailPanel({ player, report, cardTraits, observation, id, onBack }: {
+  player?: PitchPlayer; report?: PlayerReportEntry; cardTraits?: FeedFeature[] | null;
+  observation: boolean; id: string; onBack: () => void;
 }) {
   const [tab, setTab] = useState("record");
   const tabId = useId();
@@ -45,6 +47,11 @@ export function PlayerDetailPanel({ player, report, observation, id, onBack }: {
       </header>
       <div className="player-detail-tabs" role="tablist" aria-label="선수 상세 항목" onKeyDown={moveTab}>{[["record", "경기 기록"], ["settings", "설정·특성"], ["coaching", "종합 코칭"]].map(([key, label]) => <button key={key} id={`${tabId}-${key}`} type="button" role="tab" tabIndex={tab === key ? 0 : -1} aria-selected={tab === key} aria-controls={`${tabId}-panel`} onClick={() => setTab(key)}>{label}</button>)}</div>
       <div className="player-detail-body" role="tabpanel" id={`${tabId}-panel`} aria-labelledby={`${tabId}-${tab}`} key={`${player.key}:${tab}`}>
+        {tab === "settings" && cardTraits !== undefined && <div className="player-settings-features"><section>
+          <h5>카드 고유 신특</h5>
+          {cardTraits?.length ? <FeatureIcons features={cardTraits} label="카드 고유 신특" />
+            : <p className="feed-value-state">{cardTraits === null ? "카드 특성을 확인하지 못했어요." : "이 카드의 고유 신특은 없어요."}</p>}
+        </section></div>}
         {tab === "record" && (player.record ? <PlayerRecordDetails player={player.record} observation={observation} /> : <p>같은 카드·강화·자리의 경기 기록이 없습니다.</p>)}
         {tab === "settings" && (settings ? <>
           {settings !== player.settings && <h5 className="player-settings-source">피드 저장 설정 · {settings.position} · {settings.grade == null ? "강화 미확인" : `${settings.grade}강`}</h5>}

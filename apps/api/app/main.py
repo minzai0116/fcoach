@@ -47,7 +47,7 @@ from app.services.analysis_utils import normalize_nickname
 from app.services.analysis_errors import AnalysisRequestError
 from app.services.openapi_client import NexonOpenApiClient, OpenApiRateLimitError, UserNotFoundError
 from app.services.squad_feed import SquadFeedError, search_public_feeds, get_public_feed
-from app.services.player_datacenter import DatacenterError, card_ability, card_price
+from app.services.player_datacenter import DatacenterError, card_ability, card_gold_traits, card_price
 from app.services.squad_scout import PRIORITIES, recommend_replacements, scout_squad
 from app.services import scout_coach
 from app.services import scout_benchmark
@@ -634,6 +634,16 @@ def scout_card_intrinsic_traits(request: Request, response: Response, sp_id: int
     except DatacenterError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     response.headers['Cache-Control'] = 'private, max-age=3600'
+    return {'traits': traits}
+
+
+@app.get('/player-card-traits')
+def player_card_traits(request: Request, response: Response, sp_id: list[int] = Query(..., min_length=1, max_length=12)) -> dict:
+    _enforce_rate_limit(request, 'player_card_traits', max_requests=12, window_sec=60)
+    if any(not 100_000_000 <= card < 1_000_000_000 for card in sp_id):
+        raise HTTPException(status_code=400, detail='선수 카드 번호를 확인해주세요.')
+    traits = card_gold_traits(set(sp_id))
+    response.headers['Cache-Control'] = 'private, max-age=3600' if None not in traits.values() else 'no-store'
     return {'traits': traits}
 
 

@@ -618,7 +618,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
   }, []);
   const sampleOptions: MatchSampleOptions = { include_forfeit_wins: true, include_forfeit_losses: true, start_match_id: null, end_match_id: null };
   const [selectedFeed, setSelectedFeed] = useState<SquadFeedSnapshot | null>(null);
-  const [feedLoading, setFeedLoading] = useState(false);
+  const [feedSelecting, setFeedSelecting] = useState(false);
   const [resolvedUser, setResolvedUser] = useState<UserSearchResponse | null>(null);
   const [matchSearch, setMatchSearch] = useState<MatchSearchResult | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
@@ -804,6 +804,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
     if (nickname.length < 2 || lookupBusy || loading) return;
     setLookupBusy(true);
     setMatchSearch(null);
+    setSelectedFeed(null);
     setAnalysis(null);
     setActions([]);
     setError("");
@@ -813,6 +814,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
       const user = directOuid ? { ouid: nickname, nickname, source: "direct_ouid_input" }
         : await requestApi<UserSearchResponse>(`/users/search?nickname=${encodeURIComponent(nickname)}`);
       setResolvedUser(user);
+      setMatchSearch({ user, items: [] });
       const records = await requestApi<Omit<MatchSearchResult, "user">>(
         `/matches/recent?ouid=${encodeURIComponent(user.ouid)}&match_type=${matchType}&limit=5`, undefined, { timeoutMs: 60_000 });
       setMatchSearch({ user, ...records });
@@ -1062,7 +1064,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
                 }
               }}
             />
-            <button className="btn" type="submit" disabled={loading || lookupBusy || feedLoading || nicknameInput.trim().length < 2}>
+            <button className="btn" type="submit" disabled={loading || lookupBusy || nicknameInput.trim().length < 2}>
               {lookupBusy ? (
                 <span className="btn-loading">
                   <span className="spinner" />
@@ -1079,14 +1081,14 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
               바로 분석
             </button>
           </div>}
-          {lookupBusy && <p className="search-feedback" role="status">구단주와 최근 경기 기록을 불러오고 있어요.</p>}
-          {matchSearch && <MatchSearchOverview key={matchSearch.user.ouid} result={matchSearch} busy={loading || feedLoading}
-            onAnalyze={() => void onQuickRun()} onCoach={scoutEnabled ? () => void onQuickRun("coach") : undefined} />}
+          {lookupBusy && !matchSearch && <p className="search-feedback" role="status">구단주를 확인하고 있어요.</p>}
+          {matchSearch && <MatchSearchOverview key={matchSearch.user.ouid} result={matchSearch} loadingMatches={lookupBusy}
+            busy={loading || feedSelecting} withFeed={selectedFeed !== null} onAnalyze={() => void onQuickRun()}
+            onCoach={scoutEnabled ? () => void onQuickRun("coach") : undefined}
+            feedSelector={matchSearch.user.source !== "direct_ouid_input" && <SquadFeedSelector
+              nickname={matchSearch.user.nickname} selected={selectedFeed} disabled={loading}
+              onChange={setSelectedFeed} onSelectingChange={setFeedSelecting} />} />}
           {loading && analysisProgress && <div ref={analysisProgressTarget}><AnalysisProgressPanel progress={analysisProgress} startedAt={analysisStartedAt} /></div>}
-          {matchSearch && <details className="match-search-feed"><summary>스쿼드 피드 연결{selectedFeed && " · 연결됨"}</summary>
-            <SquadFeedSelector key={matchSearch.user.ouid} nickname={matchSearch.user.nickname} selected={selectedFeed} disabled={loading}
-              onChange={setSelectedFeed} onLoadingChange={setFeedLoading} />
-          </details>}
         </section>
       )}
 

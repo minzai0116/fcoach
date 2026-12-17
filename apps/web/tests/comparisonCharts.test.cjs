@@ -98,6 +98,13 @@ test('피드 특성 표시는 다른 강화의 능력치·급여·현재 강화 
   assert.ok(!serialized.includes('pitch-overall'));
   assert.ok(!serialized.includes('pitch-salary'));
 });
+test('피드가 없는 포메이션도 해당 선수 카드의 고유 신특을 표시한다', () => {
+  const {PitchPlayerAppearance}=load('PitchPlayerAppearance');
+  const cardTraits=[{code:63,known:true,label:'스피드스터',icon_url:'speedster'}];
+  const tree=PitchPlayerAppearance({player:{spId:863231747,grade:9,name:'킬리안 음바페',position:'LS'},cardTraits});
+  assert.deepEqual(Array.from(traitIcons(tree),item=>item.props.alt),['스피드스터']);
+  assert.ok(JSON.stringify(tree).includes('카드 고유 신특'));
+});
 test('신규 특성은 기본·획득의 중복을 제거하고 회색 특성이나 미확인 코드는 포함하지 않는다', () => {
   const {newPlayerTraits}=load('../../lib/playerTraits');
   const field=codes=>({status:'present',value:codes.map(code=>({code,known:true,label:String(code),icon_url:`icon-${code}`}))});

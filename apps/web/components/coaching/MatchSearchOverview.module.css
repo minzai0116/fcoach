@@ -18,6 +18,7 @@
 .tier strong { color: #225795; font-size: .93rem; }
 .tier img { object-fit: contain; }
 
+.resultGrid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: 16px; }
 .matches { min-width: 0; }
 .matchHeading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; margin-bottom: 7px; }
 .matches h4 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: .97rem; }
@@ -45,6 +46,7 @@
 .actions button { min-height: 43px; }
 .scope { margin: 6px 0 0; color: #46617e; font-size: .78rem; }
 
+@media (max-width: 760px) { .resultGrid { grid-template-columns: minmax(0, 1fr); gap: 12px; } }
 @media (max-width: 560px) {
   .overview { gap: 12px; }
   .desktopCount { display: none; }

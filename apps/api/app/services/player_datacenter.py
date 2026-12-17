@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup, SoupStrainer
 from lxml import etree, html
 
 from app.services.cache import CacheClient
-from app.services.card_catalog import published_ability
+from app.services.card_catalog import published_ability, published_gold_traits
 from app.services.attack_timing import measure, submit_profiled
 from app.services.feed_features import GOLD_TRAIT_CODES, feature, labels
 
@@ -39,6 +39,7 @@ POSITIONS = (
 ).split()
 _cache = CacheClient()
 _pick_pool = ThreadPoolExecutor(max_workers=4)
+_card_trait_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='card-traits')
 _http = local()
 _attack_load_lock = Lock()
 _attack_loads: dict[str, Future] = {}
@@ -185,6 +186,20 @@ def card_ability(sp_id: int, grade: int, setup: dict | None = None, *, fresh: bo
     if not fresh:
         _cache.set_json(key, result, ttl_sec=6 * 3600)
     return result
+
+
+def card_gold_traits(card_ids: set[int]) -> dict[int, list[dict] | None]:
+    traits: dict[int, list[dict] | None] = published_gold_traits(card_ids)
+
+    def load(card_id: int) -> list[dict] | None:
+        try:
+            return card_ability(card_id, 1)['gold_traits']
+        except DatacenterError:
+            return None
+
+    missing = sorted(card_ids - traits.keys())
+    traits.update(zip(missing, _card_trait_pool.map(load, missing)))
+    return traits
 
 
 def card_price(sp_id: int, grade: int) -> dict:

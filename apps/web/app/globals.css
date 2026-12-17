@@ -3028,18 +3028,25 @@ code {
 .recent-club-shortcut small { color: #46617e; font-size: .75rem; }
 .recent-club-shortcut strong { overflow-wrap: anywhere; }
 .recent-club-shortcut button { flex: 0 0 auto; min-height: 40px; }
-.match-search-feed summary { cursor: pointer; color: #34567c; font-size: .88rem; font-weight: 650; }
-.match-search-feed .squad-feed-selector { margin-top: 9px; }
 .coach-match-context { margin: 0 0 8px; padding: 8px 12px; border: 1px solid #d3e2f4; border-radius: 9px; background: #f0f6fe; color: #2c537d; font-size: .85rem; }
-.match-search .squad-feed-selector { display: grid; justify-items: start; gap: 10px; margin: 0; padding: 14px; background: var(--workspace-soft); border: 1px solid var(--workspace-line); border-radius: 12px; }
-.feed-selector-heading { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
-.feed-selector-heading h3 small { margin-inline-start: 4px; color: #596e86; font-size: 12px; font-weight: 600; }
-.feed-selector-heading p { margin: 3px 0 0; }
-.match-search :is(.feed-options, .feed-preview) { width: 100%; margin: 0; }
-.match-search .feed-option { width: 100%; text-align: start; justify-content: space-between; font: inherit; color: inherit; }
-.match-search .feed-option b { font-size: 13px; color: var(--workspace-blue); }
-.match-search .feed-option:disabled { opacity: .65; cursor: default; }
-.match-search .feed-option small { margin-top: 3px; }
+.match-search .squad-feed-selector { display: grid; gap: 7px; margin: 0; padding: 0; border: 0; }
+.feed-selector-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
+.feed-selector-heading h4 { margin: 0; font-size: .97rem; }
+.feed-selector-heading h4 small { margin-inline-start: 4px; color: #46617e; font-size: .78rem; font-weight: 500; }
+.match-search :is(.feed-options, .feed-preview) { margin: 0; }
+.match-search .feed-options { gap: 5px; }
+.match-search .feed-option { width: 100%; min-height: 49px; padding: 6px 10px; text-align: start; justify-content: space-between; font: inherit; font-size: .86rem; color: inherit; }
+.match-search .feed-option b { flex: none; color: var(--workspace-blue); font-size: .76rem; }
+.match-search .feed-option[aria-pressed="true"] { background: #e7f1ff; border-color: #709ddb; }
+.match-search .feed-option:enabled:hover { border-color: #709ddb; }
+.match-search .feed-option:disabled { cursor: default; }
+.match-search .feed-option small { margin-top: 2px; font-size: .73rem; }
+.match-search .feed-text-button { justify-self: start; min-height: 32px; padding: 4px 2px; border: 0; background: none; font: inherit; font-weight: 650; font-size: .8rem; color: #225795; cursor: pointer; }
+.match-search .feed-text-button:disabled { opacity: .55; cursor: default; }
+.match-search .feed-status { margin: 0; color: #46617e; font-size: .82rem; }
+.match-search .feed-status[role="alert"] { color: #993d37; }
+.match-search .feed-selector-actions { display: flex; gap: 8px 14px; flex-wrap: wrap; }
+.match-search .feed-preview { padding: 8px 10px; background: #fff; }
 .analysis-focus .app-header { flex-basis: auto; min-height: 32px; }
 .analysis-focus .help-link { min-height: 32px; font-size: 12px; }
 .analysis-focus .analysis-navigation { padding-top: 4px; gap: 8px; }

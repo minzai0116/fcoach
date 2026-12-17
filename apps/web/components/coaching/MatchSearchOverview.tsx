@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { requestApi } from "../../lib/apiClient";
 import { matchScoreText } from "../../lib/footballDisplay";
 import { MATCH_LABELS } from "../../lib/uiConstants";
@@ -16,9 +16,12 @@ export type MatchSearchResult = {
 
 const matchDate = new Intl.DateTimeFormat("ko-KR", { month: "numeric", day: "numeric", timeZone: "Asia/Seoul" });
 
-export function MatchSearchOverview({ result, busy, onAnalyze, onCoach }: {
+export function MatchSearchOverview({ result, loadingMatches, busy, withFeed, feedSelector, onAnalyze, onCoach }: {
   result: MatchSearchResult;
+  loadingMatches: boolean;
   busy: boolean;
+  withFeed: boolean;
+  feedSelector?: ReactNode;
   onAnalyze: () => void;
   onCoach?: () => void;
 }) {
@@ -44,33 +47,36 @@ export function MatchSearchOverview({ result, busy, onAnalyze, onCoach }: {
         <div><small>최근 공식경기 티어</small><strong>{tier === undefined ? "조회 중…" : currentTierLabel(tier)}</strong></div>
       </div>}
     </header>
-    <div className={styles.matches}>
-      <div className={styles.matchHeading}>
-        <h4>최근 경기{items.length > 0 && <>
-          <span className={styles.desktopCount}>{items.length}경기</span>
-          <span className={styles.mobileCount}>{expanded ? items.length : mobileCount}경기</span>
-        </>}</h4>
-        {hiddenCount > 0 && <button type="button" className={styles.moreMatches} aria-controls={matchListId}
-          aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? "접기" : `${hiddenCount}경기 더 보기`}
-        </button>}
+    <div className={feedSelector ? styles.resultGrid : undefined}>
+      <div className={styles.matches} aria-busy={loadingMatches}>
+        <div className={styles.matchHeading}>
+          <h4>최근 경기{items.length > 0 && <>
+            <span className={styles.desktopCount}>{items.length}경기</span>
+            <span className={styles.mobileCount}>{expanded ? items.length : mobileCount}경기</span>
+          </>}</h4>
+          {hiddenCount > 0 && <button type="button" className={styles.moreMatches} aria-controls={matchListId}
+            aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? "접기" : `${hiddenCount}경기 더 보기`}
+          </button>}
+        </div>
+        {items.length > 0 ? <ul id={matchListId} data-expanded={expanded}>{items.map(match => {
+          const result = match.match_end_type === 1 ? "몰수승" : match.match_end_type === 2 ? "몰수패" : match.result;
+          const date = new Date(match.match_date);
+          return <li key={match.match_id ?? `${match.match_date}:${match.opponent_nickname}`}>
+            <span className={styles.outcome} data-result={result.slice(-1)}>{result}</span>
+            <b className={styles.score}>{matchScoreText(match)}</b>
+            <span className={styles.opponent}>{match.opponent_nickname}</span>
+            <small>{match.match_type ? MATCH_LABELS[match.match_type] : "1대1"}</small>
+            <time dateTime={match.match_date}>{Number.isNaN(date.getTime()) ? "—" : matchDate.format(date)}</time>
+          </li>;
+        })}</ul> : <p role="status">{loadingMatches ? "최근 경기를 불러오고 있어요." : "조회할 수 있는 최근 경기가 없어요."}</p>}
+        {warning && <p role="status">{warning}</p>}
       </div>
-      {items.length > 0 ? <ul id={matchListId} data-expanded={expanded}>{items.map(match => {
-        const result = match.match_end_type === 1 ? "몰수승" : match.match_end_type === 2 ? "몰수패" : match.result;
-        const date = new Date(match.match_date);
-        return <li key={match.match_id ?? `${match.match_date}:${match.opponent_nickname}`}>
-          <span className={styles.outcome} data-result={result.slice(-1)}>{result}</span>
-          <b className={styles.score}>{matchScoreText(match)}</b>
-          <span className={styles.opponent}>{match.opponent_nickname}</span>
-          <small>{match.match_type ? MATCH_LABELS[match.match_type] : "1대1"}</small>
-          <time dateTime={match.match_date}>{Number.isNaN(date.getTime()) ? "—" : matchDate.format(date)}</time>
-        </li>;
-      })}</ul> : <p role="status">조회할 수 있는 최근 경기가 없어요.</p>}
-      {warning && <p role="status">{warning}</p>}
+      {feedSelector}
     </div>
     {items.length > 0 && <div>
       <div className={styles.actions}>
-        <button type="button" className="btn" disabled={busy} onClick={onAnalyze}>경기 분석 보기</button>
+        <button type="button" className="btn" disabled={busy} onClick={onAnalyze}>{withFeed ? "선택한 피드로 경기 분석 보기" : "경기 분석 보기"}</button>
         {onCoach && <button type="button" className="btn secondary" disabled={busy} onClick={onCoach}>이 기록으로 COACH톡에 묻기</button>}
       </div>
       <p className={styles.scope}>공식경기·공식 친선 최근 최대 30경기를 사용해요.</p>
