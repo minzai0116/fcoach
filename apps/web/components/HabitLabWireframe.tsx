@@ -799,9 +799,10 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
 
 
 
-  async function onMatchLookup() {
-    const nickname = nicknameInput.trim();
+  async function onMatchLookup(input = nicknameInput) {
+    const nickname = input.trim();
     if (nickname.length < 2 || lookupBusy || loading) return;
+    setNicknameInput(nickname);
     setLookupBusy(true);
     setMatchSearch(null);
     setSelectedFeed(null);
@@ -1077,8 +1078,8 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
           </form>
           {!matchSearch && !lookupBusy && recentClub && <div className="recent-club-shortcut">
             <div><small>최근 조회한 구단</small><strong>{recentClub}</strong></div>
-            <button type="button" className="btn secondary" disabled={loading} onClick={() => void onQuickRun("diagnosis", recentClub)}>
-              바로 분석
+            <button type="button" className="btn secondary" disabled={loading} onClick={() => void onMatchLookup(recentClub)}>
+              경기·피드 보기
             </button>
           </div>}
           {lookupBusy && !matchSearch && <p className="search-feedback" role="status">구단주를 확인하고 있어요.</p>}
