@@ -106,20 +106,30 @@
 
 .coach {
   display: grid; grid-template-rows: auto minmax(235px, 1fr) auto; min-width: 0;
-  border: 1px solid #d8e4f2; border-radius: 20px; overflow: hidden;
-  color: #182e46; background: #f3f7fc; box-shadow: 0 14px 36px #102c5210;
+  border: 1px solid #d4e1f2; border-radius: 21px; overflow: hidden;
+  color: #182e46;
+  background: radial-gradient(ellipse at 90% 0%, #e8f1fe 0%, transparent 56%), #f4f7fc;
+  box-shadow: 0 14px 38px #102c5210;
 }
 .chatHeader {
-  display: flex; align-items: center; gap: 12px; padding: 14px clamp(14px, 3vw, 26px); color: #fff;
-  background: linear-gradient(115deg, #102b4f 0%, #1a3e6d 72%, #205583 100%);
+  position: relative; isolation: isolate; overflow: hidden;
+  display: flex; align-items: center; gap: 11px; padding: 14px clamp(14px, 3vw, 26px);
+  color: #163b68; border-bottom: 1px solid #d7e4f7;
+  background: linear-gradient(105deg, #f9fcff 12%, #e6f0fe 77%, #deebfd);
 }
-.chatHeader h2 { margin: 0; font-size: 1.12rem; letter-spacing: -.025em; }
+.chatHeader::after {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  width: 154px; aspect-ratio: 1; inset: -59px 6% auto auto; border-radius: 50%;
+  border: 1px solid #80a8db42; box-shadow: 0 0 0 20px #9bbcec26, 0 0 0 40px #adc7ee20;
+}
+.chatHeader h2 { margin: 0; font-size: 1.16rem; font-weight: 800; letter-spacing: -.035em; }
 .coachAvatar {
   flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 11px;
   background: #e3effc; color: #1c5598; font-size: 1.14rem; line-height: 1;
 }
 .chatHeader .coachAvatar {
-  width: 42px; height: 42px; background: #ffffff23; color: #fff; border: 1px solid #ffffff36; font-size: 1.45rem;
+  width: 40px; height: 40px; border: 1px solid #245a9e; font-size: 1.35rem; color: #fff;
+  background: linear-gradient(155deg, #4d8bd7, #2356a0 75%); box-shadow: 0 3px 8px #1e4b8a33;
 }
 .chatWelcome {
   display: grid; align-content: center; gap: 8px; width: min(100%, 760px); margin-inline: auto;
@@ -149,20 +159,40 @@
 .morePrompts, .replySources { font-size: .81rem; color: #405a77; }
 .morePrompts > summary, .replySources > summary { cursor: pointer; min-height: 34px; align-content: center; font-weight: 650; width: fit-content; }
 .turns, .turn { display: grid; gap: 12px; min-width: 0; align-content: start; }
-.turns { max-height: min(66dvh, 740px); overflow: auto; padding: 18px clamp(12px, 3vw, 29px) 26px; gap: 22px; }
+.turns { max-height: min(66dvh, 740px); overflow: auto; padding: 20px clamp(12px, 3vw, 29px) 26px; gap: 23px; }
 .turns[data-squad="true"] { max-height: min(78dvh, 920px); }
 .resultTarget { scroll-margin-block-start: 10px; }
 .turn { scroll-margin-block-start: 12px; }
 .turn p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .question, .reply, .pendingReply { padding: 11px clamp(10px, 2vw, 16px); min-width: 0; margin: 0; }
-.question { justify-self: end; max-width: 84%; background: #2156a4; color: #fff; border-radius: 15px 15px 4px 15px; }
+.question {
+  justify-self: end; max-width: min(87%, 64ch); background: linear-gradient(142deg, #2c67b6, #1e4c91);
+  color: #fff; border-radius: 17px 17px 6px 17px; box-shadow: 0 3px 9px #20478020;
+}
 .answerLine { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: start; gap: 9px; }
-.reply, .pendingReply { background: #fff; border: 1px solid #dfe9f5; border-radius: 4px 15px 15px 15px; }
-.reply > p { margin: 0 0 8px; max-width: 75ch; }
-.pendingReply { justify-self: start; display: flex; align-items: center; gap: 7px; font-size: .88rem; }
-.pendingReply span { width: 11px; height: 11px; border: 2px solid #d5e4f7; border-top-color: #2156a4; border-radius: 50%; animation: coachSpin .9s linear infinite; }
+.reply, .pendingReply {
+  justify-self: start; max-width: 100%; background: #fff; border: 1px solid #d8e4f2;
+  border-radius: 6px 17px 17px 17px; box-shadow: 0 2px 7px #173b6810;
+}
+.reply[data-wide="true"] { justify-self: stretch; }
+.replyText { display: grid; gap: 8px; max-width: 68ch; }
+.replyText p { margin: 0; }
+.replyText:not(:last-child) { margin-bottom: 9px; }
+.pendingReply { display: flex; align-items: center; gap: 9px; font-size: .86rem; color: #375576; }
+.waitingDots { flex: none; display: inline-flex; gap: 3px; align-items: center; }
+.waitingDots i { width: 4px; height: 4px; border-radius: 50%; background: #3972b7; }
 @keyframes coachSpin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .pendingReply span { animation: none; } }
+@keyframes chatArrive { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes waitingDot { 45% { opacity: .45; transform: translateY(-3px); } }
+@media (prefers-reduced-motion: no-preference) {
+  .turn[data-pending] > .question, .reply[data-arrived="true"] { animation: chatArrive .18s ease-out both; }
+  .waitingDots i { animation: waitingDot 1s ease-in-out infinite; }
+  .waitingDots i:nth-child(2) { animation-delay: .13s; }
+  .waitingDots i:nth-child(3) { animation-delay: .26s; }
+}
+.replySources { margin-top: 5px; }
+.replySources > summary { min-height: 32px; padding-inline: 8px; border-radius: 8px; background: #edf4fc; color: #325983; }
+.replySources[open] > summary { margin-bottom: 6px; }
 .replySources ul { padding-inline-start: 18px; margin: 0 0 4px; overflow-wrap: anywhere; }
 .replySources a { color: #21559a; text-underline-offset: 3px; }
 .shopComparison { display: grid; gap: 9px; margin: 4px 0 10px; min-width: 0; }
@@ -259,12 +289,12 @@
   .shopExchanges tbody td > span { display: block; margin-bottom: 2px; color: #405a77; font-size: .72rem; }
   .shopExchanges tbody .shopExchangeExtra { padding-top: 0; }
 }
-.chatFooter { border-top: 1px solid #dce7f4; background: #fff; padding: 10px clamp(12px, 3vw, 25px) 3px; }
+.chatFooter { border-top: 1px solid #dce7f4; background: #fff; padding: 11px clamp(12px, 3vw, 25px) 6px; }
 .coachForm { display: grid; gap: 6px; }
 .questionSharing { margin: 0; padding: 0 2px; color: #435b75; font-size: .82rem; line-height: 1.45; }
-.coachForm > div { display: flex; align-items: center; gap: 7px; min-width: 0; border: 1px solid #bccfe4; border-radius: 15px; padding: 4px; }
+.coachForm > div { display: flex; align-items: center; gap: 7px; min-width: 0; border: 1px solid #c2d5eb; border-radius: 16px; padding: 4px; background: #f8fbff; }
 .coachForm > div:focus-within { border-color: #4f86c2; box-shadow: 0 0 0 2px #dceafa; }
-.coachForm textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 7rem; field-sizing: content; resize: none; padding: 10px 9px; border: 0; outline: 0; background: #fff; font: inherit; font-size: 16px; line-height: 1.5; color: inherit; }
+.coachForm textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 7rem; field-sizing: content; resize: none; padding: 10px 9px; border: 0; outline: 0; background: transparent; font: inherit; font-size: 16px; line-height: 1.5; color: inherit; }
 .sendQuestion {
   flex: none; display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
   border: 1px solid #255aa6; border-radius: 13px; color: #fff; cursor: pointer;

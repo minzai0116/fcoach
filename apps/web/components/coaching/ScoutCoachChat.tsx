@@ -223,12 +223,18 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
       {turns.map((turn, index) => {
         const update = answerUpdate?.index === index ? answerUpdate : undefined;
         const cart = turn.reply.shop_comparison?.cart;
+        const hasCards = Boolean(turn.reply.attack || turn.reply.attack_search || turn.reply.attacker_recommendation ||
+          turn.reply.tactics || turn.reply.formation_tactics || turn.reply.coach_tactics || turn.reply.card_comparison ||
+          turn.reply.group_comparison || turn.reply.squad || turn.reply.trait_usage || turn.reply.review ||
+          turn.reply.insight || turn.reply.shop_comparison || turn.reply.recommendation);
         return <div key={index} className={styles.turn} ref={index === turns.length - 1 ? latestTurn : undefined}>
           <p className={styles.question}>{turn.question}</p>
           <div className={styles.answerLine}>
             <span className={styles.coachAvatar} aria-hidden="true">✦</span>
-            <div className={styles.reply} aria-label={`${COACH_CHAT_NAME} 답변 내용`}>
-              {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && !turn.reply.group_comparison && turn.reply.answer && <p>{turn.reply.answer}</p>}
+            <div className={styles.reply} data-wide={hasCards} data-arrived={turn === newest && !turn.reply.attack_search}
+              aria-label={`${COACH_CHAT_NAME} 답변 내용`}>
+              {!turn.reply.review && !turn.reply.formation_tactics && !turn.reply.coach_tactics && !turn.reply.group_comparison && turn.reply.answer &&
+                <div className={styles.replyText}>{turn.reply.answer.trim().split(/\n[ \t]*\n+/).map((paragraph, i) => <p key={i}>{paragraph}</p>)}</div>}
               {turn.reply.attack && <AttackLineupResults result={turn.reply.attack} compact />}
               {turn.reply.attacker_recommendation && <ScoutAttackerRecommendation result={turn.reply.attacker_recommendation} />}
               {turn.reply.attack_search && turn === newest && !pendingQuestion && attackProgress && <AttackSearchProgress search={attackProgress} startedAt={attackStartedAt} />}
@@ -276,18 +282,18 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           </div>
         </div>;
       })}
-      {pendingQuestion && <div ref={pendingTurn} className={styles.turn}>
+      {pendingQuestion && <div ref={pendingTurn} className={styles.turn} data-pending>
         <p className={styles.question}>{pendingQuestion}</p>
         <div className={styles.answerLine}>
           <span className={styles.coachAvatar} aria-hidden="true">✦</span>
           {attackStartedAt ? <div className={styles.reply}><AttackSearchProgress search={attackProgress} startedAt={attackStartedAt} /></div>
-            : <p className={styles.pendingReply} role="status"><span aria-hidden="true" /> 답변을 준비하고 있어요</p>}
+            : <p className={styles.pendingReply} role="status"><span className={styles.waitingDots} aria-hidden="true"><i /><i /><i /></span> 답변을 준비하고 있어요</p>}
         </div>
       </div>}
     </div>}
     <div className={styles.chatFooter}>
     <form ref={form} onSubmit={event => { event.preventDefault(); void ask(); }} className={styles.coachForm}>
-      <div><textarea ref={input} aria-label={`${COACH_CHAT_NAME}에 보낼 질문`} value={draft.message} rows={1} maxLength={600}
+      <div><textarea ref={input} aria-label={`${COACH_CHAT_NAME}에 보낼 질문`} value={pendingQuestion ? "" : draft.message} rows={1} maxLength={600}
         aria-describedby={COACH_QUESTION_SHARING ? "coach-question-sharing" : undefined}
         onChange={event => {
           const message = event.target.value;
