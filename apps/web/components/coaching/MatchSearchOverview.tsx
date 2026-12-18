@@ -16,14 +16,12 @@ export type MatchSearchResult = {
 
 const matchDate = new Intl.DateTimeFormat("ko-KR", { month: "numeric", day: "numeric", timeZone: "Asia/Seoul" });
 
-export function MatchSearchOverview({ result, loadingMatches, busy, withFeed, feedSelector, onAnalyze, onCoach }: {
+export function MatchSearchOverview({ result, loadingMatches, busy, feedSelector, onAnalyze }: {
   result: MatchSearchResult;
   loadingMatches: boolean;
   busy: boolean;
-  withFeed: boolean;
   feedSelector?: ReactNode;
   onAnalyze: () => void;
-  onCoach?: () => void;
 }) {
   const { user, items, sync_warning: warning } = result;
   const matchListId = useId();
@@ -75,10 +73,7 @@ export function MatchSearchOverview({ result, loadingMatches, busy, withFeed, fe
       {feedSelector}
     </div>
     {items.length > 0 && <div>
-      <div className={styles.actions}>
-        <button type="button" className="btn" disabled={busy} onClick={onAnalyze}>{withFeed ? "선택한 피드로 경기 분석 보기" : "경기 분석 보기"}</button>
-        {onCoach && <button type="button" className="btn secondary" disabled={busy} onClick={onCoach}>이 기록으로 COACH톡에 묻기</button>}
-      </div>
+      <button type="button" className={`btn ${styles.analyze}`} disabled={busy} onClick={onAnalyze}>경기 분석하기</button>
       <p className={styles.scope}>공식경기·공식 친선 최근 최대 30경기를 사용해요.</p>
     </div>}
   </section>;

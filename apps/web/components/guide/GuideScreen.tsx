@@ -28,7 +28,7 @@ export function GuideScreen({ hasAnalysis, onStartSearch, onOpenPlayers, onOpenA
   return <section className="grid guide-current">
     <article className="panel guide-hero">
       <h2 className="section-title">이용 방법</h2>
-      <p>구단주명을 입력하고 <strong>경기 조회</strong>를 누르세요. 최근 경기 목록에서 <strong>경기 분석 보기</strong>를 누르면 공식경기·공식 친선 최근 30경기를 분석해요.</p>
+      <p>구단주명을 입력하고 <strong>경기 조회</strong>를 누르세요. 최근 경기 목록에서 <strong>경기 분석하기</strong>를 누르면 공식경기·공식 친선 최근 30경기를 분석해요.</p>
       <p>저장한 스쿼드와 전술도 보려면 분석 전에 공개 피드를 선택하세요.</p>
       <div className="button-row"><button className="btn" onClick={onStartSearch}>경기 검색</button>{hasAnalysis && <button className="btn secondary" onClick={onOpenTracking}>경기 추이 보기</button>}</div>
     </article>

@@ -89,7 +89,6 @@ type HabitLabWireframeProps = {
   recapLanding?: { club: string; focus: RecapFocus | "analysis" };
 };
 
-const MATCH_COACH_EXAMPLE = "최근 경기에서 실점이 늘었는지 알려줘.";
 const RECENT_CLUB_KEY = "fcoach-recent-club";
 
 function reportRows(report?: PlayerReport): PlayerReportEntry[] {
@@ -842,7 +841,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
     }
   }
 
-  async function onQuickRun(nextScreen: "diagnosis" | "players" | "matches" | "rankers" | "coach" = "diagnosis", shortcutNickname?: string) {
+  async function onQuickRun(nextScreen: "diagnosis" | "players" | "matches" | "rankers" = "diagnosis", shortcutNickname?: string) {
     if (loading || lookupBusy) return;
     const targetNickname = shortcutNickname ?? nicknameInput.trim();
     if (targetNickname.length < 2) {
@@ -853,11 +852,6 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
     if (shortcutNickname) {
       setNicknameInput(shortcutNickname);
       setSelectedFeed(null);
-    }
-    if (nextScreen === "coach" && coachAnalysisKey && analysis?.ouid === matchSearch?.user.ouid
-      && coachFeedId === (selectedFeed?.feed_id ?? undefined)) {
-      prepareCoachQuestion(MATCH_COACH_EXAMPLE);
-      return;
     }
     setAnalysisStartedAt(Date.now());
     setAnalysisProgress({stage:"user",status:"running",label:"감독명을 확인하고 있어요"});
@@ -891,18 +885,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
       setAnalysis(payload);
       setActions(payload.actions ? toActionCards(payload.actions) : []);
       setNotice(syncNoticeText(payload, "완료: 경기 분석"));
-      if (nextScreen === "coach") {
-        const scope = payload.scout_coach_analysis;
-        if (scope) {
-          setCoachingPrompt({ scope, message: MATCH_COACH_EXAMPLE });
-          openCoachChat();
-        } else {
-          setError("경기 기록을 COACH톡에 연결하지 못했어요. 경기 분석 화면에 결과를 표시했어요.");
-          goToScreen("diagnosis");
-        }
-      } else {
-        goToScreen(nextScreen);
-      }
+      goToScreen(nextScreen);
       trackEvent("run_analysis", {
         screen: "search",
         matchType,
@@ -1094,8 +1077,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
           </div>}
           {lookupBusy && !matchSearch && <p className="search-feedback" role="status">구단주를 확인하고 있어요.</p>}
           {matchSearch && <MatchSearchOverview key={matchSearch.user.ouid} result={matchSearch} loadingMatches={lookupBusy}
-            busy={loading || feedSelecting} withFeed={selectedFeed !== null} onAnalyze={() => void onQuickRun()}
-            onCoach={scoutEnabled ? () => void onQuickRun("coach") : undefined}
+            busy={loading || feedSelecting} onAnalyze={() => void onQuickRun()}
             feedSelector={matchSearch.user.source !== "direct_ouid_input" && <SquadFeedSelector
               nickname={matchSearch.user.nickname} selected={selectedFeed} disabled={loading}
               onChange={setSelectedFeed} onSelectingChange={setFeedSelecting} />} />}
