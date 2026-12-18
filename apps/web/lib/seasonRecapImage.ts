@@ -4,7 +4,7 @@ type PlayerCard = { sp_id: number; name: string; class: string; season_image: st
 type RoleLeader = PlayerCard & { role: string; matches: number; rating: number; goals: number; assists: number };
 type TierPoint = { at: string; rank: number; name: string };
 export type Recap = {
-  season: string; finished: boolean; current: boolean; matches: number; results: [number, number, number];
+  season: string; finished: boolean; current: boolean; partial_coverage?: boolean; matches: number; results: [number, number, number];
   best_tier: string | null; last_tier: string | null; goals: [number, number]; score_matches: number;
   longest_win_streak: number; biggest_win: { at: string; for: number; against: number } | null;
   role_leaders: RoleLeader[]; minimum_appearances: number; tier_timeline: TierPoint[];
@@ -32,8 +32,8 @@ const dayLabel = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", mont
 const number = new Intl.NumberFormat("ko-KR");
 const cdn = "https://fco.dn.nexoncdn.co.kr/live/externalAssets/common";
 
-export function seasonLabel(id: string) {
-  return id.slice(0, 4) + "년 " + Number(id.slice(4)) + "차 시즌";
+export function monthLabel(id: string) {
+  return id.slice(0, 4) + "년 " + Number(id.slice(5)) + "월";
 }
 
 function describeCard(card: PlayerCard) {
@@ -48,15 +48,15 @@ export function recapSlides(report: Recap): RecapSlide[] {
   const topGoal = report.top_goal_types[0];
   const timeline = report.tier_timeline;
   return [
-    { id: "scope", name: "시즌 전적", title: ["나의", "시즌결산"], value: number.format(report.matches) + "경기",
-      note: "공식경기 1대1", rows: [["전적", wins + "승 " + draws + "무 " + losses + "패"], ["승률", total ? (100 * wins / total).toFixed(1) + "%" : "확인 안 됨"]],
+    { id: "scope", name: "이달의 전적", title: ["나의", "월말 결산"], value: number.format(report.matches) + "경기",
+      note: "공식경기 1대1" + (report.finished ? "" : " · 이번 달 집계 중"), rows: [["전적", wins + "승 " + draws + "무 " + losses + "패"], ["승률", total ? (100 * wins / total).toFixed(1) + "%" : "확인 안 됨"]],
       accessibility: timeline.length ? "티어 흐름 " + timeline[0].name + "에서 " + timeline.at(-1)?.name : "티어 기록 없음",
       accent: "#68f0bc", shade: "#124c50" },
-    { id: "run", name: "하이라이트", title: ["가장 뜨거웠던", "시즌의 순간"], value: report.longest_win_streak + "연승",
+    { id: "run", name: "하이라이트", title: ["가장 뜨거웠던", "이달의 순간"], value: report.longest_win_streak + "연승",
       note: "최장 연승", rows: [["최고 티어", report.best_tier ?? "확인 안 됨"], ["마지막 티어", report.last_tier ?? "확인 안 됨"],
         ["최대 점수 차 승리", biggest ? biggest.for + " : " + biggest.against : "기록 없음", biggest ? matchDate.format(new Date(biggest.at)) : undefined]],
       accent: "#f6cb88", shade: "#604736" },
-    { id: "players", name: "베스트 3", title: ["포지션별", "시즌 베스트"],
+    { id: "players", name: "베스트 3", title: ["포지션별", "이달의 베스트"],
       note: report.minimum_appearances + "경기 이상 출전 · 평균 평점 기준", rows: [],
       accessibility: report.role_leaders.map(player => player.role + " " + describeCard(player) + " 평점 " + player.rating.toFixed(2)).join(" · "),
       accent: "#bbaaff", shade: "#48457e", focus: "players" },
@@ -67,7 +67,7 @@ export function recapSlides(report: Recap): RecapSlide[] {
         [combo.cards[1].name + " 도움 → " + combo.cards[0].name + " 골", combo.directions[1] + "골"]] : [],
       accent: "#81b7ff", shade: "#234d85", focus: "combo" },
     { id: "goals", name: "득점 유형", title: ["내 득점을", "만든 슈팅"], value: topGoal?.name ?? "기록 없음",
-      note: topGoal ? "시즌 최다 득점 유형 · " + topGoal.count + "골" : undefined,
+      note: topGoal ? "이달의 최다 득점 유형 · " + topGoal.count + "골" : undefined,
       rows: report.top_goal_types.map(item => [item.name, item.count + "골"]),
       accessibility: report.score_matches ? "득점 " + report.goals[0] + "골 · 실점 " + report.goals[1] + "골" : undefined,
       accent: "#ffab9f", shade: "#714452", focus: "goals" },
@@ -173,7 +173,7 @@ export function drawRecapSlide(canvas: HTMLCanvasElement, slide: RecapSlide, rep
   box(72, 70, 66, 66, 18, accent);
   text("F", 92, 117, 43, 900, "#101b2c");
   text("FCOACH", 158, 118, 39, 850, "#ffffff");
-  text(seasonLabel(report.season), 72, 232, 43, 650, accent);
+  text(monthLabel(report.season), 72, 232, 43, 650, accent);
   if (staticProgress) {
     const step = (936 - 14 * (total - 1)) / total;
     for (let i = 0; i < total; i++) box(72 + i * (step + 14), 174, step, 7, 3, i <= index ? accent : "#ffffff35");
@@ -192,7 +192,7 @@ export function drawRecapSlide(canvas: HTMLCanvasElement, slide: RecapSlide, rep
       text(value, x + 24, 975, 54, 820, "#ffffff", 415);
     });
     box(72, 1040, 936, 586, 28, "#07122488");
-    text("시즌 티어 변화", 103, 1114, 48, 800, "#ffffff");
+    text("이달의 티어 변화", 103, 1114, 48, 800, "#ffffff");
     const timeline = report.tier_timeline;
     if (!timeline.length) {
       text("확인된 티어 기록이 없어요.", 104, 1300, 40, 550, "#d6e4ee");

@@ -89,11 +89,13 @@ def prefers_gold_grades(message: str) -> bool:
 
 
 def parse_budget(text: str) -> int | None:
-    amounts = list(re.finditer(r'(?<![\d.,])(\d{1,12}(?:\.\d{1,4})?)\s*(조|억)', text.replace(',', '')))
+    text = text.replace(',', '')
+    amounts = list(re.finditer(r'(?<![\d.,])(\d{1,12}(?:\.\d{1,4})?)\s*(조|억)', text))
     if not amounts or [m[2] for m in amounts] not in (['억'], ['조'], ['조', '억']):
         return None
     bp = sum(Decimal(match[1]) * (10**12 if match[2] == '조' else 10**8) for match in amounts)
-    return int(bp) if 0 < bp < 10**20 else None
+    exclusive = bool(re.match(r'\s*(?:bp\s*)?미만', text[amounts[-1].end():], re.I))
+    return int(bp) - int(exclusive) if 0 < bp < 10**20 else None
 
 
 def team_filters(message: str, colors: list[dict]) -> tuple[set[int], set[int]]:
@@ -128,7 +130,8 @@ def attack_followup(message: str) -> bool:
     residual = re.sub(r'(?:\d+(?:\.\d+)?조(?:\d+(?:\.\d+)?억)?|\d+(?:\.\d+)?억)(?:bp)?|금카|백금', '', residual)
     residual = re.sub(r'^(?:그럼|그러면|이번엔)|(?:구매)?예산(?:은|을|도|만)?|공격진|같은(?:조건|기준|예산)|그대로', '', residual)
     residual = re.sub(r'(?:으로|로)?(?:다시)?(?:짜줘|찾아줘|추천해줘|바꿔줘|늘려줘|낮춰줘|해줘)$', '', residual)
-    residual = re.sub(r'(?:팀컬러|(?:팀)?[캐케]미|스쿼드)?(?:이하|까지)?(?:으로|로)?(?:은|는|도|만|이면|면)?(?:다시)?$', '', residual)
+    residual = re.sub(r'(?:팀컬러|(?:팀)?[캐케]미|스쿼드)?(?:이하|미만|까지)?(?:으로|로)?(?:은|는|도|만|이면|면)?(?:다시)?$', '', residual)
+    residual = re.sub(r'(?:이라고|라고|잖아|자나)[.!?]*$', '', residual)
     if not residual:
         return bool(parse_formation(message) or _AMOUNT_WORD.search(message) or _GRADE.search(message)
                     or _RANGE.search(message) or re.search(r'금카|백금', text))

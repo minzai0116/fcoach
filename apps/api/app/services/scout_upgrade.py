@@ -15,7 +15,7 @@ _PREFERENCE = {'드리블': 'dribble', '패스': 'pass', '슈팅': 'shot', '마�
 
 def upgrade_question(message: str) -> bool:
     text = normalized(message)
-    return bool(re.search(r'보강|업글|업그레이드|(?:누구|어느자리|윙|톱|수미|센터백|풀백|키퍼).{0,12}(?:교체|바꿔)', text)
+    return bool(re.search(r'보강|업글|업그레이드|바꿀(?:선수|자리)|(?:누구|어느자리|윙|톱|수미|센터백|풀백|키퍼).{0,12}(?:교체|바꿔)', text)
                 or re.search(r'(?:빼고(?:싶|나면)?|대신).{0,16}(?:누(구|가)(?:를)?쓸|뭐쓸|추천)', text)
                 or re.search(r'(?:^|내팀|내스쿼드)내?(?:수미|볼란치|공미|중미|톱|윙|센터백|풀백|키퍼).{0,6}(?:뭐씀|뭐쓸|누구씀|누구쓸)', text)
                 and (text.startswith('내') or parse_budget(message)))
@@ -61,7 +61,7 @@ def _target(message: str, starters: list[dict], records: list[dict], previous: d
     chosen = [p for p in starters if (p['sp_id'], p['position']) == (previous.get('sp_id'), previous.get('position'))]
     if len(chosen) == 1:
         return chosen[0]
-    if not re.search(r'어디|어느자리|우선|어디부터', text):
+    if not re.search(r'어디|어느자리|우선|어디부터|바꿀(?:선수|자리)', text):
         return None
     by_id = {(p['sp_id'], p['grade'], p['position']): p for p in starters}
     for player in records:
@@ -80,7 +80,7 @@ def upgrade_settings(feed: dict, message: str, profile: dict, previous: dict | N
             existing = ', '.join(color['name'] for color in affiliates) or '미확인'
             return {}, f"연결된 피드의 소속 팀컬러는 {existing}입니다. {named['name']} 선발을 보강하려면 그 팀의 공개 피드를 연결해 주세요."
     budget = parse_budget(message)
-    if ('예산' in text and not budget and not (previous.get('budget') and not re.search(r'\d', message))) or re.search(r'\d+(?:조|억)(?:이상|미만|부터|대)', text):
+    if ('예산' in text and not budget and not (previous.get('budget') and not re.search(r'\d', message))) or re.search(r'\d+(?:조|억)(?:이상|부터|대)', text):
         return previous, '해당 자리의 구매 예산 상한을 “500억 이하”처럼 알려주세요.'
     known_budget = budget or previous.get('budget')
     starters = [p for p in feed.get('players', []) if p['lineup_role'] == 'starter' and p['grade'] and p['position']]

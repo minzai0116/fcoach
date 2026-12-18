@@ -97,6 +97,7 @@ def _indexed(topics):
 
 _TRAINING_INDEX = _indexed(_TRAINING)
 _TACTICS_INDEX = _indexed(_TEAM_TACTICS)
+_PASS_KEY = re.compile(r'(?<![a-z])(?:zw|qw|zs|cs|s|w)(?![a-z])', re.I)
 
 
 def _matching_topics(text, topics):
@@ -108,6 +109,19 @@ def _matching_topics(text, topics):
         covered.append(term)
         results.setdefault(name, (text.index(term), summary))
     return [(name, summary) for name, (_, summary) in sorted(results.items(), key=lambda hit: hit[1][0])][:3]
+
+
+def training_guide_topic(message: str) -> str | None:
+    topics = _matching_topics(normalized(message), _TRAINING_INDEX)
+    return topics[0][0] if len(topics) == 1 else None
+
+
+def guide_followup(message: str, topic: str | None) -> str:
+    if topic and _PASS_KEY.search(message) and re.fullmatch(
+            r'(?:그럼|그러면)?(?:zw|qw|zs|cs|s|w)(?:에도|도|에|는|은)?(?:발동(?:해|돼|하나)|적용(?:돼|되나)|됨|돼|먹혀)?[?!.]*',
+            normalized(message)):
+        return f'{topic} 훈련코치 {message}'
+    return message
 
 
 def _answer(content, *sources):
@@ -195,6 +209,15 @@ def guide_answer(message: str) -> dict | None:
             _QUICK_SQUAD, _KICK_OFF,
         )
     training = _matching_topics(text, _TRAINING_INDEX)
+    if training and training[0][0] == '티키타카 전술 이해' and (key := _PASS_KEY.search(message)):
+        command = key[0].upper()
+        if command == 'QW':
+            detail = 'QW는 로빙 쓰루 패스여서 티키타카 전술 이해의 적용 범위에서 제외돼요.'
+        else:
+            action_name = {'ZW': '침투 쓰루 패스', 'W': '쓰루 패스', 'ZS': '드라이브 땅볼 패스',
+                           'CS': '플레어 패스', 'S': '짧은 패스'}[command]
+            detail = f'{command} {action_name}도 땅볼 패스로 연결하면 적용돼요. 공을 받은 선수가 세 번째 볼 터치 전에 패스해야 해요.'
+        return _answer(detail + ' 로빙 패스와 볼타에는 적용되지 않아요.', _TRAINING_DETAIL, _CONTROLS)
     if re.search(r'훈련(?:코치|특성)|코치특성', text):
         if re.search(r'1[1-3](?:강|카)|백금', text) and re.search(r'추가|슬롯|몇|중복|장착', text):
             return _answer('11~13강 선수는 선수 정보의 획득 특성 메뉴에서 훈련코치 특성 한 개를 추가할 수 있어요. 이미 장착된 동일 훈련 특성은 중복 장착할 수 없고, 추가 슬롯의 적용 상한은 특성별 한도 안에서 최대 8레벨이에요.', _TRAINING_SLOT)

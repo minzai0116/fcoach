@@ -1002,7 +1002,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
                     url.searchParams.set("recap", "analysis");
                     window.history.replaceState(window.history.state, "", url);
                   }
-                }}>시즌결산</a>}
+                }}>월말 결산</a>}
             {sampleSelection && <details className="analysis-context-details" key={screen}>
               <summary>분석 범위</summary>
               <div>

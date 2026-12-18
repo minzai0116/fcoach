@@ -24,6 +24,46 @@ class ScoutSquadTest(unittest.TestCase):
     def _mock_market(self):
         return patch.object(scout_squad, 'lineup_catalog', return_value=({'cards': len(self.cards)}, self.cards))
 
+    def test_missing_team_is_chosen_as_a_real_eleven_with_two_foot_strikers(self):
+        self.cards[0][4]['right_foot'] = self.cards[1][4]['right_foot'] = 5
+        teams = [{'id': 1018, 'name': '레알 마드리드'}]
+        with (self._mock_market(), patch.object(scout_squad_chat, 'affiliation_colors', return_value=teams),
+              patch.object(scout_coach, '_ask_model') as model):
+            reply = scout_coach.answer(None, None, '침투 좋아하는데 양발 톱을 사용하고싶어 4222 220억 총급여 315이하로 짜줘')
+        board = reply['squad']
+        self.assertEqual(sum(map(len, board['rows'])), 11)
+        self.assertEqual((board['team'], board['salary_cap'], board['style_key']), ('레알 마드리드', 315, 'runs'))
+        self.assertTrue(scout_coach._load(reply['conversation'])['squad_builder']['settings']['two_foot_strikers'])
+        model.assert_not_called()
+
+    def test_short_team_and_budget_edits_keep_formation_and_style(self):
+        teams = [{'id': 1018, 'name': '레알 마드리드'}, {'id': 1006, 'name': '롬바르디아 FC'},
+                 {'id': 1007, 'name': 'SL 벤피카'}]
+        for card in self.cards:
+            card[7] = [1018, 1006, 1007]
+        self.cards[1][5]['CAM'] = 125
+        with self._mock_market(), patch.object(scout_squad_chat, 'affiliation_colors', return_value=teams):
+            first = scout_coach.answer(None, None, '벤피카 4231 짜줘')
+            second = scout_coach.answer(None, None, '총 40억!', first['conversation'])
+            self.assertEqual(sum(map(len, second['squad']['rows'])), 11)
+            fixed = scout_coach.answer(None, None, '룸바르디아라고', second['conversation'])
+            self.assertEqual((fixed['squad']['team'], fixed['squad']['formation'], fixed['squad']['budget']),
+                             ('롬바르디아 FC', '4-2-3-1', '4000000000'))
+            changed = scout_coach.answer(None, None, '100억 이하로 다시, 크로스 위주', fixed['conversation'])
+        self.assertEqual((changed['squad']['team'], changed['squad']['style_key']), ('롬바르디아 FC', 'cross'))
+
+    def test_player_request_remembers_the_team_of_the_built_squad(self):
+        from app.services import scout_attacker
+        catalog = {'colors': [{'id': 1018, 'name': '레알 마드리드'}], 'defaults': [1018]}
+        with (self._mock_market(), patch.object(scout_squad_chat, 'affiliation_colors', return_value=catalog['colors']),
+              patch.object(scout_attacker, 'comparison_colors', return_value=catalog),
+              patch.object(scout_attacker, '_recommend', return_value=([{'sp_id': 1}], False))):
+            first = scout_coach.answer(None, None, '40억 레알 4222 스쿼드 짜줘')
+            follow = scout_coach.answer(None, None, '내 팀에 우윙어 추천좀 해줘', first['conversation'])
+        result = follow['attacker_recommendation']
+        self.assertEqual((result['colors'], result['position'], result['budget_bp']), (['레알 마드리드'], 'RW', '4000000000'))
+
+
     def test_named_trait_pair_beats_higher_ovr_and_reports_partial_slots(self):
         self.cards[3][8] = [52]
         alternate = market_card(45, '조합 맞는 윙', 'RM', color=1018, ovr=123, traits=(55,))

@@ -15,6 +15,39 @@ def _card(sp_id, price, **positions):
 
 
 class ScoutAttackerTest(TestCase):
+    def test_budget_and_team_corrections_keep_the_requested_winger(self):
+        monaco = {'id': 1040, 'name': 'AS 모나코'}
+        catalog = {'colors': [monaco, _BARCA], 'defaults': [1016]}
+        with (patch.object(scout_attacker, 'comparison_colors', return_value=catalog),
+              patch.object(scout_attack_chat, 'comparison_colors', return_value=catalog),
+              patch.object(scout_attacker, '_recommend', return_value=([{'sp_id': 1}], False)) as recommend,
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer(None, None, '내 팀에 우윙어 추천좀 해줘')
+            budget = scout_coach.answer(None, None, '100억 이하', first['conversation'])
+            fixed = scout_coach.answer(None, None, '내 팀은 모나코자나 장난쳐?', budget['conversation'])
+            self.assertEqual(fixed['attacker_recommendation']['colors'], ['AS 모나코'])
+            self.assertEqual(recommend.call_args.args[2], 'RW')
+            self.assertEqual(recommend.call_args.args[-1]['budget'], 10_000_000_000)
+            cheap = scout_coach.answer(None, None, '10억미만 연계지리는 애로', fixed['conversation'])
+            conditions = scout_coach._load(cheap['conversation'])['attacker_settings']
+            self.assertEqual((conditions['position'], conditions['priority'], conditions['color_ids']), ('RW', 'link', [1040]))
+            self.assertEqual(conditions['budget'], 999_999_999)
+            cheaper = scout_coach.answer(None, None, '10억내로', cheap['conversation'])
+            self.assertEqual(scout_coach._load(cheaper['conversation'])['attacker_settings']['position'], 'RW')
+        model.assert_not_called()
+
+    def test_eleven_grade_united_attacking_midfielder_is_a_player_request(self):
+        united = {'id': 1005, 'name': '맨체스터 유나이티드'}
+        with (patch.object(scout_attacker, 'comparison_colors', return_value={'colors': [united], 'defaults': [1005]}),
+              patch.object(scout_attacker, '_recommend', return_value=([{'sp_id': 1}], False)),
+              patch.object(scout_coach, '_ask_model') as model):
+            first = scout_coach.answer(None, None, '11카 기준 맨유 공미에 누가 적합해')
+            second = scout_coach.answer(None, None, '50억 이하', first['conversation'])
+        result = second['attacker_recommendation']
+        self.assertEqual((result['position'], result['grade'], result['max_grade']), ('CAM', 11, 11))
+        self.assertEqual(result['colors'], [united['name']])
+        model.assert_not_called()
+
     def test_community_platinum_striker_request_uses_11_and_explicit_affiliation(self):
         inter = {'id': 1006, 'name': '롬바르디아 FC'}
         catalog = {'colors': [inter, _MADRID], 'defaults': [1018]}

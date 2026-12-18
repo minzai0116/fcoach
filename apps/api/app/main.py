@@ -477,7 +477,10 @@ def match_review(request: Request, match_id: str, ouid: str = Query(..., min_len
 @app.post('/season-recap', include_in_schema=False)
 def start_season_recap(request: Request, nickname: str = Query(..., min_length=2, max_length=32)) -> dict:
     if not season_recap_store.enabled():
-        raise HTTPException(status_code=404, detail='시즌결산 미리보기를 사용할 수 없어요.')
+        raise HTTPException(status_code=404, detail='월말 결산을 사용할 수 없어요.')
+    from app.services.recap_period import recap_month
+    if not season_recap_store.preview_enabled() and recap_month() is None:
+        raise HTTPException(status_code=404, detail='월말 결산은 매월 28일부터 다음 달 2일까지 볼 수 있어요.')
     user = _resolve_user(request, nickname)
     if season_recap_store.preview_enabled():
         from app.services.season_recap import start_recap
@@ -488,7 +491,10 @@ def start_season_recap(request: Request, nickname: str = Query(..., min_length=2
             raise HTTPException(status_code=429, detail=str(error)) from error
     if reports := season_recap_store.reports(user.ouid):
         return {'status': 'ready', 'collected': reports[0]['matches'], 'nickname': user.nickname, 'reports': reports}
-    raise HTTPException(status_code=404, detail='시즌 종료 후 준비된 결산을 볼 수 있어요.')
+    try:
+        return {'job': season_recap_store.request_report(user.ouid, user.nickname)}
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail='월말 결산을 준비하지 못했어요. 잠시 후 다시 시도해주세요.') from error
 
 
 @app.get('/season-recap/availability', include_in_schema=False)
@@ -500,12 +506,15 @@ def season_recap_availability(request: Request, ouid: str = Query(..., min_lengt
 
 
 @app.get('/season-recap/{job_id}', include_in_schema=False)
-def season_recap_status(job_id: str = Path(pattern=r'^[0-9a-f]{32}$')) -> dict:
+def season_recap_status(request: Request, job_id: str = Path(pattern=r'^[0-9a-f]{32}$')) -> dict:
+    _enforce_rate_limit(request, scope='monthly_recap_progress', max_requests=30, window_sec=60)
     from app.services.season_recap import recap_job
 
     if season_recap_store.enabled() and season_recap_store.preview_enabled() and (result := recap_job(job_id)):
         return result
-    raise HTTPException(status_code=404, detail='시즌결산을 다시 불러와 주세요.')
+    if season_recap_store.enabled() and (result := season_recap_store.report_job(job_id)):
+        return result
+    raise HTTPException(status_code=404, detail='월말 결산을 다시 불러와 주세요.')
 
 
 @app.get('/squad-feeds')

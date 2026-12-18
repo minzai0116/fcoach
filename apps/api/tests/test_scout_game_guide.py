@@ -12,6 +12,16 @@ from app.services.scout_game_guide import guide_answer
 
 
 class ScoutGameGuideTest(TestCase):
+    def test_ground_pass_followup_keeps_the_training_trait_and_new_topic_resets_it(self):
+        with patch.object(scout_coach, '_ask_model') as model:
+            first = scout_coach.answer(None, None, '티키타카 훈코 언제 발동해?')
+            follow = scout_coach.answer(None, None, 'zw에도 발동해??', first['conversation'])
+            self.assertIn('ZW 침투 쓰루 패스', follow['answer'])
+            self.assertIn('세 번째 볼 터치 전에', follow['answer'])
+            lob = scout_coach.answer(None, None, '그럼 QW는?', follow['conversation'])
+            self.assertIn('적용 범위에서 제외', lob['answer'])
+        model.assert_not_called()
+
     def test_new_official_event_is_discovered_and_uses_reward_deadlines(self):
         start = datetime(2026, 11, 27, 19, tzinfo=KST)
         listing = f'<a href="{EVENTS}/261126/NewEvent"><span class="date">2026-11-26 ~ 2026-12-10</span></a>'
@@ -114,7 +124,7 @@ class ScoutGameGuideTest(TestCase):
         self.assertIn('스탠딩 태클 향상 + 재정비 (이 자리 3위', second['answer'])
         self.assertNotIn('후보 수미', second['answer'])
         self.assertNotIn('LDM', third['answer'])
-        self.assertIsNone(off_topic['conversation'])
+        self.assertEqual(scout_coach._load(off_topic['conversation']), {'guide_topic': '티키타카 전술 이해'})
         self.assertEqual(source.call_count, 2)
         model.assert_not_called()
 

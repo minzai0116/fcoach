@@ -29,6 +29,8 @@ _FSL_TYPO = re.compile(r'(?<![a-z])((?:25|26)?)fls(?=$|[^a-z0-9]|(?:1[0-3]|[1-9]
 
 
 def normalize_question(message: str) -> str:
+    message = re.sub(r'연계\s*지리는', '연계 좋은', message)
+    message = re.sub(r'(?<=억)\s*(?:내로|내)(?=$|\s|[.!?]|로|추천)', ' 이하로', message)
     message = _FSL_TYPO.sub(r'\1FSL', message)
     message = _SPELLING.sub(lambda match: _CANONICAL[re.sub(r'\s+', '', match[0])], message)
     message = _PREDATOR_COMBO.sub(lambda match: _PREDATOR_TRAITS[match[0]], message)

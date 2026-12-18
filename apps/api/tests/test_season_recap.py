@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -7,6 +8,8 @@ from unittest.mock import Mock, patch
 from starlette.requests import Request
 
 from app.services import season_recap, season_recap_store
+from app.services.recap_period import month_bounds, month_expiry, month_finished, recap_month
+from app.services.season_recap_stats import KST
 from app.services.season_recap_stats import add_match, blank_summary, fold_days
 
 
@@ -22,12 +25,12 @@ def match(key, at, season, result, *, mode=50):
 
 
 class SeasonRecapTest(unittest.TestCase):
-    def test_season_boundary_uses_match_season_and_replays_latest_day_without_duplicates(self):
+    def test_calendar_month_includes_both_game_seasons_and_replays_latest_day(self):
         same_day = '2026-12-24'
         newer = match('newer', same_day + 'T16:00:00', '202701', '승')
-        first = match('first', same_day + 'T05:00:00', '202701', '승')
+        first = match('first', same_day + 'T05:00:00', '202606', '승')
         friendly = match('friendly', same_day + 'T04:00:00', '202701', '승', mode=60)
-        previous = match('prev', same_day + 'T01:00:00', '202606', '승')
+        previous = match('prev', '2026-11-30T14:59:00', '202606', '승')
         payloads = {item['matchId']: item for item in (newer, first, friendly, previous)}
         client = Mock()
         client.fetch_match_details.side_effect = lambda ids: [payloads[key] for key in ids]
@@ -39,8 +42,8 @@ class SeasonRecapTest(unittest.TestCase):
         with (TemporaryDirectory() as temp, patch.object(season_recap, '_root', return_value=Path(temp)),
               patch.object(season_recap, '_roles_by_position', return_value={25: 'ATT', 14: 'MID'})):
             for _ in range(3):
-                season_recap.collect_season('test-ouid', '202701', client)
-            days = season_recap._days('test-ouid', '202701')
+                season_recap.collect_month('test-ouid', '2026-12', client)
+            days = season_recap._days('test-ouid', '2026-12')
         self.assertEqual([day for day, _ in days], ['2026-12-24', '2026-12-25'])
         result = fold_days([row for _, row in days])
         self.assertEqual(result['matches'], 2)
@@ -57,8 +60,8 @@ class SeasonRecapTest(unittest.TestCase):
         client.fetch_match_details.side_effect = lambda ids: [records[key] for key in ids]
         with (TemporaryDirectory() as temp, patch.object(season_recap, '_root', return_value=Path(temp)),
               patch.object(season_recap, '_roles_by_position', return_value={25: 'ATT'})):
-            season_recap.collect_season('test-ouid', '202606', client)
-            [(day, stats)] = season_recap._days('test-ouid', '202606')
+            season_recap.collect_month('test-ouid', '2026-12', client)
+            [(day, stats)] = season_recap._days('test-ouid', '2026-12')
         self.assertEqual(day, '2026-12-13')
         self.assertEqual(stats['matches'], 40)
         self.assertEqual([call.kwargs['offset'] for call in client.fetch_match_id_page.call_args_list], [0, 32])
@@ -87,16 +90,6 @@ class SeasonRecapTest(unittest.TestCase):
         self.assertEqual(result['streak'][2], 2)
         self.assertEqual([tier for _, tier in result['tier_events']], [1000, 900])
 
-    def test_recap_entry_is_available_only_after_a_nonempty_season_is_finalized(self):
-        with TemporaryDirectory() as temp, patch.object(season_recap, '_root', return_value=Path(temp)):
-            recap = blank_summary()
-            recap['matches'] = 1
-            season_recap._store_days('test-ouid', '202606', {'2026-12-13': recap}, False, 'head')
-            self.assertFalse(season_recap.recap_available('test-ouid'))
-            season_recap._store_days('test-ouid', '202606', {}, True, 'head')
-            self.assertTrue(season_recap.recap_available('test-ouid'))
-            self.assertFalse(season_recap.recap_available('another-ouid'))
-
     def test_successful_direct_search_registers_automatically(self):
         from app.main import users_search
         from app.models import UserSearchResponse
@@ -108,37 +101,84 @@ class SeasonRecapTest(unittest.TestCase):
             self.assertEqual(users_search(request, user.nickname), user)
         register.assert_called_once_with(user.ouid, user.nickname)
 
-    def test_each_observed_rollover_finalizes_only_previous_seasons(self):
+    def test_month_window_handles_year_and_leap_month_boundaries(self):
+        for stamp, expected in [
+            ('2026-12-27T23:59:59+09:00', None),
+            ('2026-12-28T00:00:00+09:00', '2026-12'),
+            ('2027-01-02T23:59:59+09:00', '2026-12'),
+            ('2027-01-03T00:00:00+09:00', None),
+            ('2028-02-29T12:00:00+09:00', '2028-02'),
+        ]:
+            self.assertEqual(recap_month(datetime.fromisoformat(stamp)), expected)
+        self.assertEqual(month_bounds('2028-02')[1].isoformat(), '2028-03-01')
+        self.assertEqual(month_expiry('2026-12').isoformat(), '2027-01-03T00:00:00+09:00')
+        self.assertFalse(month_finished('2026-12', datetime(2027, 1, 1, 1, 59, tzinfo=KST)))
+        self.assertTrue(month_finished('2026-12', datetime(2027, 1, 1, 2, tzinfo=KST)))
+
+    def test_month_collection_reuses_persisted_early_days_when_api_window_moves(self):
+        early = blank_summary()
+        early['matches'] = 2
+        later = match('later', '2026-12-31T14:00:00', '202701', '승')
+        next_month = match('next', '2026-12-31T15:00:00', '202701', '패')
+        client = Mock()
+        client.fetch_match_id_page.return_value = ['next', 'later']
+        client.fetch_match_details.return_value = [next_month, later]
+        with (TemporaryDirectory() as temp, patch.object(season_recap, '_root', return_value=Path(temp)),
+              patch.object(season_recap, '_roles_by_position', return_value={25: 'ATT'})):
+            season_recap._store_days('test-ouid', '2026-12', {'2026-12-01': early}, 'early')
+            season_recap.collect_month('test-ouid', '2026-12', client)
+            days = season_recap._days('test-ouid', '2026-12')
+        self.assertEqual([day for day, _ in days], ['2026-12-01', '2026-12-31'])
+        self.assertEqual(sum(stats['matches'] for _, stats in days), 3)
+
+    def test_availability_and_collection_are_closed_outside_the_monthly_window(self):
+        with (patch.object(season_recap_store, 'recap_month', return_value=None),
+              patch.object(season_recap_store._CACHE, 'run_script') as redis):
+            self.assertFalse(season_recap_store.available('test-ouid'))
+            self.assertEqual(season_recap_store.reports('test-ouid'), [])
+            self.assertEqual(season_recap_store.claim('2026-12')['accounts'], [])
+        redis.assert_not_called()
+
+    def test_month_totals_only_include_the_first_through_last_calendar_day(self):
+        summary = blank_summary()
+        summary['matches'] = 1
         with TemporaryDirectory() as temp, patch.object(season_recap, '_root', return_value=Path(temp)):
-            def collect(ouid, season, client, *, finished=False, progress=None):
-                recap = blank_summary()
-                recap['matches'] = 1
-                season_recap._store_days(ouid, season, {season: recap}, finished, 'head')
+            season_recap._store_days('test-ouid', '2026-12', {
+                day: summary for day in ('2026-11-30', '2026-12-01', '2026-12-31', '2027-01-01')
+            }, 'head')
+            days = season_recap._days('test-ouid', '2026-12')
+        self.assertEqual([day for day, _ in days], ['2026-12-01', '2026-12-31'])
+        self.assertEqual(fold_days([stats for _, stats in days])['matches'], 2)
 
-            with (patch.object(season_recap, 'collect_season', side_effect=collect),
-                  patch.object(season_recap, 'NexonOpenApiClient')):
-                ids = ('202606', '202701', '202702')
-                for season in ids:
-                    season_recap.sync_account('test-ouid', season)
-                    with season_recap._db() as db:
-                        finished = [row[0] for row in db.execute('SELECT season FROM sync WHERE finished=1 ORDER BY season')]
-                    self.assertEqual(finished, [older for older in ids if older < season])
-
-    def test_publication_rejects_current_and_accepts_finished_seasons(self):
-        finished = {'season': '202606', 'finished': True, 'current': False, 'matches': 3,
-                    'checked': datetime.now(timezone.utc).isoformat()}
-        payload = {'ouid': 'test-ouid', 'active': '202701', 'reports': [finished]}
-        with patch.object(season_recap_store._CACHE, 'run_script', return_value=1) as redis:
-            for invalid in ({'season': '202701'}, {'finished': False}, {'current': True}, {'matches': 0}):
+    def test_publication_accepts_interim_month_and_rejects_season_and_wrong_month(self):
+        at = datetime(2026, 12, 28, 12, tzinfo=KST)
+        report = {'season': '2026-12', 'finished': False, 'current': True,
+                  'matches': 3, 'checked': at.isoformat()}
+        payload = {'ouid': 'test-ouid', 'active': '2026-12', 'reports': [report]}
+        with (patch.object(season_recap_store, 'recap_month', return_value='2026-12'),
+              patch.object(season_recap_store.time, 'time', return_value=at.timestamp()),
+              patch.object(season_recap_store._CACHE, 'run_script', return_value=1) as redis):
+            for invalid in ({'season': '202606'}, {'season': '2026-11'}, {'matches': 0},
+                            {'finished': True, 'current': False}):
                 with self.assertRaises(ValueError):
-                    season_recap_store.publish({**payload, 'reports': [{**finished, **invalid}]})
+                    season_recap_store.publish({**payload, 'reports': [{**report, **invalid}]})
             redis.assert_not_called()
             season_recap_store.publish(payload)
-            redis.assert_called_once()
+            self.assertEqual(json.loads(redis.call_args.args[-1]), [report])
+            self.assertEqual(redis.call_args.args[-2], int(month_expiry('2026-12').timestamp() - at.timestamp()))
 
-    def test_first_collection_after_rollover_also_checks_the_previous_season(self):
-        with (TemporaryDirectory() as temp, patch.object(season_recap, '_root', return_value=Path(temp)),
-              patch.object(season_recap, 'collect_season') as collect, patch.object(season_recap, 'NexonOpenApiClient')):
-            season_recap.sync_account('test-ouid', '202701', previous='202606')
-        self.assertEqual([(call.args[1], call.kwargs.get('finished', False)) for call in collect.call_args_list],
-                         [('202606', True), ('202701', False)])
+    def test_polling_returns_ready_empty_and_closed_states_without_resolving_user_again(self):
+        state = {'ouid': 'test-ouid', 'nickname': '테스트구단', 'month': '2026-12', 'created': 100}
+        report = {'season': '2026-12', 'matches': 3}
+        with (patch.object(season_recap_store, 'recap_month', return_value='2026-12'),
+              patch.object(season_recap_store.time, 'time', return_value=101),
+              patch.object(season_recap_store._CACHE, 'get_json') as cache):
+            cache.side_effect = [state, [report]]
+            self.assertEqual(season_recap_store.report_job('job')['status'], 'ready')
+            cache.side_effect = [state, [], []]
+            self.assertEqual(season_recap_store.report_job('job')['status'], 'failed')
+            cache.side_effect = [state, None, None]
+            self.assertEqual(season_recap_store.report_job('job')['status'], 'collecting')
+        with (patch.object(season_recap_store, 'recap_month', return_value=None),
+              patch.object(season_recap_store._CACHE, 'get_json', return_value=state)):
+            self.assertIsNone(season_recap_store.report_job('job'))

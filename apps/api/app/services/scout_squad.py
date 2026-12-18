@@ -214,6 +214,9 @@ def _option_pools(rows: list, slots: tuple[str, ...], settings: dict, evidence: 
             base = max((positions[role] for role in roles if role in positions), default=0)
             if not base:
                 continue
+            if (settings.get('two_foot_strikers') and slot in ('ST', 'LS', 'RS', 'CF')
+                    and min(feet.get('left_foot') or 0, feet.get('right_foot') or 0) < 5):
+                continue
             intrinsic, additional, matched = _trait_setup(known_traits, slot, style, rules.get(slot, {}))
             dual = len(intrinsic) + int(additional is not None) >= 2
             if slot in _REQUIRED_DUAL and not dual:
@@ -472,8 +475,8 @@ def _requested_positions_note(pools: dict[str, list[Option]], settings: dict, pr
             f'아래 카드만 합산하면 {format_bp(best.bp)}예요.\n' + '\n'.join(items))
 
 
-def build_squad(settings: dict) -> tuple[dict | None, str]:
-    if not (catalog := lineup_catalog()):
+def build_squad(settings: dict, *, catalog: tuple | None = None) -> tuple[dict | None, str]:
+    if not (catalog := catalog or lineup_catalog()):
         return None, '시세 데이터가 갱신 중이에요. 잠시 뒤 “같은 조건으로 다시”라고 물어보세요.'
     active, market = catalog
     evidence = lineup_evidence(active)
@@ -562,3 +565,44 @@ def build_squad(settings: dict) -> tuple[dict | None, str]:
         'checked_at': datetime.fromtimestamp(min(o.checked_at for o in chosen.options), timezone.utc).isoformat(),
         'min_grade': settings['min_grade'], 'max_grade': settings['max_grade'],
     }, ''
+
+
+def recommend_team_squad(settings: dict, teams: list[dict]) -> tuple[dict | None, str]:
+    if not (catalog := lineup_catalog()):
+        return None, '시세 데이터를 갱신하고 있어요. 잠시 후 같은 조건으로 다시 요청해주세요.'
+    active, rows = catalog
+    names = {team['id']: team['name'] for team in teams}
+    grouped = defaultdict(list)
+    for row in rows:
+        for team in set(row[7]) & names.keys():
+            grouped[team].append(row)
+    slots = tuple(slot for line in FORMATIONS[settings['formation']] for slot in line) + ('GK',)
+    ranked = []
+    for team, members in grouped.items():
+        candidates = {slot: {} for slot in slots}
+        for row in members:
+            prices = [int(row[6].get(str(grade), 0)) for grade in range(settings['min_grade'], settings['max_grade'] + 1)]
+            price = min((bp for bp in prices if bp > 0), default=0)
+            if not price or price * 3 > settings['budget'] or not is_recruitable_card(row[0]):
+                continue
+            for slot in slots:
+                if (settings.get('two_foot_strikers') and slot in ('ST', 'LS', 'RS', 'CF')
+                        and min(row[4].get('left_foot') or 0, row[4].get('right_foot') or 0) < 5):
+                    continue
+                ovr = max((row[5].get(role, 0) for role in _REGISTERED.get(slot, (slot,))), default=0)
+                if ovr and (slot not in _REQUIRED_DUAL or _OUTFIELD_NEW_TRAITS.intersection(row[8])):
+                    player = row[0] % 1_000_000
+                    old = candidates[slot].get(player, (0, settings['budget']))
+                    candidates[slot][player] = max(old[0], ovr), min(old[1], price)
+        if not all(candidates.values()) or len(set().union(*(pool.keys() for pool in candidates.values()))) < 11:
+            continue
+        if sum(min(price for _, price in pool.values()) for pool in candidates.values()) > settings['budget']:
+            continue
+        score = sum(sum(nlargest(3, (ovr for ovr, _ in pool.values()))) / min(3, len(pool)) for pool in candidates.values())
+        ranked.append((score, team))
+    for _, team in nlargest(6, ranked):
+        selected = {**settings, 'team': names[team], 'color_id': team}
+        board, _ = build_squad(selected, catalog=(active, grouped[team]))
+        if board:
+            return board, ''
+    return None, '비교한 소속 팀에서 예산·급여·요청 조건을 만족하는 선발 11명을 찾지 못했어요. 원하는 팀을 정하면 해당 팀에서 더 자세히 찾아볼 수 있어요.'

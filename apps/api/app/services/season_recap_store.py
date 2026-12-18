@@ -1,38 +1,35 @@
-"""Shared queue and read-only season reports for the hosted API."""
+"""Monthly recap queue and read-only reports for the hosted API."""
 import json
 import os
 import re
 import time
 from datetime import datetime
+from uuid import uuid4
 
 from app.services.cache import CacheClient
+from app.services.recap_period import month_expiry, month_finished, recap_month
 
 _CACHE = CacheClient()
 _LEGACY_QUEUE = 'season-recap:v1:queue'
 _QUEUE = 'season-recap:v2:queue'
 _LEASES = 'season-recap:v1:leases'
-_ROLLOVER = 'season-recap:v1:rollover'
-_INTERVAL = 14 * 86400
-_RETENTION = 180 * 86400
+_ROLLOVER = 'monthly-recap:v1:rollover'
+_INTERVAL = 3600
 MAX_PUBLICATION_BYTES = 256 * 1024
-_SEASON = re.compile(r'20\d{2}(?:0[1-9]|1\d)')
+_MONTH = re.compile(r'20\d{2}-(?:0[1-9]|1[0-2])')
 _OUID = re.compile(r'[a-zA-Z0-9_-]{8,128}')
 
 _CLAIM = """
 local now = tonumber(ARGV[1])
 local interval = tonumber(ARGV[2])
-local season = ARGV[3]
+local month = ARGV[3]
 local active = redis.call('HGET', KEYS[3], 'active')
-local previous = redis.call('HGET', KEYS[3], 'previous') or ''
 local rollover = tonumber(redis.call('HGET', KEYS[3], 'started')) or 0
-if not active then
-  redis.call('HSET', KEYS[3], 'active', season)
-elseif season > active then
-  previous = active
+if not active or month > active then
   rollover = now
-  redis.call('HSET', KEYS[3], 'active', season, 'previous', previous, 'started', rollover)
-elseif season < active then
-  return {'', {}}
+  redis.call('HSET', KEYS[3], 'active', month, 'started', rollover)
+elseif month < active then
+  return {}
 end
 local due = math.max(now - interval, rollover - 1)
 local existing = redis.call('ZPOPMIN', KEYS[4], 12)
@@ -49,8 +46,7 @@ for _, id in ipairs(accounts) do
     if #claimed == 12 then break end
   end
 end
-if rollover <= now - interval then previous = '' end
-return {previous, claimed}
+return claimed
 """
 
 _PUBLISH = """
@@ -60,6 +56,8 @@ end
 local ttl = tonumber(ARGV[4])
 if ttl > 0 then
   redis.call('SET', KEYS[2], ARGV[5], 'EX', ttl)
+else
+  redis.call('DEL', KEYS[2])
 end
 redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
 redis.call('ZREM', KEYS[3], ARGV[1])
@@ -76,7 +74,7 @@ def enabled() -> bool:
 
 
 def _report_key(ouid: str) -> str:
-    return f'season-recap:v1:reports:{ouid}'
+    return f'monthly-recap:v1:reports:{ouid}'
 
 
 def register(ouid: str) -> None:
@@ -85,26 +83,52 @@ def register(ouid: str) -> None:
 
 
 def claim(active: str) -> dict:
-    if not _SEASON.fullmatch(active):
-        raise ValueError('Invalid active season')
+    if not _MONTH.fullmatch(active):
+        raise ValueError('Invalid recap month')
+    if active != recap_month():
+        return {'previous': None, 'accounts': []}
     # Queue scores record the last successful collection; new clubs are due immediately.
     result = _CACHE.run_script(_CLAIM, [_QUEUE, _LEASES, _ROLLOVER, _LEGACY_QUEUE], int(time.time()), _INTERVAL, active)
     if result is None:
         raise RuntimeError('Season recap queue unavailable')
-    previous, accounts = result
-    return {'previous': previous or None, 'accounts': accounts}
+    return {'accounts': result}
 
 
 def available(ouid: str) -> bool:
-    return _OUID.fullmatch(ouid) is not None and _CACHE.run_script(
-        "return redis.call('EXISTS', KEYS[1])", [_report_key(ouid)],
-    ) == 1
+    return recap_month() is not None and _OUID.fullmatch(ouid) is not None
 
 
 def reports(ouid: str) -> list[dict]:
-    if not _OUID.fullmatch(ouid):
+    month = recap_month()
+    if month is None or not _OUID.fullmatch(ouid):
         return []
-    return _CACHE.get_json(_report_key(ouid)) or []
+    return [report for report in (_CACHE.get_json(_report_key(ouid)) or []) if report.get('season') == month]
+
+
+def request_report(ouid: str, nickname: str) -> str:
+    month = recap_month()
+    if month is None or not _OUID.fullmatch(ouid):
+        raise ValueError('Monthly recap is closed')
+    queued = _CACHE.run_script("return redis.call('ZADD', KEYS[1], 0, ARGV[1])", [_QUEUE], ouid)
+    if queued is None:
+        raise RuntimeError('Monthly recap queue unavailable')
+    key = uuid4().hex
+    value = {'ouid': ouid, 'nickname': nickname, 'month': month, 'created': time.time()}
+    _CACHE.set_json(f'monthly-recap:v1:job:{key}', value, ttl_sec=1800)
+    return key
+
+
+def report_job(key: str) -> dict | None:
+    state = _CACHE.get_json(f'monthly-recap:v1:job:{key}')
+    if not state or state.get('month') != recap_month():
+        return None
+    if data := reports(state['ouid']):
+        return {'status': 'ready', 'collected': data[0]['matches'], 'nickname': state['nickname'], 'reports': data}
+    if _CACHE.get_json(_report_key(state['ouid'])) == []:
+        return {'status': 'failed', 'message': '이번 달 공식경기 1대1 기록이 없어요.'}
+    if time.time() - state['created'] > 600:
+        return {'status': 'failed', 'message': '결산 준비에 시간이 걸리고 있어요. 잠시 후 다시 열어주세요.'}
+    return {'status': 'collecting', 'collected': 0}
 
 
 def publish(payload: dict) -> None:
@@ -112,24 +136,24 @@ def publish(payload: dict) -> None:
         raise ValueError('Invalid recap publication')
     ouid, active, summary = (payload.get(key) for key in ('ouid', 'active', 'reports'))
     if (not isinstance(ouid, str) or not _OUID.fullmatch(ouid) or
-            not isinstance(active, str) or not _SEASON.fullmatch(active) or
-            not isinstance(summary, list) or len(summary) > 3):
+            not isinstance(active, str) or not _MONTH.fullmatch(active) or active != recap_month() or
+            not isinstance(summary, list) or len(summary) > 1):
         raise ValueError('Invalid recap publication')
     now = int(time.time())
-    expires = now
+    expires = int(month_expiry(active).timestamp())
     visible = []
     for report in summary:
-        if (not isinstance(report, dict) or report.get('finished') is not True or report.get('current') is not False or
-                not isinstance(report.get('season'), str) or not _SEASON.fullmatch(report['season']) or
-                report['season'] >= active or type(report.get('matches')) is not int or report['matches'] <= 0):
-            raise ValueError('Report is not from a completed season')
+        if (not isinstance(report, dict) or report.get('season') != active or
+                type(report.get('finished')) is not bool or report.get('current') is not (not report['finished']) or
+                type(report.get('matches')) is not int or report['matches'] <= 0):
+            raise ValueError('Invalid monthly report')
         checked = report.get('checked')
         if not isinstance(checked, str):
             raise ValueError('Invalid report timestamp')
-        expiry = min(now, int(datetime.fromisoformat(checked).timestamp())) + _RETENTION
-        if expiry > now:
-            visible.append(report)
-            expires = max(expires, expiry)
+        checked_at = datetime.fromisoformat(checked)
+        if checked_at.tzinfo is None or checked_at.timestamp() > now + 60 or report['finished'] != month_finished(active, checked_at):
+            raise ValueError('Invalid monthly report timestamp')
+        visible.append(report)
     value = json.dumps(visible, ensure_ascii=False, separators=(',', ':'))
     answer = _CACHE.run_script(_PUBLISH, [_QUEUE, _report_key(ouid), _LEASES, _ROLLOVER],
                                ouid, active, now, expires - now, value)

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { FCoachLogo } from "../../components/FCoachLogo";
 import { requestApi } from "../../lib/apiClient";
-import { drawRecapSlide, loadRecapArt, recapFollowLabels, recapSlides, seasonLabel, type Recap, type RecapArt } from "../../lib/seasonRecapImage";
+import { drawRecapSlide, loadRecapArt, recapFollowLabels, recapSlides, monthLabel, type Recap, type RecapArt } from "../../lib/seasonRecapImage";
 import { SCREEN_PATHS, type ANALYSIS_SCREENS } from "../../lib/uiConstants";
 import styles from "./SeasonRecap.module.css";
 
@@ -164,7 +164,7 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
   if (!club) return <main className={styles.page}><div className={styles.shell}>
     <FCoachLogo onNavigate={() => window.location.assign("/search")} />
     <section className={styles.waiting}>
-      <h1>시즌결산</h1><p>구단을 조회하고 경기 분석 화면에서 시즌결산을 열어보세요.</p>
+      <h1>월말 결산</h1><p>구단을 조회하고 경기 분석 화면에서 월말 결산을 열어보세요.</p>
       <a className={styles.primary} href="/search">경기 검색으로 이동</a>
     </section>
   </div></main>;
@@ -185,17 +185,18 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
         }}><span aria-hidden="true">‹</span> 경기 분석으로</a>
       </header>
       {error && <section className={styles.waiting}>
-        <h1>시즌결산</h1><p role="alert">{error}</p>
+        <h1>월말 결산</h1><p role="alert">{error}</p>
         <button type="button" className={styles.primary} onClick={() => { setError(""); setProgress(0); setAttempt(value => value + 1); }}>다시 시도</button>
       </section>}
       {!error && !report && <section className={styles.waiting} aria-live="polite">
-        <h1>{club} 시즌결산</h1>
+        <h1>{club} 월말 결산</h1>
         <p className={styles.status}><span aria-hidden="true" />공식경기 기록 확인 중{progress > 0 && " · " + progress.toLocaleString("ko-KR") + "경기"}</p>
       </section>}
-      {report && slide && <section className={styles.deck} aria-label="시즌결산 결과">
-        {(result?.reports?.length ?? 0) > 1 && <label className={styles.seasonSelect}>시즌
+      {report?.partial_coverage && <p role="status">늦게 조회해 월초 일부 기록이 빠졌을 수 있어요.</p>}
+      {report && slide && <section className={styles.deck} aria-label="월말 결산 결과">
+        {(result?.reports?.length ?? 0) > 1 && <label className={styles.seasonSelect}>월
           <select value={season} onChange={event => { setSeason(Number(event.target.value)); setEnded(false); setIndex(0); }}>
-            {result?.reports?.map((item, i) => <option key={item.season} value={i}>{seasonLabel(item.season)}</option>)}
+            {result?.reports?.map((item, i) => <option key={item.season} value={i}>{monthLabel(item.season)}</option>)}
           </select>
         </label>}
         <nav className={styles.tabs} aria-label="결산 부문">

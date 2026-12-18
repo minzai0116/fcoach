@@ -14,7 +14,7 @@ from app.services.scout_card_compare import _PLAYER_ALIASES, _card_grade, _seaso
 from app.services.scout_group_compare import _names
 from app.services.scout_notices import normalized
 from app.services.scout_squad import (FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, Option, _REGISTERED, _style_evidence,
-                                     build_squad, lineup_player, squad_slot_options, squad_trait_summary)
+                                     build_squad, lineup_player, recommend_team_squad, squad_slot_options, squad_trait_summary)
 from app.services.scout_team_names import is_common_team_name, mentions_common_team, team_mentions
 from app.services.squad_evidence import LINEUP_SOURCE, MARKET_SOURCE, MOMENT_SOURCE, RANKER_SOURCE, TRAIT_SOURCE
 
@@ -23,7 +23,7 @@ _FORMATION = re.compile(r'(?<!\d)([1-5](?:[ -]?[1-5]){1,4})(?!\d|\s*(?:조|억|�
 _SQUAD = re.compile(r'팀갈|선발\s*11|11\s*명|풀\s*스쿼드|전체\s*(?:팀|스쿼드)|'
                     r'(?:스쿼드|팀)(?:을|를)?\s*(?:새로\s*)?(?:짜(?:줘|주|줄|달)|맞춰(?:줘|주|줄)|추천|구성(?:해|해줘))')
 _STYLES = {
-    'runs': r'침투|역습|뒷공간', 'cross': r'크로스|뚝배기|헤딩', 'possession': r'짧은패스|티키타카|점유|연계위주',
+    'runs': r'침투|역습|뒷공간', 'cross': r'크로스|뚝배기|헤딩', 'possession': r'짧은패스|티키타카|점유|연계(?:위주|좋|중심|가좋)',
     'press': r'압박|수비위주|수비우선', 'balanced': r'밸런스|균형',
 }
 _SALARY = re.compile(r'(?:총\s*)?급여\s*(?:합계?|한도|상한)?\s*([1-9]\d{0,2})(?!\d)', re.I)
@@ -32,6 +32,7 @@ _POSITION_PIN = re.compile(r'(?<![a-z])([a-z]{2,3})(?:자리)?(?:에|로)\s*(?![
 _PIN = re.compile(r'(?:고정\s*(?:해제|취소)|고정|그대로\s*(?:써|두|유지)|꼭\s*(?:써|넣))')
 _PIN_LIST = re.compile(r'[,+·;]|(?:이랑|랑|하고|와|과)\s+')
 _NO_COLOR = re.compile(r'팀컬러(?:는|도)?(?:상관없|자유|무관)|소속상관없')
+_AUTO_COLOR = re.compile(r'팀컬러(?:는|를)?(?:너가|네가|알아서)?추천|(?:추천|아무)팀(?:으로)?')
 _NARROW = re.compile(r'공격진|전방|공격수\s*추천|전술|걸리는|훈련코치|보강|업글|시세|패치|비교|\bvs\b', re.I)
 _EDIT = re.compile(r'같은조건|다시|바꿔|변경|고정|포메이션|(?:이하|까지)(?:로)?|(?:위주|우선|중심)(?:로)?')
 _PERSONAL = re.compile(r'내(?:경기|플레이|스타일)|내기록')
@@ -171,13 +172,16 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         settings, board, error = _toggle_slot(previous, slot_change[1].upper(), bool(slot_change[2]))
         state = {'settings': settings, 'board': board or previous.get('board')}
         return {'answer': error, **({'squad': board} if board else {})}, state, 'clarification' if error else 'answered'
-    full = bool(_SQUAD.search(message))
-    explicit_squad = re.search(r'스쿼드|팀갈|선발\s*11|11\s*명', message)
+    text = normalized(message)
+    formation, budget = _formation(message), parse_budget(message)
+    full = bool(_SQUAD.search(message) or formation and re.search(r'짜\s*줘|맞춰\s*줘', message)
+                and not re.search(r'공격진|전방', text))
+    explicit_squad = re.search(r'스쿼드|팀갈|선발\s*11|11\s*명|팀(?:을)?\s*짜', message) or (
+        formation and re.search(r'짜\s*줘|맞춰\s*줘', message) and not re.search(r'공격진|전방', text)) or (
+        previous and (_AUTO_COLOR.search(text) or _NO_COLOR.search(text)))
     if (_NARROW.search(message) and not (full and explicit_squad and re.search(r'공격진|전방', message))
             or team_color_question(message) and not explicit_squad):
         return None
-    text = normalized(message)
-    formation, budget = _formation(message), parse_budget(message)
     known_team = mentions_common_team(message)
     named = {}
     if formation and budget and not known_team and re.search(r'[가-힣a-z]{2}', message, re.I):
@@ -190,9 +194,14 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
     salary = _SALARY.search(message)
     pinned = _PIN.search(message)
     grade_range, all_grade = _GRADE_RANGE.search(message), _ALL_GRADE.search(message)
+    team_choice = re.sub(r'^(?:그럼|그러면|음)?(?:일단)?', '', text)
+    team_choice = re.sub(r'(?:이라고|라고|잖아|자나|(?:으)?로할까|할까|할가)?[.!?]*$', '', team_choice)
+    team_only = known_team and is_common_team_name(team_choice)
+    retry = previous and re.fullmatch(r'(?:다시|없어|추천해줘|다시추천해줘|다시한번)[.!?]*', text)
     if not full and not bare_squad and not (known_team and budget and (formation or re.search(r'짜\s*줘|맞춰\s*줘', message))) and not (
-            previous and (pinned or salary or _NO_COLOR.search(text) or _PERSONAL.search(text) or
+            previous and (pinned or salary or team_only or retry or _AUTO_COLOR.search(text) or _NO_COLOR.search(text) or _PERSONAL.search(text) or
                           grade_range or all_grade or
+                          re.fullmatch(r'(?:총|예산)?\d+(?:\.\d+)?(?:억|조)(?:이하|미만)?(?:으로|로)?[.!?]*', text) or
                           _EDIT.search(text) and (formation or budget or style or known_team or requested or '같은조건' in text) or
                           not previous.get('board') and (budget or formation or known_team))):
         return None
@@ -223,8 +232,13 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
             return reply('경기 기록에서 비교할 플레이스타일을 확인하지 못했어요. 침투, 크로스, 짧은 패스, 압박 중 하나를 알려주세요.')
     if style:
         settings['style'] = style
+    if re.search(r'양발(?:톱|스트라이커|공격수)|(?:톱|스트라이커|공격수)(?:는|가|모두)?양발', text):
+        settings['two_foot_strikers'] = True
     if _NO_COLOR.search(text):
         settings.update(team='팀컬러 자유', color_id=None)
+        settings.pop('auto_team', None)
+    elif _AUTO_COLOR.search(text):
+        settings.update(team='추천 팀', color_id=None, auto_team=True)
     elif known_team or full or formation and budget:
         colors = named or {color['id']: color for color, _ in team_mentions(message, affiliation_colors())}
         if len(colors) > 1:
@@ -232,6 +246,7 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         if colors:
             color = next(iter(colors.values()))
             settings.update(team=color['name'], color_id=color['id'])
+            settings.pop('auto_team', None)
     if re.search(r'현역|특성팀컬러', text):
         return reply('전체 스쿼드는 클럽·국가 소속 팀컬러의 선수 자격을 기준으로 구성해요. 현역 특성 팀컬러가 중요하면 원하는 소속 팀컬러를 먼저 알려주세요.')
     if pinned:
@@ -247,6 +262,8 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         if not 8 <= low <= high <= 11:
             return reply('전원 강화 조건과 범위는 8~11강에서 지정할 수 있어요.')
         settings.update(min_grade=low, max_grade=high)
+    if 'budget' in settings and 'team' not in settings:
+        settings.update(team='추천 팀', color_id=None, auto_team=True)
     assumed_formation = 'budget' in settings and 'team' in settings and 'formation' not in settings
     if assumed_formation:
         settings['formation'] = '4-2-2-2'
@@ -277,9 +294,11 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         return reply('고정 카드의 강화가 전원 강화 조건과 달라요. 고정을 해제하거나 전원 강화 조건을 바꿔주세요.')
     if restricted := [pin['name'] for pin in settings['pins'] if pin.get('sp_id') and is_bound_moment(pin['sp_id'])]:
         return reply(f"{', '.join(restricted)} 카드의 시즌은 거래 제한 모먼트예요. 구매 예산 스쿼드에는 거래 가능한 시즌을 지정해 주세요.")
-    board, error = build_squad(settings)
+    board, error = (recommend_team_squad(settings, affiliation_colors()) if settings.get('auto_team') else build_squad(settings))
     if not board:
         return reply(error, 'no_result')
+    settings.update(team=board['team'], color_id=board['color_id'])
+    settings.pop('auto_team', None)
     pinned_cards = {card['sp_id'] % 1_000_000: card for row in board['rows'] for card in row if card['locked']}
     settings['pins'] = [{**pin, 'sp_id': pinned_cards[pin['player']]['sp_id'], 'grade': pinned_cards[pin['player']]['grade']}
                         for pin in settings['pins']]

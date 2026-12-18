@@ -24,7 +24,7 @@ from app.services.scout_inference import CoachUnavailable, infer, model_name, re
 from app.services.scout_language import normalize_question
 from app.services.scout_lineup import describe_lineup, lineup_question, parse_formation
 from app.services.scout_notices import gameplay_announcement, mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
-from app.services.scout_game_guide import guide_answer
+from app.services.scout_game_guide import guide_answer, guide_followup, training_guide_topic
 from app.services.scout_group_compare import (Candidate, compare_groups, current_pair_request, extra_candidate, fixed_pair_request,
                                              followup_style, request_groups, saved_groups)
 from app.services.scout_player_questions import (card_market_answer, card_role_answer, market_watch, market_watch_answer,
@@ -385,6 +385,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         observation.intent = 'shop'
         return {**base, **coupon}
     session = {} if new_topic else _load(conversation_key)
+    message = guide_followup(message, session.get('guide_topic'))
     if (reward_question := session.get('shop', {}).get('reward_question')) and re.fullmatch(
             r'(?:SSS|SS|S|A|B)\s*(?:보상|등급)?[.!?]?', message, re.I):
         message = f'{reward_question} {message}'
@@ -437,7 +438,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if card := card_role_answer(message):
         observation.intent = 'card_compare'
         return {**base, **card}
-    if fit := fit_reply(message, session.get('fit_preferences')):
+    explicit_squad = re.search(r'짜\s*(?:줘|달|주)|맞춰\s*줘|스쿼드\s*구성|선발\s*11|11\s*명', message)
+    if not explicit_squad and (fit := fit_reply(message, session.get('fit_preferences'))):
         result, state = fit
         observation.intent = 'attack_compare' if state.get('teams_mode') else 'attacker'
         return {**base, **result, 'conversation': _store({'fit_preferences': state})}
@@ -473,7 +475,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     training = training_request(message, None)
     if not training and (guide := guide_answer(message)):
         observation.intent = 'game_guide'
-        return {**base, **guide}
+        topic = training_guide_topic(message)
+        return {**base, **guide, **({'conversation': _store({'guide_topic': topic})} if topic else {})}
     if formation_comparison := compare_formations(message):
         observation.intent = 'tactics'
         return {**base, 'answer': formation_comparison}
@@ -531,6 +534,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**base, **positional}
     previous_training = session.get('training_coach')
     previous_attacker = session.get('attacker_settings')
+    if not previous_attacker and (built := session.get('squad_builder', {}).get('settings')):
+        previous_attacker = {'budget': built.get('budget'), 'color_ids': [built['color_id']] if built.get('color_id') else [],
+                             'grade': built['min_grade'], 'max_grade': built['max_grade']}
     standalone = _clear_intent(message, 0) if not training else None
     if previous_attacker and standalone is None and re.fullmatch(r'(?:이런|이거|그런|그거)(?:거|것)?(?:도)?(?:해주나|해줘|되나|돼|가능해)(?:요)?', normalized(message)):
         observation.intent = 'attacker'
@@ -568,7 +574,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     clear_intent = linked_candidate or followup or standalone
     follow_attacker = previous_attacker is not None and (
         standalone is None and (attacker_followup(message) or previous_attacker.get('single_class') and class_followup(message))
-        or standalone == 'attacker' and personal_request(message))
+        or standalone == 'attacker')
     if follow_attacker and not linked_candidate:
         clear_intent = 'attacker'
     observation.intent = clear_intent or 'other'
