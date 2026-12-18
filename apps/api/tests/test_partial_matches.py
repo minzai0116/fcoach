@@ -109,3 +109,34 @@ class PartialMatchTest(unittest.TestCase):
         self.assertEqual(result['opponent_comparison']['matches'], 11)
         self.assertEqual(result['match_trends']['point_count'], 11)
         self.assertEqual(find(result['comparison_metrics']['all'], 'passing:overall')['matches'], 11)
+
+    @patch('app.services.ranker_benchmark.get_ranker_benchmark', return_value={'status': 'unavailable'})
+    @patch('app.services.analysis._spid_name_map', return_value={12345: '첫 선수', 23456: '둘째 선수'})
+    @patch('app.services.analysis._position_name_map', return_value=POSITIONS)
+    @patch('app.services.analysis._season_meta_map', return_value={})
+    def test_player_performance_uses_separate_recent_windows_and_keeps_played_forfeits(self, *_):
+        first = sample(position=25).player_stats[0]
+        second = sample(sp_id=23456).player_stats[0]
+        link = {'from_sp_id': 23456, 'from_sp_grade': 5, 'to_sp_id': 12345, 'to_sp_grade': 5, 'is_goal': True}
+        official = replace(played(30, end=1), match_type=50, player_stats=[{**first, 'goals': 1}, {**second, 'assists': 1}],
+                           shot_links=[link])
+        earlier_goal = replace(played(29), match_type=50, player_stats=[{**first, 'goals': 2}, second], shot_links=[link])
+        earliest = replace(played(0), match_type=50, player_stats=[{**first, 'goals': 9}])
+        earlier_official = [replace(played(i), match_type=50, player_stats=[first]) for i in range(28, 0, -1)]
+        friendly = replace(played(59), match_type=60, player_stats=[{**first, 'assists': 2}, {**second, 'goals': 4}])
+        recent_friendlies = [replace(played(i), match_type=60) for i in range(58, 30, -1)]
+        rows = [friendly, *recent_friendlies, official, earlier_goal, *earlier_official, earliest]
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'HABIT_LAB_DB_PATH': str(Path(folder) / 'test.db')}), patch('app.services.analysis.load_recent_modes', return_value=(rows, 0, None, False)):
+            init_db()
+            result = run_analysis('test-ouid', 0, 30)
+        visuals = result['visuals']
+        combined = visuals['player_report']
+        scope = visuals['player_report_official']
+        self.assertEqual((combined['sample_matches'], scope['sample_matches']), (30, 30))
+        self.assertEqual(result['mode_counts']['50'], 1)
+        self.assertEqual((combined['top_scorer']['sp_id'], combined['top_scorer']['goals']), (23456, 4))
+        self.assertEqual((scope['top_scorer']['sp_id'], scope['top_scorer']['goals']), (12345, 3))
+        self.assertEqual((scope['top_assister']['sp_id'], scope['top_assister']['assists']), (23456, 1))
+        self.assertEqual([player['appearances'] for player in scope['players']], [30, 2])
+        self.assertEqual(len(scope['chemistry_pairs']), 1)
+        self.assertEqual(scope['chemistry_pairs'][0]['goal_connection_count'], 2)

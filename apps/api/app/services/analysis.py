@@ -2133,7 +2133,13 @@ def run_analysis(
     update_progress('metrics')
     names = {**(name_index(snapshot['players'], 'sp_id') if snapshot else {}), **metadata['names']}
     metrics = _compute_metrics(selected)
+    official_rows = [row for row in selected if row.match_type == 50]
     visuals = _build_visual_summary(selected, names)
+    if match_type == 0 and len(official_rows) < len(selected):
+        recent_official, _ = select_match_sample([row for row in rows if row.match_type == 50], window_size,
+                                                include_forfeit_wins=include_forfeit_wins,
+                                                include_forfeit_losses=include_forfeit_losses)
+        visuals['player_report_official'] = _player_report_summary(recent_official, names)
     include_forfeits = include_forfeit_wins or include_forfeit_losses
     history = previous_matches(rows, selected, include_forfeits=include_forfeits) if match_type != 0 else []
     coaching = build_position_coaching(
@@ -2169,7 +2175,7 @@ def run_analysis(
         "play_style": diagnose_play_style(selected, metadata['positions']),
         "domain_scores": build_domain_scores(score_metric_groups(selected, current_comparison), benchmark_snapshot,
             scope={'matches': len(selected), 'completed_matches': sum(row.match_end_type == 0 for row in selected),
-                   'official_matches': sum(row.match_type == 50 for row in selected), 'friendly_matches': sum(row.match_type == 60 for row in selected),
+                   'official_matches': len(official_rows), 'friendly_matches': sum(row.match_type == 60 for row in selected),
                    'count_basis': 'completed_only'}),
         "coaching_version": COACHING_VERSION,
         "comparisons": empirical["comparisons"],
@@ -2177,7 +2183,7 @@ def run_analysis(
         "opponent_controller_comparison": opponent_controller_comparison(selected),
         "match_trends": build_match_trends(rows),
         "comparison_metrics": {"all": current_comparison,
-                               "official": metric_catalog([row for row in selected if row.match_type == 50], include_forfeits=include_forfeits)},
+                               "official": metric_catalog(official_rows, include_forfeits=include_forfeits)},
         "mode_counts": {str(mode): sum(row.match_type == mode for row in selected) for mode in (50, 60, 52)},
         "normal_mode_counts": {str(mode): sum(row.match_type == mode and row.match_end_type == 0 for row in selected) for mode in (50, 60, 52)},
         "ouid": ouid,

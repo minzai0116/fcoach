@@ -38,6 +38,7 @@ import type {
   MatchType,
   MatchSampleOptions,
   PlayerChemistryPair,
+  PlayerReport,
   PlayerReportEntry,
   PlayerSortDirection,
   PlayerSortMetric,
@@ -90,6 +91,11 @@ type HabitLabWireframeProps = {
 
 const MATCH_COACH_EXAMPLE = "최근 경기에서 실점이 늘었는지 알려줘.";
 const RECENT_CLUB_KEY = "fcoach-recent-club";
+
+function reportRows(report?: PlayerReport): PlayerReportEntry[] {
+  return Array.isArray(report?.players) ? report.players.map(normalizePlayerEntry)
+    .filter(player => player.sp_id > 0 && player.appearances > 0) : [];
+}
 
 type PlayerSpotlight = {
   title: string;
@@ -650,6 +656,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
   const [actions, setActions] = useState<ActionCard[]>([]);
 
   const appliedTactic: CurrentTactic | null = null;
+  const [playerReportScope, setPlayerReportScope] = useState<"combined" | "official">("combined");
   const [playerSortMetric, setPlayerSortMetric] = useState<PlayerSortMetric>("impact_score");
   const [playerSortDirection, setPlayerSortDirection] = useState<PlayerSortDirection>("desc");
   const togglePlayerSort = (metric: PlayerSortMetric) => {
@@ -747,14 +754,16 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
     }
     return deduped;
   }, [analysis?.recent_matches]);
-  const playerReport = analysis?.visuals?.player_report;
-  const playerRows = useMemo(() => {
-    const raw = playerReport?.players;
-    if (!Array.isArray(raw)) return [] as PlayerReportEntry[];
-    return raw
-      .map(normalizePlayerEntry)
-      .filter((item) => item.sp_id > 0 && item.appearances > 0);
-  }, [playerReport?.players]);
+  const combinedPlayerReport = analysis?.visuals?.player_report;
+  const officialPlayerReport = analysis?.match_type === 0 && combinedPlayerReport
+    ? analysis.visuals?.player_report_official ?? (analysis.mode_counts?.["50"] === combinedPlayerReport.sample_matches
+      ? combinedPlayerReport : undefined)
+    : undefined;
+  const showingOfficial = playerReportScope === "official" && officialPlayerReport !== undefined;
+  const playerReport = showingOfficial ? officialPlayerReport : combinedPlayerReport;
+  const combinedPlayerRows = useMemo(() => reportRows(combinedPlayerReport), [combinedPlayerReport]);
+  const playerRows = useMemo(() => playerReport === combinedPlayerReport ? combinedPlayerRows : reportRows(playerReport),
+    [playerReport, combinedPlayerReport, combinedPlayerRows]);
   const playerSpotlights = useMemo(() => buildPlayerSpotlights(playerRows), [playerRows]);
   const chemistryPairs = useMemo(() => {
     const raw = playerReport?.chemistry_pairs;
@@ -878,6 +887,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
         screen: "search", matchType, windowSize: 30,
         properties: { mode: "quick", source: payload.resolved_user.source },
       });
+      setPlayerReportScope("combined");
       setAnalysis(payload);
       setActions(payload.actions ? toActionCards(payload.actions) : []);
       setNotice(syncNoticeText(payload, "완료: 경기 분석"));
@@ -1213,10 +1223,20 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
               if (!coachFeedId) return;
               setScoutSelection({ feedId: coachFeedId, context, analysisKey: coachAnalysisKey });
               prepareCoachQuestion(message, context);
-            }} reportPlayers={playerRows} renderReport={() => <>
+            }} reportPlayers={combinedPlayerRows} renderReport={() => <>
+          {officialPlayerReport && <div className="player-report-scope">
+            <div className="button-row" role="group" aria-label="선수 성과 경기 범위">
+              <button type="button" className={`btn${showingOfficial ? " secondary" : ""}`} aria-pressed={!showingOfficial}
+                onClick={() => setPlayerReportScope("combined")}>공식·친선 합산</button>
+              <button type="button" className={`btn${showingOfficial ? "" : " secondary"}`} aria-pressed={showingOfficial}
+                onClick={() => setPlayerReportScope("official")}>공식경기만</button>
+            </div>
+            <p role="status">최근 {showingOfficial ? "공식 " : ""}{playerReport?.sample_matches ?? 0}경기</p>
+          </div>}
           {playerRows.length === 0 && (
             <article className="panel">
-              <p className="muted">표시할 선수 성과 기록이 없어요.</p>
+              <p className="muted">{showingOfficial && officialPlayerReport?.sample_matches === 0
+                ? "조회된 공식경기 기록이 없어요." : "표시할 선수 성과 기록이 없어요."}</p>
             </article>
           )}
 

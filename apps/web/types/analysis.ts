@@ -91,6 +91,7 @@ export type VisualSummary = {
   goal_timing_for?: TimingBucket[];
   goal_timing_against?: TimingBucket[];
   player_report?: PlayerReport;
+  player_report_official?: PlayerReport;
   goal_type_for?: GoalTypeBucket[];
   goal_type_note?: string;
 };
