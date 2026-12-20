@@ -202,6 +202,7 @@ class GroupComparisonTest(unittest.TestCase):
             advice = scout_coach.answer(None, None, 'evo 교환으로 추천할만한 선수추천해줘')
             defence = scout_coach.answer(None, None, '센터백', advice['conversation'])
             formation = scout_coach.answer(None, None, '4222, 예산은 무관', advice['conversation'])
+            self.assertIsNone(scout_currency.evo_exchange_advice('40억 레알 4222 스쿼드 짜줘', followup=True))
         self.assertIn('DNA 토큰', advice['answer'])
         self.assertIn('파울로 말디니', defence['answer'])
         self.assertNotIn('페르난도 토레스', defence['answer'])

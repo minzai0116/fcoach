@@ -693,7 +693,10 @@ def compare_cards(message: str, profile: dict, feed: dict | None, model_focus: s
     role = requested_role or common_role or 'striker'
     focus, focus_reason = _focus(style_message or message, role, model_focus)
     if different_roles and focus == 'striker_overview':
-        focus = 'pass' if any('CDM' in card['positions'] for card in cards) else 'defence'
+        if any(set(card['positions']).intersection(('CDM', 'LDM', 'RDM')) for card in cards):
+            focus = 'pass'
+        elif any(set(card['positions']).intersection(ROLE_SLOTS['defence']) for card in cards):
+            focus = 'defence'
     if partner and role == 'striker' and not re.search(r'침투|뒷공간|속가|크로스|헤딩|헤더|공중볼|마무리\s*(?:위주|우선)|시세|가성비|급여', style_message or message):
         focus = 'duo'
     focus_label, attrs = FOCUS_STATS[focus if focus in FOCUS_STATS else _DEFAULT_FOCUS[role]]

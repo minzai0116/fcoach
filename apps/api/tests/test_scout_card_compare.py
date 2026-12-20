@@ -10,6 +10,18 @@ class ScoutCardCompareTest(TestCase):
     def setUp(self):
         self.ranker_usage = self.enterContext(patch.object(compare, 'card_ranker_appearances', return_value=None))
 
+    def test_striker_and_cam_comparison_uses_attack_metrics_without_an_explicit_role(self):
+        stats = compare.FOCUS_STATS['striker_overview'][1]
+        cards = [{'sp_id': key, 'name': name, 'salary': 33, 'overall': 141, 'grade': 9, 'season_code': 'UC',
+                  'bp': '1000000000', 'summary': [], 'profile': {}, 'positions': {position: 141},
+                  'gold_traits': [], 'color_ids': [], 'attributes': dict.fromkeys(stats, 140)}
+                 for key, name, position in ((1, '호나우두', 'ST'), (2, '카카', 'CAM'))]
+        with (patch.object(compare, '_card_refs', return_value=([(1, 9), (2, 9)], None)),
+              patch.object(compare, '_card', side_effect=lambda key, grade: cards[key-1])):
+            result = compare.compare_cards('wg호돈 8카 uc카카 9카 중 추천', {}, None)
+        self.assertEqual(result['card_comparison']['focus'], '공격수 종합')
+        self.assertIn('골 결정력', [row['label'] for row in result['card_comparison']['metrics']])
+
     def test_general_attackers_show_both_roles_and_explicit_finishing_has_a_reason(self):
         stats = compare.FOCUS_STATS['striker_overview'][1]
         cards = [

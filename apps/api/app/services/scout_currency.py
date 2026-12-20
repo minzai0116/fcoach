@@ -167,9 +167,12 @@ def evo_exchange_advice(message: str, *, followup: bool = False, now: datetime |
     from app.services.scout_lineup import parse_formation
 
     formation = parse_formation(message)
+    formation_followup = formation and re.fullmatch(
+        r'(?:그럼|그러면)?(?:포메이션(?:은|는)?)?' + formation.replace('-', '')
+        + r'(?:으로|로)?(?:예산(?:은|는)?(?:무관|상관없어?|상관없음|제한없음))?', text)
     request = (re.search(r'evo|에보|진화', text) and re.search(r'교환|진화', text)
                and re.search(r'추천|쓸만|누구|뭐가|할만', text))
-    if not request and not (followup and (role and re.fullmatch(r'(?:그럼|그러면)?[a-z가-힣]{2,16}', text) or formation)):
+    if not request and not (followup and (role and re.fullmatch(r'(?:그럼|그러면)?[a-z가-힣]{2,16}', text) or formation_followup)):
         return None
     if re.search(r'1차|evocu|evoep|에보씨유|에보이피', text):
         return None
