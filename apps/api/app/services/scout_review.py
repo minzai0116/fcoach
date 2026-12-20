@@ -1,5 +1,26 @@
 from __future__ import annotations
 
+from app.services.ranker_coaching import PLANS, family
+
+
+def topic_review(profile: dict, title: str) -> tuple[str, dict | None]:
+    topic = next((key for key, value in PLANS.items() if value[0] == title), None)
+    if not topic or not profile:
+        return (f'“{title}”의 어떤 지표를 확인할까요? 패스 성공률처럼 설명받을 항목을 알려주세요.', None) if profile else build_review(profile, None)
+    ranker = profile.get('ranker') or {}
+    findings = [*ranker.get('weaknesses', []), *ranker.get('strengths', []),
+                *(item for group in ranker.get('by_group', {}).values() for key in ('weaknesses', 'strengths') for item in group.get(key, []))]
+    matches = [item for item in findings if family(item['id']) == topic]
+    title, play, tactic, *_ = PLANS[topic]
+    if not matches:
+        return (f'현재 분석에서 “{title}”의 충분한 랭커 비교 지표를 확인하지 못했어요. 다른 과제를 대신 제시하지 않을게요.\n\n'
+                f'다음 경기에서 해볼 것 · {play}\n전술에서 확인할 것 · {tactic}', None)
+    finding = max(matches, key=lambda item: item.get('score', 0))
+    priority = {'title': title, 'metric_id': finding['id'], 'comparison': finding, 'play': play, 'tactic': tactic,
+                'context': '현재 우선 과제와 별개로, 요청한 주제의 기록을 기준으로 정리했어요.', 'players': [],
+                'setting': None, 'check': f"다음 경기들의 {finding['label']}과 시도 횟수를 함께 확인하세요."}
+    patched = {**profile, 'ranker': {**ranker, 'advice': [priority, *ranker.get('advice', [])]}}
+    return build_review(patched, finding['id'])
 
 def review_choices(ranker: dict) -> list[dict]:
     return [item for item in ranker.get('advice', []) if item.get('metric_id') and item.get('play')][:3]

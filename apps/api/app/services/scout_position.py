@@ -11,7 +11,7 @@ from app.services.player_datacenter import BASE, DatacenterError, affiliation_co
 from app.services.scout_attack_chat import field_traits, parse_budget, read_grades, team_color_question, team_filters
 from app.services.scout_card_compare import CF_NEARBY_POSITIONS
 from app.services.scout_notices import normalized, trait_name
-from app.services.scout_price import format_bp
+from app.services.scout_price import budget_clause, format_bp
 from app.services.scout_squad import SALARY_LIMIT, _trait_setup
 
 
@@ -74,6 +74,38 @@ def _ranked_pair(cards: list[dict], budget: int | None, salary: int | None, colo
     return []
 
 
+def position_followup(message: str, previous: dict | None) -> str:
+    matched, duo = _ROLE.search(message), bool(_DUO.search(message))
+    if not previous or _FULL.search(message):
+        return message
+    if not (matched or duo):
+        adjustment = (parse_budget(message) is not None or _SALARY.search(message) or
+                      any(pattern.search(normalized(message)) for pattern in (_SPEED, _TURN, _PASSES, _POWER)))
+        if not adjustment or not (re.search(r'그럼|다시|같은조건', message) or re.fullmatch(r'\s*\d+(?:억|조)\s*이하(?:로)?\s*', message)):
+            return message
+        message = f"{'풀백' if previous['position'] == 'FB' else previous['position']} 추천 {message}"
+        matched, duo = _ROLE.search(message), previous['position'] == 'ST'
+    role = 'ST' if duo else normalized(matched[0]).upper()
+    role = _ALIAS.get(role, role)
+    if role != previous['position']:
+        return message
+    carried = []
+    named, excluded = team_filters(message, affiliation_colors())
+    if not (named or excluded) and not re.search(r'팀컬러.*(?:무관|상관없|전체)', message):
+        carried.extend(previous.get('colors', []))
+    if parse_budget(message) is None and previous.get('budget_bp') and not re.search(r'예산.*(?:무관|상관없)', message):
+        carried.append(f"예산 {budget_clause(int(previous['budget_bp']))}")
+    if not _SALARY.search(message) and previous.get('salary_range') and not re.search(r'급여.*(?:무관|상관없|제한없)', message):
+        low, high = previous['salary_range']
+        carried.append(f'급여 {low}~{high}')
+    if not re.search(r'\d+\s*(?:강|카)|백금', message):
+        carried.append(f"{previous['grade']}~{previous['max_grade']}강")
+    if previous.get('focus') == '랭커 포지션별 사용률' and not re.search(r'능력치|일반|가성비', message) and not any(
+            pattern.search(normalized(message)) for pattern in (_SPEED, _TURN, _PASSES, _POWER)):
+        carried.append('랭커 픽률 기준')
+    return '\n'.join((message, *carried))
+
+
 def position_scout(message: str, *, requested_position: str | None = None, excluded_players: set[int] | None = None) -> dict | None:
     text = normalized(message)
     duo = bool(_DUO.search(message))
@@ -117,13 +149,16 @@ def position_scout(message: str, *, requested_position: str | None = None, exclu
     if len(wanted) > 2:
         return {'answer': '이 자리에 쓸 특성은 두 개까지 골라주세요.', 'sources': [_SOURCE]}
     live = False
-    usage = {}
+    usage, usage_date, usage_scope = {}, None, '집계 범위 확인 안 됨'
     if cached := lineup_catalog():
         snapshot, market = cached
         evidence = lineup_evidence(snapshot)
         trades = set(evidence.get('trades', {}).get('cards', ()))
         if _USAGE.search(text):
             usage = evidence.get('ranker', {}).get('positions', {})
+            usage_date = evidence.get('ranker', {}).get('date')
+            if upper := evidence.get('ranker', {}).get('rank_to'):
+                usage_scope = f'상위 {upper:,}위 포지션별 카드·강화 표본'
     elif team_ids and len(team_ids) <= 4 and not wanted:
         market = [row for page in _DETAILS.map(lambda color: _live_position(color, _GROUPS[position]), sorted(team_ids))
                   for row in page]
@@ -157,7 +192,9 @@ def position_scout(message: str, *, requested_position: str | None = None, exclu
         return {'answer': '지정한 팀컬러·포지션·급여·강화·예산을 만족하는 시세 확인 카드를 찾지 못했어요.', 'sources': [_SOURCE]}
     focus, metrics = ('방향 전환과 기동력', ('민첩성', '가속력', '가로채기')) if _TURN.search(text) else (
         ('스피드', ('속력', '가속력', '가로채기')) if _SPEED.search(text) else
-        ('패스와 연계', ('짧은 패스', '긴 패스', '시야')) if _PASSES.search(text) or position in ('CDM', 'CM') else
+        ('패스와 연계', ('짧은 패스', '긴 패스', '시야')) if _PASSES.search(text) else
+        ('수미 종합', ('가로채기', '태클', '짧은 패스', '몸싸움', '스태미너')) if position == 'CDM' else
+        ('중원 종합', ('짧은 패스', '볼 컨트롤', '시야', '가로채기', '스태미너')) if position == 'CM' else
         ('공격수 종합', ('골 결정력', '위치 선정', '가속력')) if position in ('ST', 'CF') else
         ('몸싸움과 수비', ('몸싸움', '대인 수비', '태클')) if _POWER.search(text) else
         ('수비 능력', ('가로채기', '태클', '속력')))
@@ -178,6 +215,13 @@ def position_scout(message: str, *, requested_position: str | None = None, exclu
                           key=lambda card: (not card[12], -card[8], card[4]))
         known_options = {(card[0], card[1], tuple(card[9])) for card in short}
         short.extend(card for card in cheap if (card[0], card[1], tuple(card[9])) not in known_options)
+    elif pair:
+        seen = {(card[0], card[1]) for card in short}
+        for limit in (1_000_000_000, 10_000_000_000):
+            for card in nsmallest(24, (card for card in options if card[4] * 2 <= limit), key=lambda card: (-card[8], card[4])):
+                if (card[0], card[1]) not in seen:
+                    short.append(card)
+                    seen.add((card[0], card[1]))
     abilities = published_attributes({card[0] for card in short})
     measured = {sp_id % 1_000_000 for sp_id, values in abilities.items() if all(metric in values for metric in metrics)}
     if len(measured) < 4:
@@ -194,7 +238,7 @@ def position_scout(message: str, *, requested_position: str | None = None, exclu
         values = abilities.get(sp_id, {})
         stats = [{'label': metric, 'value': values[metric] + GRADE_OVR[grade]} for metric in metrics if metric in values]
         rank = (not matched, registered not in _GROUPS[position], -shares.get(f'{sp_id}:{grade}', 0), len(stats) < len(metrics),
-                -sum(stat['value'] * weight for stat, weight in zip(stats, (3, 3, 1))),
+                -sum(stat['value'] * (3 if index < 2 else 1) for index, stat in enumerate(stats)),
                 -ovr, bp, pay)
         ranked.append((rank, {
             'sp_id': sp_id, 'grade': grade, 'name': name, 'season_code': season, 'bp': str(bp), 'salary': pay,
@@ -202,6 +246,8 @@ def position_scout(message: str, *, requested_position: str | None = None, exclu
             'colors': [names[color_id] for color_id in memberships if color_id in names and (not team_ids or color_id in team_ids)][:3],
             'traits': [{'code': code, 'label': trait_name(code)} for code in sorted(known & GOLD_TRAIT_CODES)],
             'additional_trait': trait_name(extra) if wanted and extra else None, 'metrics': stats,
+            **({'ranker_usage': {'percent': shares.get(f'{sp_id}:{grade}'), 'date': usage_date,
+                                'scope': usage_scope}} if _USAGE.search(text) else {}),
         }))
     cards = {}
     ordered = [card for _, card in sorted(ranked, key=lambda item: item[0])]
@@ -247,6 +293,18 @@ def position_scout(message: str, *, requested_position: str | None = None, exclu
     if _USAGE.search(text):
         basis = ('상위 랭커의 포지션별 카드 사용 표본을 우선했어요.' if shares else
                  '이 포지션의 사용률 표본을 확인하지 못해 능력치로 비교했어요.')
+        if any(card.get('ranker_usage', {}).get('percent') is None for card in selected):
+            basis += ' 사용 표본이 없는 후보는 능력치로 보완한 대안이며 인기 조합으로 단정하지 않아요.'
+    if pair and budget is None:
+        values = []
+        for limit in (1_000_000_000, 10_000_000_000):
+            if cheaper := _ranked_pair(ordered, limit, total_salary, team_ids):
+                label = ' + '.join(f"{card['season_code']} {card['name']} {card['grade']}강" for card in cheaper)
+                values.append(f"• {format_bp(limit)} 이내 · {label} · 합산 {format_bp(sum(int(card['bp']) for card in cheaper))}")
+        answer += f'\n\n예산을 지정하지 않아 {"사용 표본" if shares else "능력치"} 우선 조합을 먼저 보여드렸어요.'
+        if values:
+            answer += '\n가격대별 대안\n' + '\n'.join(values)
+        answer += '\n원하는 합산 예산을 알려주면 그 안에서 다시 고를게요.'
     if live:
         basis += ' 전체 시세 갱신 중이라 데이터센터에서 확인한 후보를 보여줘요.'
     return {

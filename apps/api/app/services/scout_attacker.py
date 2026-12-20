@@ -112,6 +112,9 @@ def _position(message: str) -> str | None:
 def _focus(profile: dict, position: str, personal: bool, priority: str | None):
     if position == 'GK':
         return '골키퍼 선방', _KEEPER_STATS, {57, 60}, 'GK 반응속도·다이빙·위치 선정을 먼저 비교했어요.'
+    if priority == 'finish_cross':
+        return ('컷백·크로스 마무리', (('골 결정력', 4), ('위치 선정', 3), ('침착성', 2), ('헤더', 3), ('점프', 2), ('몸싸움', 1)),
+                {51, 52, 64, 66}, '컷백 마무리의 골 결정력·위치 선정·침착성과 크로스 경합의 헤더·점프·몸싸움을 함께 비교했어요.')
     if priority == 'finish':
         return ('박스 안 마무리', _FINISH, {51, 52, 66},
                 '골 결정력과 위치 선정을 가장 중요하게 보고, 침착성과 슛 파워도 함께 비교했어요.')
@@ -155,7 +158,9 @@ def attacker_answer(message: str, profile: dict, previous: dict | None, feed_col
     elif personal_request(message):
         settings['personal'] = True
         settings.pop('priority', None)
-    if _FINISH_REQUEST.search(text):
+    if '컷백' in text and '크로스' in text:
+        settings['priority'] = 'finish_cross'
+    elif _FINISH_REQUEST.search(text):
         settings['priority'] = 'finish'
     elif _LINK_REQUEST.search(text):
         settings['priority'] = 'link'
@@ -313,7 +318,7 @@ def _recommend(colors, teams, position, stats, relevant_traits, settings):
             'sp_id': pair[0], 'grade': pair[1], 'name': ability['name'], 'season_code': entry['card']['season_code'],
             'position': entry['role'], 'overall': entry['overall'], 'bp': str(entry['bp']), 'salary': ability['salary'],
             'colors': entry['colors'], 'traits': gold_traits, 'feet': feet,
-            'metrics': [{'label': label, 'value': attributes[label]} for label, _ in stats[:3]],
+            'metrics': [{'label': label, 'value': attributes[label]} for label, _ in (stats if settings.get('priority') == 'finish_cross' else stats[:3])],
         }))
     selected = {}
     for _, _, (key, _), card in sorted(with_details, key=lambda entry: (-entry[0], entry[1], entry[3]['salary'], entry[2])):

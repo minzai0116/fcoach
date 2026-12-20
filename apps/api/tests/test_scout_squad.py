@@ -63,6 +63,24 @@ class ScoutSquadTest(unittest.TestCase):
         result = follow['attacker_recommendation']
         self.assertEqual((result['colors'], result['position'], result['budget_bp']), (['레알 마드리드'], 'RW', '4000000000'))
 
+    def test_mixed_playstyles_are_all_applied_and_survive_budget_edits(self):
+        with (self._mock_market(), patch.object(scout_squad_chat, 'affiliation_colors', return_value=[{'id': 1018, 'name': '레알 마드리드'}])):
+            first = scout_coach.answer(None, None, '레알 20억 4222 침투 크로스 지공 다 가능한 스쿼드 짜줘')
+            second = scout_coach.answer(None, None, '30억 이하로 다시', first['conversation'])
+        state = scout_coach._load(second['conversation'])['squad_builder']['settings']
+        self.assertEqual(state['styles'], ['runs', 'cross', 'possession'])
+        for label in ('침투', '크로스', '짧은 패스'):
+            self.assertIn(label, second['squad']['style'])
+
+    def test_style_evidence_reads_each_requested_style_without_expanding_candidates(self):
+        option = scout_squad.Option(870000001, '톱', 'TEST', 8, 30, 100, 125, 'LS', 125, (), 0, 0, False, None)
+        attrs = dict.fromkeys(('가속력', '속력', '위치 선정', '헤더', '점프', '짧은 패스', '볼 컨트롤', '밸런스'), 120)
+        with patch.object(scout_squad, 'published_attributes', return_value={option.sp_id: attrs}) as read:
+            result = scout_squad._style_evidence({'LS': [option]}, 'balanced', {}, ('runs', 'cross', 'possession'))
+        self.assertEqual(len(result['LS']), 1)
+        self.assertEqual({key for key, _ in result['LS'][0].evidence}, set(attrs))
+        read.assert_called_once_with({option.sp_id})
+
 
     def test_named_trait_pair_beats_higher_ovr_and_reports_partial_slots(self):
         self.cards[3][8] = [52]

@@ -137,7 +137,7 @@ def _role(slot: str) -> int:
 
 def _trait_setup(traits: set[int], slot: str, style: str, rule: dict) -> tuple[tuple[int, ...], int | None, bool]:
     if slot == 'GK':
-        return (), None, False
+        return tuple(sorted(traits & {57, 60, 68})), None, False
     typical = _CB_TRAITS if slot in _CENTER_BACK else tuple(_STYLE_TRAITS[style][_role(slot)])
     available = traits & _OUTFIELD_NEW_TRAITS
     inherent = tuple(sorted(available, key=lambda code: (typical.index(code) if code in typical else len(typical), code)))
@@ -291,7 +291,8 @@ def _shortlist(options: list[Option], budget: int, price_guide: int = 0) -> list
     return list(dict.fromkeys([*strong, *affordable, *cheap, *low_salary, *price_bands, *value_eights, *matches, *keep]))
 
 
-def _style_evidence(pools: dict[str, list[Option]], style: str, price_guides: dict[str, int]) -> dict[str, list[Option]]:
+def _style_evidence(pools: dict[str, list[Option]], style: str, price_guides: dict[str, int],
+                    styles: tuple[str, ...] = ()) -> dict[str, list[Option]]:
     if style not in _STYLE_STATS:
         return pools
     keys = {sp_id for _, sp_id in nlargest(140, {(o.fit, o.sp_id) for items in pools.values() for o in items})}
@@ -299,6 +300,8 @@ def _style_evidence(pools: dict[str, list[Option]], style: str, price_guides: di
     for slot, options in pools.items():
         weights = (_KEEPER_STATS if slot == 'GK' else _DEFENCE_STATS if slot in _DEFENSIVE and style != 'press'
                    else _STYLE_STATS[style][_role(slot)])
+        if styles and slot != 'GK' and slot not in _DEFENSIVE:
+            weights = tuple(dict.fromkeys(stat for item in styles if item in _STYLE_STATS for stat in _STYLE_STATS[item][_role(slot)]))
         strongest = max(option.ovr for option in options)
         guide = price_guides.get(slot)
         if guide:
@@ -514,7 +517,7 @@ def build_squad(settings: dict, *, catalog: tuple | None = None) -> tuple[dict |
         if not all(ceiling_pools.values()):
             ceiling_pools = {}
     combined = {slot: list(dict.fromkeys([*options, *ceiling_pools.get(slot, ())])) for slot, options in trimmed.items()}
-    adjusted = _style_evidence(combined.copy(), settings['style'], price_guides)
+    adjusted = _style_evidence(combined.copy(), settings['style'], price_guides, settings.get('styles', ()))
     rated = {slot: dict(zip(options, adjusted[slot])) for slot, options in combined.items()}
     candidates = {slot: [rated[slot][option] for option in options] for slot, options in trimmed.items()}
     ceiling = {slot: [rated[slot][option] for option in options] for slot, options in ceiling_pools.items()}
@@ -553,7 +556,8 @@ def build_squad(settings: dict, *, catalog: tuple | None = None) -> tuple[dict |
     lineup = [[players[slot] for slot in row] for row in rows]
     return {
         'formation': settings['formation'], 'team': settings['team'], 'color_id': settings['color_id'],
-        'style': STYLE_LABELS[settings['style']], 'style_key': settings['style'],
+        'style': ' · '.join(STYLE_LABELS[style] for style in settings['styles']) if settings.get('styles') else STYLE_LABELS[settings['style']],
+        'style_key': settings['style'],
         'budget': str(settings['budget']), 'salary_cap': settings['salary'], 'total_bp': str(chosen.bp),
         'remaining_bp': str(budget - chosen.bp), 'budget_utilization': round(chosen.bp / budget * 100, 1),
         'budget_note': ('예산 90% 이상을 쓰면서 선수 적합도와 급여 조건을 유지한 조합을 찾지 못했어요.' if chosen.bp < target else ''),

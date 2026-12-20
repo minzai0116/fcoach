@@ -93,7 +93,7 @@ def prefers_gold_grades(message: str) -> bool:
 
 def parse_budget(text: str) -> int | None:
     text = text.replace(',', '')
-    amounts = list(re.finditer(r'(?<![\d.,])(\d{1,12}(?:\.\d{1,4})?)\s*(조|억)', text))
+    amounts = list(re.finditer(r'(?<![\d.,])(\d{1,12}(?:\.\d{1,8})?)\s*(조|억)', text))
     if not amounts or [m[2] for m in amounts] not in (['억'], ['조'], ['조', '억']):
         return None
     bp = sum(Decimal(match[1]) * (10**12 if match[2] == '조' else 10**8) for match in amounts)
@@ -213,6 +213,13 @@ def position_trait_rules(message: str, slots: dict) -> tuple[dict, str | None]:
         if not codes:
             continue
         if len(codes) > 2 or any(code not in ATTACK_TRAITS for code in codes):
+            positions = _POSITION_TOKEN.findall(group[0])
+            if len(positions) > 1 and len(codes) > 2:
+                names = labels()['traits']
+                combinations = [' + '.join(names.get(str(code), str(code)) for code in codes[offset:offset + 2])
+                                for offset in (0, 2)]
+                return {}, (f"{'·'.join(positions)}에 각각 어떤 조합을 둘까요? "
+                            f"예를 들어 “{positions[0]}는 {combinations[0]}, {positions[1]}는 {combinations[1]}”처럼 자리별로 알려주세요. 기존 예산과 다른 자리 조건은 유지할게요.")
             return {}, '포지션마다 필드 선수 특성을 최대 두 개까지 적어주세요.'
         rule = {'codes': codes, 'match': 'any' if len(codes) == 1 or _ALTERNATIVE.search(clause) else 'all'}
         for name in _POSITION_TOKEN.findall(group[0]):

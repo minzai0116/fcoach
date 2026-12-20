@@ -26,11 +26,12 @@ from app.services.scout_lineup import describe_lineup, lineup_question, parse_fo
 from app.services.scout_notices import gameplay_announcement, mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
 from app.services.scout_game_guide import guide_answer, guide_followup, training_guide_topic
 from app.services.scout_group_compare import (Candidate, compare_groups, current_pair_request, extra_candidate, fixed_pair_request,
-                                             followup_style, request_groups, saved_groups)
+                                             comparison_conditions, comparison_edit, followup_style, remember_groups, request_groups, saved_groups)
+from app.services.scout_personal import personal_advice, personal_topic, style_context
 from app.services.scout_player_questions import (card_market_answer, card_role_answer, market_watch, market_watch_answer,
                                                  ovr_answer, ovr_request, season_upgrade_answer, season_upgrade_request)
-from app.services.scout_position import position_scout
-from app.services.scout_review import build_review, review_choices
+from app.services.scout_position import position_followup, position_scout
+from app.services.scout_review import build_review, review_choices, topic_review
 from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
 from app.services.scout_squad_chat import edit_squad, squad_reply
@@ -385,6 +386,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         observation.intent = 'shop'
         return {**base, **coupon}
     session = {} if new_topic else _load(conversation_key)
+    analysis_key = analysis_key or session.get('analysis_key')
     message = guide_followup(message, session.get('guide_topic'))
     if (reward_question := session.get('shop', {}).get('reward_question')) and re.fullmatch(
             r'(?:SSS|SS|S|A|B)\s*(?:보상|등급)?[.!?]?', message, re.I):
@@ -422,11 +424,37 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if announcement := gameplay_announcement(message):
         observation.intent = 'patch'
         return {**base, **announcement}
+    if topic := personal_topic(message):
+        observation.intent = 'personal_advice'
+        profile = _load(analysis_key or session.get('analysis_key'))
+        if feed_id and profile.get('feed_id') not in (None, feed_id):
+            profile = {}
+        if not profile.get('formation') and feed_id:
+            try:
+                snapshot = get_public_feed(feed_id)
+                profile = {**profile, 'formation': parse_formation(snapshot.get('formation') or '')}
+            except SquadFeedError:
+                pass
+        result = personal_advice(topic, profile, message, session.get('tactic_formation'), session.get('tactic_style'))
+        style = result.pop('_tactic_style', None)
+        formation = (result.get('coach_tactics') or {}).get('formation')
+        if not formation and topic != 'overview':
+            observation.outcome = 'clarification'
+        return {**base, **result, 'conversation': _store({'tactic_formation': formation, 'tactic_style': style,
+                'analysis_key': analysis_key or session.get('analysis_key')})}
     if training := training_request(message, session.get('training_coach')):
         observation.intent = 'training'
         if training.get('clarify_topic') or not training['position']:
             observation.outcome = 'clarification'
         snapshot = None
+        if training['personal'] and training['position']:
+            profile = _load(analysis_key or session.get('analysis_key'))
+            if feed_id and profile.get('feed_id') not in (None, feed_id):
+                profile = {}
+            if not training.get('focus'):
+                style = style_context(profile, message)[0]
+                training['focus'] = {'패스 연결': 'pass', '침투 전개': 'run', '역습 전개': 'run',
+                                     '측면 크로스·헤딩': 'cross', '수비 안정': 'defence'}.get(style)
         if training['personal'] and training['position'] and feed_id:
             try:
                 snapshot = get_public_feed(feed_id)
@@ -434,7 +462,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                 snapshot = {}
         result = {**base, **training_answer(training, snapshot)}
         if not training.get('clarify_topic'):
-            result['conversation'] = _store({'training_coach': training})
+            result['conversation'] = _store({'training_coach': training, 'analysis_key': analysis_key or session.get('analysis_key')})
         return result
     if trait_help := trait_question_answer(message):
         observation.intent = 'trait_advice'
@@ -452,6 +480,13 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if card := card_role_answer(message):
         observation.intent = 'card_compare'
         return {**base, **card}
+    if session.get('squad_builder') and re.search(r'반영|포함|적용|계산', message) and re.search(
+            r'팀[캐케]미|팀컬러|강화|능력치|오버롤|OVR', message, re.I) and not re.search(r'짜줘|맞춰줘', message):
+        observation.intent = 'squad_explanation'
+        return {**base, 'conversation': conversation_key,
+                'answer': '방금 추천한 스쿼드는 카드의 기본 능력치에 강화 단계별 증가분을 반영했어요. '
+                '팀컬러는 해당 소속 선수인지 확인했지만, 소속·강화·특성 팀컬러의 능력치 효과와 적응도는 더하지 않았어요. '
+                '따라서 화면의 OVR·세부 능력치는 강화가 적용된 기본 수치이며, 인게임 최종 수치와는 차이가 있어요.'}
     explicit_squad = re.search(r'짜\s*(?:줘|달|주)|맞춰\s*줘|스쿼드\s*구성|선발\s*11|11\s*명', message)
     if not explicit_squad and (fit := fit_reply(message, session.get('fit_preferences'))):
         result, state = fit
@@ -495,8 +530,13 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**base, 'answer': formation_comparison}
     compare_style, previous_groups, previous_style = _comparison_followup(message, session)
     previous_comparison = session.get('group_comparison') or {}
+    prior_groups = saved_groups(previous_groups)
     fixed_request = fixed_pair_request(message, saved_groups(previous_groups)) or _current_pair_options(message)
     group_request = fixed_request or (request_groups(message) if not compare_style else None)
+    edited = None if shared_grade_followup(message, has_comparison=bool(session.get('compare_cards'))) else comparison_edit(
+        message, prior_groups, fixed_partner=previous_comparison.get('fixed_partner', False))
+    if not group_request and edited:
+        group_request = edited, None
     added = extra_candidate(message) if previous_groups and not group_request and not compare_style else []
     if group_request or (compare_style and previous_comparison) or added:
         observation.intent = 'card_compare'
@@ -504,7 +544,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         if fixed_request and previous_groups:
             earlier = previous_comparison.get('question') or session.get('compare_question', '')
             original = '\n'.join(part for part in dict.fromkeys((message, earlier)) if part)[:1200]
-        fixed_partner = bool(fixed_request or not group_request and previous_comparison.get('fixed_partner'))
+        fixed_partner = bool(fixed_request or (not group_request or edited) and previous_comparison.get('fixed_partner'))
         if group_request:
             groups, note = group_request
             if note:
@@ -512,6 +552,12 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                 return {**base, 'answer': note, 'conversation': conversation_key if session else None,
                         'sources': [{'title': '넥슨 데이터센터 선수 검색',
                                                            'url': 'https://fconline.nexon.com/datacenter'}]}
+            linked = bool(prior_groups and any(card.name == prior.name for group in groups for card in group
+                                              for old in prior_groups for prior in old))
+            if linked:
+                groups = remember_groups(groups, prior_groups)
+                earlier = previous_comparison.get('question') or session.get('compare_question', '')
+                original = comparison_conditions(message, earlier)
         else:
             original = previous_comparison.get('question') or session.get('compare_question', '')
             groups = saved_groups(previous_groups)
@@ -532,18 +578,20 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
                     observation.outcome = 'clarification'
                     return {**base, 'answer': '현재 비교에 후보가 가득 찼어요. 이번에 비교할 후보만 다시 적어주세요.',
                             'conversation': conversation_key}
-        style = ((message if followup_style(message, [candidate.name for group in groups for candidate in group]) else previous_style)
-                 if fixed_request else (compare_style or previous_style) if not group_request else None)
+        style = message if followup_style(message, [candidate.name for group in groups for candidate in group]) else (
+            compare_style or previous_style if not group_request or fixed_request or edited or linked else None)
         feed = get_public_feed(feed_id) if feed_id and re.search(r'(?:내|우리|현재)\s*(?:팀|스쿼드|피드)', original) else None
         result, saved = compare_groups(original, groups, feed, style=style, fixed_partner=fixed_partner)
         if not saved:
             observation.outcome = 'no_result'
         return {**base, **result, 'conversation': _store({'group_comparison': {
             'question': original, 'cards': saved, 'style': style, 'fixed_partner': fixed_partner}}) if saved else conversation_key}
-    if positional := position_scout(message):
+    if positional := position_scout(position_followup(message, session.get('position_request'))):
         observation.intent = 'attacker'
         if not positional.get('attacker_recommendation'):
             observation.outcome = 'clarification' if positional.pop('_needs_details', False) else 'no_result'
+        if result := positional.get('attacker_recommendation'):
+            positional['conversation'] = _store({'position_request': result})
         return {**base, **positional}
     previous_attacker = session.get('attacker_settings')
     if not previous_attacker and (built := session.get('squad_builder', {}).get('settings')):
@@ -594,12 +642,14 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     traits = mentioned_traits(message)
     if clear_intent == 'crossing_tactics':
         tactics = crossing_tactics(profile, message)
-        return {**base, 'answer': '', 'tactics': tactics, 'conversation': _store({'tactic_formation': tactics['formation']}),
+        return {**base, 'answer': '', 'tactics': tactics, 'conversation': _store({'tactic_formation': tactics['formation'],
+                'tactic_style': style_context({}, message)[0], 'analysis_key': analysis_key}),
                 'sources': [TACTICS_GUIDE]}
     if clear_intent == 'tactics':
         text, tactics = recommend_tactics(feed_id, profile, message)
         if tactics:
-            base['conversation'] = _store({'tactic_formation': tactics['formation']})
+            base['conversation'] = _store({'tactic_formation': tactics['formation'], 'tactic_style': style_context({}, message)[0],
+                                           'analysis_key': analysis_key})
         else:
             observation.outcome = 'clarification'
         if tactics and tactics.get('kind') == 'coach_plan':
@@ -689,7 +739,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if intent == 'review':
         handoff = re.search(r'맞춤 코칭(?:의|에서) ‘([^’]+)’(?: 제안이 나온|로 안내한) 이유', message)
         metric = next((plan['metric_id'] for plan in plans if handoff and plan['title'] == handoff[1]), None)
-        text, review = build_review(profile, metric or decision.get('review_metric'))
+        text, review = (topic_review(profile, handoff[1]) if handoff and not metric
+                        else build_review(profile, metric or decision.get('review_metric')))
         if not review:
             observation.outcome = 'clarification'
         return {**reply, 'answer': text, 'review': review}

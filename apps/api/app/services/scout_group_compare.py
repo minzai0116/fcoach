@@ -15,7 +15,7 @@ from app.services.scout_card_compare import (
     _season_at, _season_codes, _season_pattern, card_source, comparison_question, preferred_fsl, role_for_question,
 )
 from app.services.scout_notices import normalized
-from app.services.scout_price import format_bp
+from app.services.scout_price import budget_clause, format_bp
 from app.services.scout_team_names import mentions_common_team
 
 
@@ -110,10 +110,46 @@ def _listed_candidates(text: str, catalog: dict[int, str], seasons: dict) -> lis
 def _remember(candidate: Candidate, cards: list[Candidate]) -> Candidate:
     matches = {card for card in cards if card.name == candidate.name
                and (not candidate.explicit or set(candidate.ids) & set(card.ids))}
-    if len(matches) == 1 and candidate.grade is None:
+    if len(matches) == 1:
         remembered = next(iter(matches))
-        return replace(remembered, position=candidate.position or remembered.position)
+        return replace(remembered, grade=candidate.grade or remembered.grade,
+                       position=candidate.position or remembered.position)
     return candidate
+
+
+def remember_groups(groups: list[list[Candidate]], previous: list[list[Candidate]]) -> list[list[Candidate]]:
+    cards = list(dict.fromkeys(card for group in previous for card in group))
+    return [[_remember(card, cards) for card in group] for group in groups]
+
+
+def comparison_edit(message: str, previous: list[list[Candidate]], *, fixed_partner: bool = False) -> list[list[Candidate]] | None:
+    text = normalized(message)
+    if not previous or _FOLLOWUP_EXCLUSION.search(message) or not re.search(r'누가|둘|앞에서|그럼|다시|기준', text):
+        return None
+    grade, role = _card_grade(message), _POSITION.search(message)
+    if not (grade or role) or _listed_candidates(message, player_name_catalog.get(), _season_codes()):
+        return None
+    position = _POSITION_ALIAS.get(role[0], role[0].upper()) if role else ''
+    return [[replace(card, grade=(grade or card.grade) if not fixed_partner or index or re.search(r'둘다|모두|전원', text) else card.grade,
+                     position=(position or card.position) if not fixed_partner or index else card.position)
+             for index, card in enumerate(group)]
+            for group in previous]
+
+
+def comparison_conditions(message: str, previous: str) -> str:
+    carried = []
+    if parse_budget(message) is None and not re.search(r'예산.*(?:무관|상관없|제한없)', message):
+        if budget := parse_budget(previous):
+            carried.append(f'예산 {budget_clause(budget)}')
+    if not _SALARY.search(message) and not re.search(r'급여.*(?:무관|상관없|제한없)', message):
+        if salary := _SALARY.search(previous):
+            carried.append(salary[0])
+    if not mentions_common_team(message) and not re.search(r'팀컬러.*(?:무관|상관없|제한없)', message):
+        if team := _match_affiliation(previous, affiliation_colors()):
+            carried.append(team['name'])
+    if _PLATINUM.search(previous) and not re.search(r'백금.*(?:해제|아니|말고)|강|카', message):
+        carried.append('백금 팀')
+    return '\n'.join((message, *carried))
 
 
 def current_pair_request(message: str) -> tuple[Candidate, str, Candidate | None] | None:

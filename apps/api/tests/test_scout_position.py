@@ -19,9 +19,35 @@ class ScoutPositionTest(unittest.TestCase):
               patch.object(scout_position, 'published_attributes', return_value={row[0]: attrs for row in records}),
               patch.object(scout_position, '_base_attributes', side_effect=lambda card_id: (card_id, attrs))):
             reply = scout_coach.answer(None, None, '바르셀로나 수비수조합 추천해줘. 랭커들 픽률 기준으로')
+            followup = scout_coach.answer(None, None, '바르셀로나 수비조합', reply['conversation'])
         result = reply['attacker_recommendation']
         self.assertEqual(result['focus'], '랭커 포지션별 사용률')
         self.assertEqual([item['name'] for item in result['cards']], ['C', 'B'])
+        self.assertEqual(followup['attacker_recommendation']['focus'], result['focus'])
+        self.assertEqual([c['ranker_usage']['percent'] for c in result['cards']], [.12, .09])
+
+    def test_short_budget_and_style_followups_keep_the_position_team_and_salary(self):
+        previous = {'position': 'CB', 'colors': ['레알 마드리드'], 'budget_bp': '4000000000',
+                    'salary_range': [28, 30], 'grade': 8, 'max_grade': 11, 'focus': '랭커 포지션별 사용률'}
+        with patch.object(scout_position, 'affiliation_colors', return_value=[{'id': 1018, 'name': '레알 마드리드'}]):
+            message = scout_position.position_followup('그럼 30억 이하로 빠른 선수로 다시', previous)
+        self.assertIn('CB 추천', message)
+        self.assertIn('레알 마드리드', message)
+        self.assertIn('급여 28~30', message)
+        self.assertNotIn('랭커 픽률', message)
+        self.assertNotIn('40억', message)
+
+    def test_defensive_midfield_defaults_to_balanced_evidence_not_passing_only(self):
+        records = [card(870_000_001, '수미', 2007, 28, 'CDM')]
+        attrs = dict.fromkeys(('가로채기', '태클', '짧은 패스', '몸싸움', '스태미너'), 125)
+        with (patch.object(scout_position, 'affiliation_colors', return_value=[{'id': 2007, 'name': '프랑스'}]),
+              patch.object(scout_position, 'lineup_catalog', return_value=({}, records)),
+              patch.object(scout_position, 'lineup_evidence', return_value={}),
+              patch.object(scout_position, 'published_attributes', return_value={records[0][0]: attrs}),
+              patch.object(scout_position, '_base_attributes', return_value=(records[0][0], attrs))):
+            result = scout_coach.answer(None, None, '프랑스 급여 28 수미 추천')['attacker_recommendation']
+        self.assertEqual(result['focus'], '수미 종합')
+        self.assertEqual({m['label'] for m in result['cards'][0]['metrics']}, set(attrs))
 
     def test_juventus_duo_applies_the_individual_salary_limit(self):
         records = [card(870_000_001, '유벤 A', 141, 34, 'ST'), card(870_000_002, '유벤 B', 141, 33, 'CF'),
@@ -35,6 +61,8 @@ class ScoutPositionTest(unittest.TestCase):
         info = reply['attacker_recommendation']
         self.assertTrue(info['pair'])
         self.assertCountEqual([row['salary'] for row in info['cards']], [34, 33])
+        self.assertIn('가격대별 대안', reply['answer'])
+        self.assertIn('합산 예산', reply['answer'])
 
     def test_forum_center_back_pair_uses_distinct_players_within_combined_limits(self):
         records = [card(870_000_001, '브라질 A', 2003, 30),

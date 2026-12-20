@@ -23,7 +23,7 @@ _FORMATION = re.compile(r'(?<!\d)([1-5](?:[ -]?[1-5]){1,4})(?!\d|\s*(?:조|억|�
 _SQUAD = re.compile(r'팀갈|선발\s*11|11\s*명|풀\s*스쿼드|전체\s*(?:팀|스쿼드)|'
                     r'(?:스쿼드|팀)(?:을|를)?\s*(?:새로\s*)?(?:짜(?:줘|주|줄|달)|맞춰(?:줘|주|줄)|추천|구성(?:해|해줘))')
 _STYLES = {
-    'runs': r'침투|역습|뒷공간', 'cross': r'크로스|뚝배기|헤딩', 'possession': r'짧은패스|티키타카|점유|연계(?:위주|좋|중심|가좋)',
+    'runs': r'침투|역습|뒷공간', 'cross': r'크로스|뚝배기|헤딩', 'possession': r'짧은패스|티키타카|점유|지공|연계(?:위주|좋|중심|가좋)',
     'press': r'압박|수비위주|수비우선', 'balanced': r'밸런스|균형',
 }
 _SALARY = re.compile(r'(?:총\s*)?급여\s*(?:합계?|한도|상한)?\s*([1-9]\d{0,2})(?!\d)', re.I)
@@ -143,7 +143,7 @@ def edit_squad(previous: dict, request: ScoutSquadEditRequest) -> tuple[dict, di
         option = options[0]
         if error := limit_error(option):
             raise ValueError(f'{error}로 선수를 넣지 못했어요.')
-        option = _style_evidence({slot: [option]}, settings['style'], {})[slot][0]
+        option = _style_evidence({slot: [option]}, settings['style'], {}, settings.get('styles', ()))[slot][0]
         replacement = lineup_player(replace(option, pin=1), traits)
 
     current_player = current.get('sp_id', 0) % 1_000_000
@@ -189,7 +189,8 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         known_team = bool(named)
     bare_squad = known_team and budget and is_common_team_name(re.sub(
         r'(?:구단가치|예산)?(?:\d+(?:\.\d+)?(?:조|억)(?:bp)?)+', '', text))
-    style = next((key for key, pattern in _STYLES.items() if re.search(pattern, text)), None)
+    styles = [key for key, pattern in _STYLES.items() if re.search(pattern, text)]
+    style = 'balanced' if len(styles) > 1 else next(iter(styles), None)
     requested = field_traits(message)
     salary = _SALARY.search(message)
     pinned = _PIN.search(message)
@@ -232,6 +233,7 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
             return reply('경기 기록에서 비교할 플레이스타일을 확인하지 못했어요. 침투, 크로스, 짧은 패스, 압박 중 하나를 알려주세요.')
     if style:
         settings['style'] = style
+        settings['styles'] = styles if len(styles) > 1 else []
     if re.search(r'양발(?:톱|스트라이커|공격수)|(?:톱|스트라이커|공격수)(?:는|가|모두)?양발', text):
         settings['two_foot_strikers'] = True
     if _NO_COLOR.search(text):

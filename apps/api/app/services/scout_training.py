@@ -25,7 +25,7 @@ _POSITION_NAMES = (
 )
 _TRAINING = re.compile(r'훈련(?:코치|특성)|코치(?:조합|추천|픽률)')
 _POPULAR = re.compile(r'랭커|상위권|인기|픽률|요즘|최근|많이(?:들)?쓰')
-_RECOMMEND = re.compile(r'추천|조합|어떤|뭐|어떻|맞추|써|쓰|달면')
+_RECOMMEND = re.compile(r'추천|조합|어떤|뭐|어떻|맞추|써|쓰|달면|알려|골라')
 _PERSONAL = re.compile(r'(?:내|제)(?:현재|가쓰는|가하는)?(?:포메이션|전술|스쿼드|피드|플레이|팀|기록)')
 _NO_TOPIC = re.compile(
     r'(?:그럼|그러면|그렇다면)?(?:내|제)(?:포메이션(?:이랑|과|및|하고)(?:내|제)?)?전술'
@@ -59,12 +59,13 @@ def training_request(message: str, previous: dict | None) -> dict | None:
     if (_UNRELATED.search(text) or re.search(r'\bvs\b', message, re.I)
             or re.search(r'\d[\d,.]*(?:억|조)|공격진|전방|(?:팀|팀컬러)(?:추천|어디)', text)
             or re.search(r'전술(?:설정|자체|을?추천|짜)|포메이션(?:을)?(?:바꿔|추천)', text)
-            or re.search(r'발동|효과|설명|조건|뜻|장착하는(?:법|방법)|장착(?:위치|메뉴)|레벨업|모집', text)):
+            or re.search(r'발동|효과|설명|조건|뜻|에대해|장착하는(?:법|방법)|장착(?:위치|메뉴)|레벨업|모집', text)):
         return None
     match = _POSITION.search(message)
     position = match[0].upper() if match else next((role for pattern, role in _POSITION_NAMES if re.search(pattern, text)), None)
     focus = next((key for key, pattern in _FOCUS if re.search(pattern, text)), None)
-    personal, popular = bool(_PERSONAL.search(text)), bool(_POPULAR.search(text))
+    personal = bool(_PERSONAL.search(text) or re.search(r'(?:플레이)?스타일에맞|맞춤', text))
+    popular = bool(_POPULAR.search(text))
     choice = choice_request(message)
     new_traits = bool(re.search(r'신규특성|신특', text) and '훈련코치' not in text)
     if choice and choice['kind'] == 'traits' and not (previous or new_traits or
@@ -96,7 +97,7 @@ def training_request(message: str, previous: dict | None) -> dict | None:
 
     explicit = (_TRAINING.search(text) or new_traits or position and '코치' in text and 'ai코치' not in text) and _RECOMMEND.search(text)
     if explicit and (position or popular or personal):
-        return options({'position': position or ((previous or {}).get('position') if personal else None),
+        return options({'position': position or ((previous or {}).get('position') or 'ALL' if personal else None),
                         'focus': focus, 'personal': personal}, inherit=personal)
     if choice and (previous or position):
         return options({'position': position or (previous or {}).get('position'),
@@ -136,6 +137,8 @@ def _coaching_focus(player: dict, team: dict) -> str | None:
 
 
 def _usage_lines(position: str, usage: dict | None, player: dict | None, team: dict, focus: str | None, limit: int) -> str:
+    if position == 'GK':
+        focus = None
     title = position + (f" {player['name']}" if player else '')
     lines = [title]
     if player:
@@ -205,11 +208,11 @@ def training_answer(request: dict, snapshot: dict | None) -> dict:
         return reply(f'{subject + "을 어느 자리에서 쓸지" if subject else "어느 자리의 조합이 궁금한지"} 알려주세요. '
                      '수미, RDM, 스트라이커처럼 자리를 알려주면 역할에 맞는 대체 조합을 골라드릴게요.')
 
-    roles = _ROLES.get(position, (position,))
+    roles = tuple(POSITIONS) if position == 'ALL' else _ROLES.get(position, (position,))
     players = {player['position']: player for player in (snapshot or {}).get('players', [])
                if player.get('lineup_role') == 'starter' and player['position'] in roles}
     team = {row['key']: row['value'] for row in (snapshot or {}).get('team_tactics', []) if row['status'] == 'present'}
-    slots = tuple(role for role in roles if role in players) or roles[:1]
+    slots = tuple(role for role in roles if role in players) or (('ST', 'LM', 'CDM', 'CB', 'GK') if position == 'ALL' else roles[:1])
     if position in ('DM', 'WING', 'FB') and not players:
         slots = roles if position == 'DM' else roles[:2]
     traits_only = request.get('kind') == 'traits'

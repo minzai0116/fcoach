@@ -7,6 +7,7 @@ type AttackerCard = {
   sp_id: number; grade: number; name: string; season_code: string; bp: string; position: string; overall: number;
   salary: number; colors: string[]; feet?: FootProfile | null; traits: { code: number; label: string }[]; additional_trait?: string;
   metrics: { label: string; value: number }[];
+  ranker_usage?: { percent: number | null; date: string | null; scope: string };
 };
 export type AttackerRecommendation = {
   position: string; scope: string; colors: string[]; budget_bp: string | null; grade: number; max_grade: number;
@@ -37,6 +38,8 @@ export function ScoutAttackerRecommendation({ result }: { result: AttackerRecomm
         <div className={styles.attackPlayerPrice}><strong>{priceText(card.bp)}</strong><small>급여 {card.salary}</small></div>
         <small>{card.position} 등록 OVR {card.overall} · {card.colors.join(" · ")}</small>
         <p>{card.metrics.map(metric => `${metric.label} ${metric.value}`).join(" · ")}</p>
+        {card.ranker_usage && <p><strong>{card.ranker_usage.percent == null ? "능력치로 보완한 대안 · 사용 표본 없음" : `포지션별 사용률 ${card.ranker_usage.percent}%`}</strong>
+          <small> · {card.ranker_usage.scope}{card.ranker_usage.date && ` · ${card.ranker_usage.date}`}</small></p>}
         <CardFeet profile={card.feet} />
         {!!card.traits.length && <ul className={styles.traits} aria-label="역할에 맞는 고유 특성">
           {card.traits.map(trait => <li key={trait.code}>{trait.label}</li>)}</ul>}
