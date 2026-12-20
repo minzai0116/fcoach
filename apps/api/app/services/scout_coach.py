@@ -422,6 +422,20 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if announcement := gameplay_announcement(message):
         observation.intent = 'patch'
         return {**base, **announcement}
+    if training := training_request(message, session.get('training_coach')):
+        observation.intent = 'training'
+        if training.get('clarify_topic') or not training['position']:
+            observation.outcome = 'clarification'
+        snapshot = None
+        if training['personal'] and training['position'] and feed_id:
+            try:
+                snapshot = get_public_feed(feed_id)
+            except SquadFeedError:
+                snapshot = {}
+        result = {**base, **training_answer(training, snapshot)}
+        if not training.get('clarify_topic'):
+            result['conversation'] = _store({'training_coach': training})
+        return result
     if trait_help := trait_question_answer(message):
         observation.intent = 'trait_advice'
         return {**base, **trait_help}
@@ -472,8 +486,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
             formation = session.get('tactic_formation')
         if formation:
             message = f'{formation} {style} 전술 추천'
-    training = training_request(message, None)
-    if not training and (guide := guide_answer(message)):
+    if guide := guide_answer(message):
         observation.intent = 'game_guide'
         topic = training_guide_topic(message)
         return {**base, **guide, **({'conversation': _store({'guide_topic': topic})} if topic else {})}
@@ -532,34 +545,15 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         if not positional.get('attacker_recommendation'):
             observation.outcome = 'clarification' if positional.pop('_needs_details', False) else 'no_result'
         return {**base, **positional}
-    previous_training = session.get('training_coach')
     previous_attacker = session.get('attacker_settings')
     if not previous_attacker and (built := session.get('squad_builder', {}).get('settings')):
         previous_attacker = {'budget': built.get('budget'), 'color_ids': [built['color_id']] if built.get('color_id') else [],
                              'grade': built['min_grade'], 'max_grade': built['max_grade']}
-    standalone = _clear_intent(message, 0) if not training else None
+    standalone = _clear_intent(message, 0)
     if previous_attacker and standalone is None and re.fullmatch(r'(?:이런|이거|그런|그거)(?:거|것)?(?:도)?(?:해주나|해줘|되나|돼|가능해)(?:요)?', normalized(message)):
         observation.intent = 'attacker'
         return {**base, 'answer': '플레이스타일 지표로도 공격수를 추천할 수 있어요. 분석한 기록에 맞춰 찾고 싶으면 “내 플레이스타일에 어울리는 공격수”라고 물어보세요.',
                 'conversation': conversation_key}
-    if previous_training and (standalone in (None, 'change')) and (
-            not training or training.get('clarify_topic') or training['personal'] and not training['position']):
-        training = training_request(message, previous_training) or training
-    if training:
-        observation.intent = 'training'
-        if training.get('clarify_topic') or not training['position']:
-            observation.outcome = 'clarification'
-        snapshot = None
-        if training['personal'] and training['position'] and feed_id:
-            try:
-                snapshot = get_public_feed(feed_id)
-            except SquadFeedError:
-                snapshot = {}
-        reply = {**base, **training_answer(training, snapshot)}
-        if not training.get('clarify_topic'):
-            reply['conversation'] = _store({'training_coach': training})
-        return reply
-
     context = {} if new_topic else _load(context_key)
     settings = context.get('settings')
     if settings and settings['feed_id'] != feed_id:

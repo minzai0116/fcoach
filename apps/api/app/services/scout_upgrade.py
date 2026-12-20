@@ -15,7 +15,7 @@ _PREFERENCE = {'드리블': 'dribble', '패스': 'pass', '슈팅': 'shot', '마�
 
 def upgrade_question(message: str) -> bool:
     text = normalized(message)
-    return bool(re.search(r'보강|업글|업그레이드|바꿀(?:선수|자리)|(?:누구|어느자리|윙|톱|수미|센터백|풀백|키퍼).{0,12}(?:교체|바꿔)', text)
+    return bool(re.search(r'보강|업글|업그레이드|바꿀(?:선수|자리|부분)|(?:누구|어느자리|윙|톱|수미|센터백|풀백|키퍼).{0,12}(?:교체|바꿔)', text)
                 or re.search(r'(?:빼고(?:싶|나면)?|대신).{0,16}(?:누(구|가)(?:를)?쓸|뭐쓸|추천)', text)
                 or re.search(r'(?:^|내팀|내스쿼드)내?(?:수미|볼란치|공미|중미|톱|윙|센터백|풀백|키퍼).{0,6}(?:뭐씀|뭐쓸|누구씀|누구쓸)', text)
                 and (text.startswith('내') or parse_budget(message)))
@@ -61,7 +61,7 @@ def _target(message: str, starters: list[dict], records: list[dict], previous: d
     chosen = [p for p in starters if (p['sp_id'], p['position']) == (previous.get('sp_id'), previous.get('position'))]
     if len(chosen) == 1:
         return chosen[0]
-    if not re.search(r'어디|어느자리|우선|어디부터|바꿀(?:선수|자리)', text):
+    if not re.search(r'어디|어느자리|우선|어디부터|바꿀(?:선수|자리|부분)', text):
         return None
     by_id = {(p['sp_id'], p['grade'], p['position']): p for p in starters}
     for player in records:

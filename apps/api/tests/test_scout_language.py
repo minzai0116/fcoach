@@ -103,7 +103,7 @@ class ScoutLanguageTest(TestCase):
             self.assertEqual(scout_coach.answer(None, None, '두심너프 해요?')['answer'], '공식 공지')
             self.assertEqual(patch_answer.call_args.args[1], {55})
             self.assertIn('능숙한 압박', scout_coach.answer(None, None, '볼란치 능압 어떤가여?')['answer'])
-            self.assertIn('어떤 카드에 장착', scout_coach.answer(None, None, '센백 신특 뭐 달아?')['answer'])
+            self.assertIn('프레데터 + 파이터', scout_coach.answer(None, None, '센백 신특 뭐 달아?')['answer'])
             model.assert_not_called()
 
     def test_community_tactics_uses_playstyle_without_leaving_the_formation(self):

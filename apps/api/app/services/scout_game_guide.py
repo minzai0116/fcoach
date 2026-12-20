@@ -116,6 +116,10 @@ def training_guide_topic(message: str) -> str | None:
     return topics[0][0] if len(topics) == 1 else None
 
 
+def training_guide_topics(message: str) -> list[str]:
+    return [name for name, _ in _matching_topics(normalized(message), _TRAINING_INDEX)]
+
+
 def guide_followup(message: str, topic: str | None) -> str:
     if topic and _PASS_KEY.search(message) and re.fullmatch(
             r'(?:그럼|그러면)?(?:zw|qw|zs|cs|s|w)(?:에도|도|에|는|은)?(?:발동(?:해|돼|하나)|적용(?:돼|되나)|됨|돼|먹혀)?[?!.]*',

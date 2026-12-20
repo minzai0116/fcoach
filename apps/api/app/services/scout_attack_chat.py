@@ -48,6 +48,9 @@ _ROLE = r'(?:' + '|'.join(re.escape(role) for role in (*_ROLE_ALIASES, 'LCB', 'R
 _POSITION_GROUP = re.compile(rf'(?<![A-Za-z])({_ROLE}(?:(?:\s*[,·+와과/]|\s+(?:및|랑))?\s*{_ROLE})*)(?![A-Za-z])', re.I)
 _POSITION_TOKEN = re.compile(_ROLE, re.I)
 _ALTERNATIVE = re.compile(r'(?<![a-z])or(?![a-z])|또는|혹은|중\s*(?:하나|한\s*개)|둘\s*중|하나만', re.I)
+_SPACED_TRAIT = '|'.join(r'\s*'.join(map(re.escape, name)) for name in sorted(_TRAIT_NAMES, key=len, reverse=True))
+_COUNTED_FRONT = re.compile(rf'(?P<traits>(?:(?:{_SPACED_TRAIT})[\s+·]*)+)'
+                            r'(?:격수|공격수|스트라이커|톱)\s*(?:1|한)\s*명', re.I)
 
 
 def _wing_team_question(text: str) -> bool:
@@ -191,6 +194,13 @@ def _attack_budget(message: str, text: str, settings: dict, count: int) -> str |
 
 
 def position_trait_rules(message: str, slots: dict) -> tuple[dict, str | None]:
+    counted = list(_COUNTED_FRONT.finditer(message))
+    if counted:
+        front = [slot for slot in slots if slot in ('ST', 'LS', 'RS', 'CF', 'LF', 'RF')]
+        if len(counted) > len(front):
+            return {}, '지정한 공격수 수가 포메이션의 공격수 자리보다 많아요. 각 자리를 LS·RS처럼 적어주세요.'
+        for slot, match in reversed(list(zip(front, counted))):
+            message = message[:match.start()] + f" {slot} {match['traits']} " + message[match.end():]
     groups = list(_POSITION_GROUP.finditer(message))
     rules = {}
     for index, group in enumerate(groups):
@@ -220,7 +230,7 @@ def position_trait_rules(message: str, slots: dict) -> tuple[dict, str | None]:
 
 
 def attack_settings(message: str, previous: dict | None, *, preferred_formation: str | None = None) -> tuple[dict, str | None]:
-    choose_color = team_color_question(message)
+    choose_color = team_color_question(message) or bool(_COUNTED_FRONT.search(message))
     text = normalized(message)
     wing_team = choose_color and _wing_team_question(text)
     defaults = {'grade': 8, 'max_grade': 11} if not previous else {}
@@ -243,7 +253,8 @@ def attack_settings(message: str, previous: dict | None, *, preferred_formation:
     slots = SEARCH_SLOTS[settings['formation']]
     rules, error = position_trait_rules(message, slots)
     if error:
-        return settings, error
+        budget_error = _attack_budget(message, text, settings, len(slots))
+        return settings, budget_error or error
     if rules:
         remembered = settings.get('slot_traits', {}) if not parse_formation(message) else {}
         settings.update(slot_traits={**remembered, **rules}, trait_codes=[], focus='both')

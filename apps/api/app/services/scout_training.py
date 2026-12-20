@@ -2,22 +2,26 @@
 
 import re
 
+from app.services.card_catalog import published_gold_traits
 from app.services.feed_features import labels
 from app.services.player_datacenter import COACH_HELPER_URL, POSITIONS, training_coach_usages
 from app.services.scout_lineup import parse_formation
 from app.services.scout_notices import normalized
+from app.services.scout_training_choices import alternative, choice_intro, choice_request, gold_advice, legal_training
 
 
 _ROLES = {
     'DM': ('CDM', 'LDM', 'RDM'), 'STRIKER': ('ST', 'LS', 'RS', 'CF', 'LF', 'RF'),
-    'CENTER_BACK': ('CB', 'LCB', 'RCB'), 'WING': ('LW', 'RW', 'LM', 'RM'),
+    'CENTER_BACK': ('CB', 'LCB', 'RCB'), 'WING': ('LW', 'RW', 'LM', 'RM'), 'FB': ('LB', 'RB', 'LWB', 'RWB'),
+    'CM': ('CM', 'LCM', 'RCM'), 'CAM': ('CAM', 'LAM', 'RAM'),
 }
 _POSITION = re.compile(r'(?<![A-Za-z0-9])(?:' + '|'.join(POSITIONS) + r')(?![A-Za-z0-9])', re.I)
 _POSITION_NAMES = (
     (r'수미|수비형미드필더|볼란치', 'DM'), (r'공미|공격형미드필더', 'CAM'),
     (r'중미|중앙미드필더', 'CM'), (r'센터백|중앙수비수', 'CENTER_BACK'), (r'골키퍼|키퍼', 'GK'),
     (r'우측풀백|오른쪽풀백', 'RB'), (r'좌측풀백|왼쪽풀백', 'LB'),
-    (r'원톱|투톱|톱|스트라이커|공격수', 'STRIKER'), (r'윙어|윙포워드|측면공격수', 'WING'),
+    (r'풀백|윙백', 'FB'), (r'우측윙|오른쪽윙', 'RW'), (r'좌측윙|왼쪽윙', 'LW'),
+    (r'원톱|투톱|톱|스트라이커|공격수', 'STRIKER'), (r'윙|측면공격수', 'WING'),
 )
 _TRAINING = re.compile(r'훈련(?:코치|특성)|코치(?:조합|추천|픽률)')
 _POPULAR = re.compile(r'랭커|상위권|인기|픽률|요즘|최근|많이(?:들)?쓰')
@@ -53,24 +57,61 @@ _OFFICIAL = {'title': '넥슨 훈련코치·특성 도우미', 'url': COACH_HELP
 def training_request(message: str, previous: dict | None) -> dict | None:
     text = normalized(message)
     if (_UNRELATED.search(text) or re.search(r'\bvs\b', message, re.I)
+            or re.search(r'\d[\d,.]*(?:억|조)|공격진|전방|(?:팀|팀컬러)(?:추천|어디)', text)
+            or re.search(r'전술(?:설정|자체|을?추천|짜)|포메이션(?:을)?(?:바꿔|추천)', text)
             or re.search(r'발동|효과|설명|조건|뜻|장착하는(?:법|방법)|장착(?:위치|메뉴)|레벨업|모집', text)):
         return None
     match = _POSITION.search(message)
     position = match[0].upper() if match else next((role for pattern, role in _POSITION_NAMES if re.search(pattern, text)), None)
     focus = next((key for key, pattern in _FOCUS if re.search(pattern, text)), None)
     personal, popular = bool(_PERSONAL.search(text)), bool(_POPULAR.search(text))
-    explicit = (_TRAINING.search(text) or position and '코치' in text and 'ai코치' not in text) and _RECOMMEND.search(text)
+    choice = choice_request(message)
+    new_traits = bool(re.search(r'신규특성|신특', text) and '훈련코치' not in text)
+    if choice and choice['kind'] == 'traits' and not (previous or new_traits or
+            position and re.search(r'필수|고정|빼|말고|대신|없어도|조합', text)):
+        choice = None
+
+    def options(request: dict, *, inherit: bool = True) -> dict:
+        saved = {key: value for key, value in (previous or {}).items()
+                 if key in ('excluded', 'included', 'excluded_traits', 'included_traits', 'kind')} if inherit else {}
+        if inherit and not choice:
+            saved.update({key: previous[key] for key in ('questioned', 'questioned_traits') if (previous or {}).get(key)})
+        result = {**saved, **request}
+        if new_traits:
+            result['kind'] = 'traits'
+        if choice:
+            suffix = '_traits' if choice['kind'] == 'traits' else ''
+            excluded, included = set(result.get('excluded' + suffix, ())), set(result.get('included' + suffix, ()))
+            codes = set(choice['codes'])
+            if choice['action'] == 'exclude':
+                excluded.update(codes)
+                included.difference_update(codes)
+            elif choice['action'] == 'include':
+                included.update(codes)
+                excluded.difference_update(codes)
+            else:
+                result['questioned' + suffix] = sorted(codes)
+            result.update({'excluded' + suffix: sorted(excluded), 'included' + suffix: sorted(included), 'kind': choice['kind']})
+        return result
+
+    explicit = (_TRAINING.search(text) or new_traits or position and '코치' in text and 'ai코치' not in text) and _RECOMMEND.search(text)
     if explicit and (position or popular or personal):
-        return {'position': position or ((previous or {}).get('position') if personal else None),
-                'focus': focus, 'personal': personal}
+        return options({'position': position or ((previous or {}).get('position') if personal else None),
+                        'focus': focus, 'personal': personal}, inherit=personal)
+    if choice and (previous or position):
+        return options({'position': position or (previous or {}).get('position'),
+                        'focus': focus or (previous or {}).get('focus'),
+                        'personal': personal or (previous or {}).get('personal', False)})
     position_only = position and (text == position.lower() or any(re.fullmatch(pattern, text) for pattern, _ in _POSITION_NAMES))
     no_topic = _NO_TOPIC.fullmatch(text)
-    followup = (no_topic or position_only or (position or focus or personal)
+    followup = (no_topic or position_only or new_traits or (position or focus or personal)
                 and (re.match(r'그럼|그러면|그렇다면|이어서', text) or _RECOMMEND.search(text)
                      or re.search(r'(?:은|는|도|에서는|에선|위주로|우선으로)$', text)))
     if previous and followup and not re.search(r'전술(?:설정|자체|을추천)|포메이션(?:을|을좀)?(?:바꿔|추천)|공격진', text):
-        return {'position': position or previous.get('position'), 'focus': focus or previous.get('focus'),
-                'personal': bool(no_topic or personal or (previous.get('personal', False) and not popular))}
+        return options({'position': position or previous.get('position'), 'focus': focus or previous.get('focus'),
+                        'personal': bool(no_topic or personal or (previous.get('personal', False) and not popular))})
+    if choice:
+        return options({'position': position, 'focus': focus, 'personal': personal})
     if no_topic:
         return {'position': None, 'focus': None, 'personal': True, 'clarify_topic': True}
     return None
@@ -112,7 +153,7 @@ def _usage_lines(position: str, usage: dict | None, player: dict | None, team: d
             lines.append('개인 전술 · ' + ' · '.join(settings))
 
     if not usage:
-        lines.append('공식 인기 조합을 지금 확인할 수 없어요.')
+        lines.append(_alternative_lines(position, None, {'focus': focus}))
         return '\n'.join(lines)
 
     combos = usage['combinations']
@@ -137,6 +178,21 @@ def _usage_lines(position: str, usage: dict | None, player: dict | None, team: d
     return '\n'.join(lines)
 
 
+def _alternative_lines(slot: str, usage: dict | None, request: dict) -> str:
+    included = request.get('included', ())
+    if any(not legal_training(code, slot) for code in included):
+        return '고정한 훈련코치 중 이 포지션에 적용되지 않는 특성이 있어요. 포지션 전용 조건을 확인해 주세요.'
+    if len(included) > 3:
+        return '기본 3특성 조합에 고정할 특성은 세 개까지 골라주세요.'
+    codes, official = alternative(slot, request['focus'], request, usage)
+    if len(codes) < 3:
+        return '제외 조건을 만족하는 기본 3특성 조합을 만들지 못했어요. 제외할 특성 중 하나를 다시 허용해주세요.'
+    evidence = (f"공식 공개 인기 조합 {official['rank']}위 · {official['ratio']:.2%}" if official else
+                '코치 제안 · 공개 인기 조합과 구분')
+    reason = ', '.join(_TRAIT_REASON[code] for code in codes if code in _TRAIT_REASON)
+    return f'추천 · {_names(codes)}\n{evidence}\n보완할 부분 · {reason or "이 자리의 역할과 자주 쓰는 조작"}'
+
+
 def training_answer(request: dict, snapshot: dict | None) -> dict:
     position = request['position']
     def reply(content: str, *sources: dict) -> dict:
@@ -145,16 +201,19 @@ def training_answer(request: dict, snapshot: dict | None) -> dict:
     if request.get('clarify_topic'):
         return reply('팀 전술 설정을 추천받고 싶나요, 아니면 특정 자리의 훈련코치 조합이 궁금한가요? 훈련코치라면 “내 수미 훈련코치 추천해줘”처럼 물어볼 수 있어요.')
     if not position:
-        return reply('어느 자리의 훈련코치 조합이 궁금하세요? 수미, RDM, 스트라이커처럼 자리를 알려주면 해당 포지션의 기록을 볼 수 있어요.')
+        subject = _names(request.get('questioned') or request.get('excluded') or request.get('included') or [])
+        return reply(f'{subject + "을 어느 자리에서 쓸지" if subject else "어느 자리의 조합이 궁금한지"} 알려주세요. '
+                     '수미, RDM, 스트라이커처럼 자리를 알려주면 역할에 맞는 대체 조합을 골라드릴게요.')
 
     roles = _ROLES.get(position, (position,))
     players = {player['position']: player for player in (snapshot or {}).get('players', [])
                if player.get('lineup_role') == 'starter' and player['position'] in roles}
     team = {row['key']: row['value'] for row in (snapshot or {}).get('team_tactics', []) if row['status'] == 'present'}
     slots = tuple(role for role in roles if role in players) or roles[:1]
-    if position in ('DM', 'WING') and not players:
+    if position in ('DM', 'WING', 'FB') and not players:
         slots = roles if position == 'DM' else roles[:2]
-    usage = training_coach_usages(slots)
+    traits_only = request.get('kind') == 'traits'
+    usage = training_coach_usages(slots) if not traits_only else {}
     paragraphs = []
     sources = [_OFFICIAL]
 
@@ -168,9 +227,31 @@ def training_answer(request: dict, snapshot: dict | None) -> dict:
         paragraphs.append('경기 검색에서 공개 피드를 연결하면 내 포메이션과 전술에 맞춰 추천할 수 있어요.'
                           if snapshot is None else '연결한 피드에서 요청한 선발 자리를 확인할 수 없어, 해당 포지션의 공식 집계를 보여드릴게요.')
 
-    paragraphs.extend(_usage_lines(slot, usage[slot], players.get(slot), team, request['focus'], 1 if index else 3)
-                      for index, slot in enumerate(slots))
+    choice = any(request.get(key) for key in ('excluded', 'included', 'questioned'))
+    if not traits_only:
+        if intro := choice_intro(request):
+            paragraphs.append(intro)
+        if choice:
+            alternatives = {}
+            for slot in slots:
+                alternatives.setdefault(_alternative_lines(slot, usage.get(slot), request), []).append(slot)
+            paragraphs.extend(f'{"·".join(positions)} {content}' for content, positions in alternatives.items())
+        else:
+            paragraphs.extend(_usage_lines(slot, usage.get(slot), players.get(slot), team, request['focus'], 1 if index else 3)
+                              for index, slot in enumerate(slots))
+        sources.append({'title': '넥슨 훈련코치 특성별 발동 조건표',
+                        'url': 'https://fconline.nexon.com/news/notice/view?n4ArticleSN=2562'})
+    known = published_gold_traits({player['sp_id'] for player in players.values() if player.get('sp_id')}) if players else {}
+    gold_groups = {}
+    for slot in slots:
+        player = players.get(slot) or {}
+        content, evidence = gold_advice(slot, request['focus'] or (_coaching_focus(player, team) if player else None),
+                                        known.get(player.get('sp_id')), player.get('grade'), request)
+        gold_groups.setdefault(content, []).append(slot)
+        sources.extend(evidence)
+    paragraphs.extend(f'{"·".join(positions)} {content}\n코치 제안 · 공식 특성의 역할을 기준으로 골랐어요.'
+                      for content, positions in gold_groups.items())
     dates = {row['updated_at'][:10] for row in usage.values() if row}
     if dates:
         paragraphs.append(f"{_SCOPE} · {', '.join(sorted(dates))} 갱신")
-    return reply('\n\n'.join(paragraphs), *sources)
+    return reply('\n\n'.join(paragraphs), *{source['url']: source for source in sources}.values())

@@ -11,10 +11,28 @@ from requests import Timeout
 from app.main import standalone_scout_coach
 from app.models import ScoutCoachRequest
 from app.services.scout_feedback import FEEDBACK_PATH, FeedbackDestination, FeedbackEvent
-from scripts.coach_feedback import create_receiver, initialize, prune, record, report
+from scripts.coach_feedback import create_receiver, deployment_boundary, initialize, prune, record, report
 
 
 class ScoutFeedbackTest(unittest.TestCase):
+    def test_report_excludes_predeployment_questions_and_labels_its_count_scope(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'questions.sqlite3'
+            initialize(path)
+            now = 1796500000
+            record(path, FeedbackEvent(category='training', outcome='clarification', question='배포 전 질문'), now - 50)
+            record(path, FeedbackEvent(category='training', outcome='answered', question='배포 후 질문'), now)
+            record(path, FeedbackEvent(category='training', outcome='answered'), now)
+            result = report(path, now + 1, 100, since=now - 10)
+            self.assertEqual([row['question'] for row in result['questions']], ['배포 후 질문'])
+            self.assertEqual(result['counts'], [{'category': 'training', 'outcome': 'answered', 'count': 1}])
+            self.assertEqual(result['counts_scope'], 'shared_questions_since_deployment')
+            self.assertEqual(len(report(path, now + 1, 100)['questions']), 2)
+            state_dir = Path(directory)
+            self.assertIsNone(deployment_boundary(state_dir))
+            (state_dir / 'latest-deployment.json').write_text(json.dumps({'at': now - 10, 'commit': 'a' * 40}))
+            self.assertEqual(deployment_boundary(state_dir)['at'], now - 10)
+
     def setUp(self):
         self.key = 'a' * 64
         self.destination = FeedbackDestination('http://127.0.0.1:8769' + FEEDBACK_PATH, self.key)

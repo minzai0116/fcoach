@@ -164,9 +164,12 @@ def evo_exchange_advice(message: str, *, followup: bool = False, now: datetime |
     if not _date('2026-12-10T13:00') <= now < _date('2027-02-18'):
         return None
     role = re.search(r'센터백|풀백|수비|공격|침투|원톱|투톱|마무리|공미|연계|수미|미드필더|윙|골키퍼|gk', text)
+    from app.services.scout_lineup import parse_formation
+
+    formation = parse_formation(message)
     request = (re.search(r'evo|에보|진화', text) and re.search(r'교환|진화', text)
                and re.search(r'추천|쓸만|누구|뭐가|할만', text))
-    if not request and not (followup and role and re.fullmatch(r'(?:그럼|그러면)?[a-z가-힣]{2,16}', text)):
+    if not request and not (followup and (role and re.fullmatch(r'(?:그럼|그러면)?[a-z가-힣]{2,16}', text) or formation)):
         return None
     if re.search(r'1차|evocu|evoep|에보씨유|에보이피', text):
         return None
@@ -187,6 +190,7 @@ def evo_exchange_advice(message: str, *, followup: bool = False, now: datetime |
     recommendations = [positions.get(position, groups[key])] if role else list(groups.values())
     return _reply('2차 EVO 교환 후보\n\n' + '\n'.join(f'• {item}' for item in recommendations)
                   + '\n\n대상 25FSL·25HR 8강 이상과 DNA 토큰이 필요해요.'
+                  + (f' {formation} 기준으로는 먼저 공격수·중원·센터백 후보를 나눠 볼 수 있어요.' if formation else '')
                   + ('' if role else ' 원하는 자리가 있으면 “센터백”처럼 포지션만 알려주세요.'),
                   _EVO_WAVE_TWO, _EVO_ROSTER)
 

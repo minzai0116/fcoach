@@ -15,7 +15,7 @@ from app.services.scout_price import format_bp
 from app.services.scout_squad import SALARY_LIMIT, _trait_setup
 
 
-_ROLE = re.compile(r'센터백|센백|중앙\s*수비수|수비(?:수)?\s*(?=조합)|풀백|윙백|수비형\s*미드필더|수미|중미|볼란치|'
+_ROLE = re.compile(r'센터백|센백|중앙\s*수비수|수비(?:수)?\s*(?=\s*조합)|풀백|윙백|수비형\s*미드필더|수미|중미|볼란치|'
                    r'(?<![A-Z])(?:LCB|RCB|CB|LWB|RWB|LB|RB|CDM|CM)(?![A-Z])', re.I)
 _GROUPS = {
     'CB': ('CB', 'LCB', 'RCB'), 'LB': ('LB', 'LWB'), 'RB': ('RB', 'RWB'),

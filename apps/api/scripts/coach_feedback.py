@@ -78,22 +78,50 @@ def record(path: Path, event: FeedbackEvent, now: int) -> None:
             )
 
 
-def report(path: Path, now: int, limit: int) -> dict:
+def report(path: Path, now: int, limit: int, *, since: int | None = None) -> dict:
     oldest_day, oldest_question = _cutoffs(now)
+    if since is not None:
+        oldest_question = max(oldest_question, since)
     with closing(_db(path)) as connection:
         counts = connection.execute(
             'SELECT category, outcome, SUM(total) AS count FROM counts WHERE day >= ? '
             'GROUP BY category, outcome ORDER BY count DESC, category, outcome', (oldest_day,),
-        )
+        ) if since is None else connection.execute(
+            'SELECT category, outcome, COUNT(*) AS count FROM questions WHERE received_at > ? '
+            'GROUP BY category, outcome ORDER BY count DESC, category, outcome', (oldest_question,))
         questions = connection.execute(
             'SELECT received_at, category, outcome, question FROM questions WHERE received_at > ? '
             'ORDER BY received_at DESC, id DESC LIMIT ?', (oldest_question, limit),
         )
         return {
+            'since': datetime.fromtimestamp(oldest_question, _KST).isoformat(),
+            'counts_scope': 'all_requests_30_days' if since is None else 'shared_questions_since_deployment',
+            'total_questions': connection.execute('SELECT COUNT(*) FROM questions WHERE received_at > ?',
+                                                  (oldest_question,)).fetchone()[0],
             'counts': [dict(row) for row in counts],
             'questions': [{**dict(row), 'received_at': datetime.fromtimestamp(row['received_at'], _KST).isoformat()}
                           for row in questions],
         }
+
+
+def deployment_boundary(state_dir: Path) -> dict | None:
+    path = state_dir / 'latest-deployment.json'
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text())
+    if type(data.get('at')) is not int or not re.fullmatch(r'[a-f0-9]{7,40}', data.get('commit', '')):
+        raise ValueError('Invalid deployment boundary')
+    return data
+
+
+def _timestamp(text: str) -> int:
+    try:
+        value = datetime.fromisoformat(text)
+        if value.utcoffset() is None:
+            raise ValueError
+        return int(value.timestamp())
+    except ValueError:
+        raise argparse.ArgumentTypeError('조회 시작 시각은 시간대가 포함된 ISO 날짜로 적어주세요.') from None
 
 
 def create_receiver(path: Path, key: str) -> FastAPI:
@@ -144,13 +172,34 @@ def main() -> None:
     serve = commands.add_parser('serve')
     serve.add_argument('--port', type=int, default=8769)
     read = commands.add_parser('report')
-    read.add_argument('--limit', type=int, default=30)
+    read.add_argument('--limit', type=int, default=100000)
+    window = read.add_mutually_exclusive_group()
+    window.add_argument('--since', type=_timestamp)
+    window.add_argument('--all', action='store_true', help='배포 기준을 적용하지 않고 보관된 전체 질문 조회')
+    mark = commands.add_parser('mark-deployment')
+    mark.add_argument('--at', type=_timestamp, required=True)
+    mark.add_argument('--commit', required=True)
     args = parser.parse_args()
     os.umask(0o077)
     path = args.state_dir / 'questions.sqlite3'
+    if args.command == 'mark-deployment':
+        if not re.fullmatch(r'[a-f0-9]{7,40}', args.commit) or args.at > int(time()):
+            parser.error('완료된 배포의 시각과 커밋을 입력해주세요.')
+        args.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        boundary = args.state_dir / 'latest-deployment.json'
+        temporary = boundary.with_suffix('.tmp')
+        temporary.write_text(json.dumps({'at': args.at, 'commit': args.commit}))
+        temporary.replace(boundary)
+        print('이후 질문 조회는 이 배포가 완료된 시각부터 집계합니다.')
+        return
     if args.command == 'report':
         initialize(path)
-        print(json.dumps(report(path, int(time()), max(0, args.limit)), ensure_ascii=False, indent=2))
+        boundary = None if args.all else deployment_boundary(args.state_dir)
+        since = args.since if args.since is not None else boundary['at'] if boundary else None
+        result = report(path, int(time()), max(0, args.limit), since=since)
+        if boundary and args.since is None:
+            result['deployment'] = boundary
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return
     key = (args.state_dir / 'receiver.key').read_text().strip()
     if not re.fullmatch(r'[a-f0-9]{64}', key):

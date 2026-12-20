@@ -15,6 +15,40 @@ def _card(sp_id, price, **positions):
 
 
 class ScoutAttackerTest(TestCase):
+    def test_style_conjunction_and_budget_do_not_become_player_names(self):
+        from app.services import scout_card_compare
+        players = {1: 'M. 이하', 2: '카카', 3: '호나우두'}
+        question = '30억 이하 컷백과 크로스를 잘 받아먹는 공격수 추천좀'
+        with (patch.object(scout_card_compare.player_name_catalog, 'get', return_value=players),
+              patch.object(scout_attacker, 'comparison_colors', return_value=_CATALOG),
+              patch.object(scout_attacker, '_recommend', return_value=([{'sp_id': 5}], False)),
+              patch.object(scout_coach, 'compare_cards') as compare,
+              patch.object(scout_coach, '_ask_model') as model):
+            self.assertFalse(scout_card_compare.comparison_question(question))
+            self.assertNotIn(1, scout_card_compare._find_ids(question, players))
+            result = scout_coach.answer(None, None, question)
+        self.assertEqual(result['attacker_recommendation']['budget_bp'], '3000000000')
+        self.assertEqual(result['attacker_recommendation']['position'], 'ST')
+        compare.assert_not_called()
+        model.assert_not_called()
+
+    def test_counted_striker_traits_parse_in_one_message_and_invalid_input_keeps_budget(self):
+        question = '140억 정도로 4222 lm rm 두심스스 윙+ 두심스스 격수 1명 라브트릭격수 한명 ㅊㅊ'
+        with patch.object(scout_attack_chat, 'comparison_colors', return_value=_CATALOG):
+            settings, error = scout_attack_chat.attack_settings(question, None)
+            self.assertIsNone(error)
+            self.assertEqual(settings['budget'], 14_000_000_000)
+            self.assertTrue(settings['all_colors'])
+            self.assertEqual(settings['slot_traits'], {
+                'LM': {'codes': [55, 63], 'match': 'all'}, 'RM': {'codes': [55, 63], 'match': 'all'},
+                'LS': {'codes': [55, 63], 'match': 'all'}, 'RS': {'codes': [52, 65], 'match': 'all'},
+            })
+            pending, error = scout_attack_chat.attack_settings('140억 4222 LM RM 두심스스 라브트릭', None)
+            self.assertIsNotNone(error)
+            fixed, error = scout_attack_chat.attack_settings('LM RM은 두심스스', pending)
+        self.assertIsNone(error)
+        self.assertEqual(fixed['budget'], 14_000_000_000)
+
     def test_budget_and_team_corrections_keep_the_requested_winger(self):
         monaco = {'id': 1040, 'name': 'AS 모나코'}
         catalog = {'colors': [monaco, _BARCA], 'defaults': [1016]}
