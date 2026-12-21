@@ -2239,19 +2239,17 @@ def run_analysis(
                 json.dumps({key: value for key, value in result.items() if key != 'coaching'}, ensure_ascii=True),
             ),
         )
-        cur.execute(
-            "DELETE FROM action_cards WHERE ouid = ? AND match_type = ? AND window_size = ?",
-            (ouid, match_type, window_size),
-        )
+        result['analysis_id'] = cur.lastrowid
         for action in actions:
             cur.execute(
                 """
                 INSERT INTO action_cards (
-                    ouid, match_type, window_size, action_rank, action_code, title, description,
+                    analysis_id, ouid, match_type, window_size, action_rank, action_code, title, description,
                     evidence_json, tactic_direction, tactic_delta_json, confidence, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    result['analysis_id'],
                     ouid,
                     match_type,
                     window_size,
@@ -2293,6 +2291,7 @@ def get_latest_analysis(ouid: str, match_type: int, window_size: int) -> dict[st
             return None
         if row['fresh_analysis_json']:
             saved = json.loads(row['fresh_analysis_json'])
+            saved['analysis_id'] = row['id']
             if saved.get('coaching_version') != COACHING_VERSION:
                 return {**saved, 'coaching': None, 'benchmark': {}, 'benchmark_meta': {'source': 'unavailable'},
                         'metric_gap_table': [], 'issues': {}, 'issue_scores': {}, 'actions': []}
@@ -2303,6 +2302,7 @@ def get_latest_analysis(ouid: str, match_type: int, window_size: int) -> dict[st
         base_rows = _completed_match_rows(rows)
         selected = base_rows[:window_size]
         return {
+            "analysis_id": row["id"],
             "ouid": row["ouid"],
             "match_type": row["match_type"],
             "window_size": row["window_size"],
@@ -2341,14 +2341,15 @@ def get_latest_actions(ouid: str, match_type: int, window_size: int) -> list[dic
             """
             SELECT *
             FROM action_cards
-            WHERE ouid = ? AND match_type = ? AND window_size = ?
-            ORDER BY created_at DESC, action_rank ASC
+            WHERE analysis_id = ? AND ouid = ? AND match_type = ? AND window_size = ?
+            ORDER BY action_rank ASC
             """,
-            (ouid, match_type, window_size),
+            (latest['analysis_id'], ouid, match_type, window_size),
         )
         rows = cur.fetchall()
         return [
             {
+                "analysis_id": row["analysis_id"],
                 "action_rank": row["action_rank"],
                 "action_code": row["action_code"],
                 "title": row["title"],

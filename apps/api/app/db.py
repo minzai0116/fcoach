@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from app.analytics_schema import EVENT_USER_NAMES, FAILURE_EVENTS, measurement_metadata, usage_summary
+from app.db_migrations import migrate_analysis_integrity
 
 
 BASE_DIR = Path(__file__).resolve().parents[3]
@@ -49,6 +50,7 @@ def purge_stale_nexon_api_data(days: int | None = None) -> dict[str, int | str]:
         rankers_deleted = max(0, cur.rowcount)
         cur.execute("UPDATE user_metrics_snapshot SET coaching_json = NULL WHERE created_at < ? AND coaching_json IS NOT NULL", (cutoff,))
         cur.execute("UPDATE user_metrics_snapshot SET analysis_json = NULL WHERE created_at < ? AND analysis_json IS NOT NULL", (cutoff,))
+        cur.execute("DELETE FROM action_cards WHERE created_at < ?", (cutoff,))
     return {
         "cutoff": cutoff,
         "matches_raw": matches_deleted,
@@ -74,6 +76,7 @@ def connect() -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA foreign_keys = ON')
     return conn
 
 
@@ -99,7 +102,7 @@ def init_db() -> None:
       payload_json TEXT NOT NULL,
       payload_hash TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      UNIQUE(match_id, payload_hash)
+      UNIQUE(ouid, match_type, match_id)
     );
 
     CREATE TABLE IF NOT EXISTS user_metrics_snapshot (
@@ -121,6 +124,7 @@ def init_db() -> None:
 
     CREATE TABLE IF NOT EXISTS action_cards (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      analysis_id INTEGER NOT NULL,
       ouid TEXT NOT NULL,
       match_type INTEGER NOT NULL,
       window_size INTEGER NOT NULL,
@@ -132,7 +136,9 @@ def init_db() -> None:
       tactic_direction TEXT NOT NULL,
       tactic_delta_json TEXT NOT NULL,
       confidence REAL NOT NULL,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(analysis_id, ouid, match_type, window_size)
+        REFERENCES user_metrics_snapshot(id, ouid, match_type, window_size) ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS experiment_runs (
@@ -240,16 +246,16 @@ def init_db() -> None:
             cur.execute("ALTER TABLE user_metrics_snapshot ADD COLUMN coaching_json TEXT")
         if "analysis_json" not in columns:
             cur.execute("ALTER TABLE user_metrics_snapshot ADD COLUMN analysis_json TEXT")
-        cur.execute(
-            """
-            DELETE FROM matches_raw
-            WHERE id NOT IN (
-              SELECT MAX(id)
-              FROM matches_raw
-              GROUP BY ouid, match_type, match_id
-            )
-            """
-        )
+        migrate_analysis_integrity(cur.connection)
+        # Rebuilding legacy tables removes their indexes; recreate them after the upgrade.
+        for statement in (
+            'CREATE INDEX IF NOT EXISTS idx_matches_raw_ouid_type_date ON matches_raw (ouid, match_type, match_date DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_matches_raw_ouid_type_match ON matches_raw (ouid, match_type, match_id)',
+            'CREATE INDEX IF NOT EXISTS idx_matches_raw_created_at ON matches_raw (created_at DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_actions_latest ON action_cards (ouid, match_type, window_size, created_at DESC, action_rank ASC)',
+            'CREATE INDEX IF NOT EXISTS idx_actions_analysis ON action_cards (analysis_id, action_rank)',
+        ):
+            cur.execute(statement)
     purge_stale_nexon_api_data()
 
 
@@ -261,6 +267,7 @@ def upsert_matches(
     inserted = 0
     seen_match_ids: set[str] = set()
     with db_cursor() as cur:
+        cur.execute('BEGIN IMMEDIATE')
         for row in rows:
             match_id = str(row.get("match_id", "")).strip()
             if not match_id or match_id in seen_match_ids:
@@ -279,16 +286,12 @@ def upsert_matches(
             existed = cur.fetchone() is not None
             cur.execute(
                 """
-                DELETE FROM matches_raw
-                WHERE ouid = ? AND match_type = ? AND match_id = ?
-                """,
-                (ouid, match_type, match_id),
-            )
-            cur.execute(
-                """
                 INSERT INTO matches_raw (
                     ouid, match_type, match_id, match_date, payload_json, payload_hash, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(ouid, match_type, match_id) DO UPDATE SET
+                    match_date=excluded.match_date, payload_json=excluded.payload_json,
+                    payload_hash=excluded.payload_hash, created_at=excluded.created_at
                 """,
                 (
                     ouid,
@@ -302,19 +305,6 @@ def upsert_matches(
             )
             if not existed:
                 inserted += 1
-        cur.execute(
-            """
-            DELETE FROM matches_raw
-            WHERE ouid = ? AND match_type = ?
-              AND id NOT IN (
-                SELECT MAX(id)
-                FROM matches_raw
-                WHERE ouid = ? AND match_type = ?
-                GROUP BY match_id
-              )
-            """,
-            (ouid, match_type, ouid, match_type),
-        )
     return inserted
 
 

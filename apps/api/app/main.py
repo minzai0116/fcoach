@@ -947,7 +947,7 @@ def analysis_progress(request: Request, progress_id: str):
 
 def _analysis_run(req: AnalysisRunRequest) -> dict[str, Any]:
     assert req.ouid is not None
-    cache_key = f"latest_analysis:empirical_v7:{req.ouid}:{req.match_type}:{req.window}"
+    cache_key = f"latest_analysis:empirical_v8:{req.ouid}:{req.match_type}:{req.window}"
     request_fingerprint = hashlib.sha256(
         json.dumps(req.model_dump(exclude={'progress_id', 'nickname'}), sort_keys=True, ensure_ascii=True).encode()
     ).hexdigest()
@@ -1006,7 +1006,7 @@ def analysis_latest(
     match_type: int = Query(..., ge=1),
     window: int = Query(30, ge=0),
 ) -> dict[str, Any]:
-    cache_key = f"latest_analysis:empirical_v7:{ouid}:{match_type}:{window}"
+    cache_key = f"latest_analysis:empirical_v8:{ouid}:{match_type}:{window}"
     cached = cache.get_json(cache_key)
     if cached:
         return cached
