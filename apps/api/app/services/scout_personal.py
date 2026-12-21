@@ -65,10 +65,23 @@ def upgrade_overview(profile: dict) -> str:
         if lower:
             priorities.append((len(lower), player, lower[0]))
     priorities.sort(key=lambda item: item[0], reverse=True)
+    context = ''
     if not priorities:
-        return ('선수별 기록에서 보강 우선순위를 정할 만큼 낮게 나온 지표가 없어요. '
-                '현재 선수 중 체감이 아쉬운 이름이나 자리를 알려주면 그 선수와 교체 후보를 비교할게요.')
-    lines = ['기록상 먼저 점검할 자리']
+        seen = set()
+        for plan in (profile.get('ranker') or {}).get('advice', []):
+            for player in plan.get('players', []):
+                key = player['position'], player['name']
+                if key in seen or not player.get('trials'):
+                    continue
+                seen.add(key)
+                metric = {**player, 'value': player['success'] / player['trials'], 'unit': 'rate'}
+                priorities.append((1, player, metric))
+        context = '선수별 과거 비교 기록이 부족해 악화됐다고 판단할 수는 없어요. 팀 보완 과제에 연결된 현재 기록부터 확인했어요.'
+    if not priorities:
+        return ('선수별 비교 지표가 부족해 교체 우선순위를 단정하기 어려워요. '
+                '체감이 아쉬운 선수 이름이나 자리와 구매 예산을 알려주세요. '
+                '예를 들어 “LM 보강, 예산 30억”이면 현재 선수와 실제 교체 후보를 비교할게요.')
+    lines = [*([context] if context else []), '기록상 먼저 점검할 자리']
     for _, player, metric in priorities[:3]:
         lines.append(f"• {player['position']} {player['name']} · {metric['label']} {format_metric(metric)} "
                      f"({metric.get('success', 0):g}/{metric.get('trials', 0):g}회)")

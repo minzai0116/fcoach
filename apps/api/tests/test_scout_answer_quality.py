@@ -127,6 +127,18 @@ class AnswerQualityTest(unittest.TestCase):
         self.assertIn('6/10회', reply['answer'])
         self.assertIn('LM 보강, 예산 30억', reply['answer'])
 
+    def test_upgrade_uses_current_coaching_evidence_without_inventing_a_historical_decline(self):
+        profile = {'ranker': {'advice': [{'players': [
+            {'position': 'RB', 'name': '오른쪽 풀백', 'label': '태클 성공률', 'success': 21, 'trials': 48},
+            {'position': 'RB', 'name': '오른쪽 풀백', 'label': '태클 성공률', 'success': 21, 'trials': 48}]}]}}
+        reply = scout_personal.upgrade_overview(profile)
+        self.assertIn('과거 비교 기록이 부족', reply)
+        self.assertEqual(reply.count('RB 오른쪽 풀백'), 1)
+        self.assertIn('21/48회', reply)
+        self.assertIn('RB 보강, 예산 30억', reply)
+        empty = scout_personal.upgrade_overview({})
+        self.assertIn('이름이나 자리와 구매 예산', empty)
+
     def test_goalkeeper_intrinsic_traits_are_not_erased_or_given_field_traits(self):
         inherent, extra, _ = scout_squad._trait_setup({57, 60, 1}, 'GK', 'balanced', {})
         self.assertEqual(inherent, (57, 60))
