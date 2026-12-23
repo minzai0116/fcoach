@@ -23,7 +23,7 @@ from app.services.scout_insights import ranker_insight, trend_insight
 from app.services.scout_inference import CoachUnavailable, infer, model_name, remote_enabled
 from app.services.scout_language import normalize_question
 from app.services.scout_lineup import describe_lineup, lineup_question, parse_formation
-from app.services.scout_notices import gameplay_announcement, mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
+from app.services.scout_notices import gameplay_announcement, maintenance_event_answer, mentioned_traits, normalized, patch_answer, patch_notices, retrieve_notices, trait_name
 from app.services.scout_game_guide import guide_answer, guide_followup, training_guide_topic
 from app.services.scout_group_compare import (Candidate, compare_groups, current_pair_request, extra_candidate, fixed_pair_request,
                                              comparison_conditions, comparison_edit, followup_style, remember_groups, request_groups, saved_groups)
@@ -382,6 +382,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     message, new_topic = split_new_topic(message)
     message = normalize_card_grades(normalize_question(message))
     base = {'model': model_name(), 'timings_ms': {}, 'sources': [], 'conversation': None}
+    if event := maintenance_event_answer(message):
+        observation.intent = 'game_guide'
+        return {**base, **event}
     if coupon := coupon_answer(message):
         observation.intent = 'shop'
         return {**base, **coupon}

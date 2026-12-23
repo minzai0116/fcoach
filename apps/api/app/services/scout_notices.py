@@ -70,6 +70,12 @@ _ANALYSIS_ROOM_SUMMARIES = {
     6372: '전력분석실에서 중앙 집중 등 플레이 스타일 4종이 돌아왔고, 속전속결 등 4종이 제외됐어요.',
 }
 _MAINTENANCE_SUMMARIES = {
+    6438: (
+        '해피 홀리데이 더블 버닝은 크리스마스 12/25~12/27, 새해 1/1~1/3에 진행하고 보상은 1/6까지 받을 수 있어요.',
+        '공식경기 1vs1·2vs2 20판 이벤트 1주차는 12/24 오전 9시에 시작해요. 2주차는 12/31, 3주차는 1/7에 시작해요.',
+        '유망주 원석 발굴은 12/24 오전 9시부터 1/28 점검 전까지, 매주 오겠어 3차는 12/24~12/30에 진행해요.',
+        '거래불가 EVO 11강 선수를 진화 전 재료 선수와 토큰으로 돌려받는 반환 에이전트가 다시 추가됐어요.',
+    ),
     _DECEMBER_MAINTENANCE: (
         'PC의 땅볼 패스(S·Z+S)에서 입력 방향이 더 크게 반영되고, 패스 리시버 결정 옵션 7~9의 동작이 수정됐어요.',
         'PC의 GK 공중볼 장악·체이서·프레데터가 조정됐고, 프리롬에서 신규 특성 발동 아이콘을 볼 수 있어요.',
@@ -191,6 +197,8 @@ def _maintenance_content(notice: dict) -> dict | None:
     body = page.select_one('.content_body') if page is not None else None
     if body is None:
         return None
+    for removed in body.select('del, s, strike, [style*="line-through"]'):
+        removed.decompose()
     table_topics = _table_topics(body)
     numbered, routine = _numbered_topics(body)
     topics = list(dict.fromkeys([*table_topics, *numbered]))[:32]
@@ -200,6 +208,32 @@ def _maintenance_content(notice: dict) -> dict | None:
     if summary is None:
         summary = [f'{topic} 변경 사항이 안내됐어요.' if topic in table_topics else topic for topic in topics[:4]]
     return {**notice, 'topics': topics, 'summary': summary}
+
+
+def maintenance_event_answer(message: str, *, today: date | None = None) -> dict | None:
+    today = today or datetime.now(ZoneInfo('Asia/Seoul')).date()
+    if not date(2026, 12, 23) <= today < date(2027, 1, 29):
+        return None
+    text = normalized(message)
+    if re.search(r'공식경기.*20판|20판.*(?:이벤트|플레이|보상)|공경20판', text) and (
+            '이벤트' in text or not re.search(r'내기록|내경기|최근|분석|승률|성공률', text)):
+        answer = ('공식경기 1vs1·2vs2 20판 플레이 이벤트\n\n'
+                  '• 1주차: 12/24 오전 9시~12/30 23:59 · UC 11강 찬스, 11강 5% 보상\n'
+                  '• 2주차: 12/31 0시~1/6 23:59 · 수수료 50% 할인 쿠폰 확정, 11강 5% 보상\n'
+                  '• 3주차: 1/7 0시~1/13 23:59 · 1억+ 보상\n\n'
+                  '1주차 시작은 수정된 오전 9시 기준이에요. 공식 친선은 공지에 적힌 공식경기 1vs1·2vs2와 다른 모드예요.')
+    elif re.search(r'해피홀리데이|더블버닝|크리스마스버닝|새해버닝', text):
+        answer = ('해피 홀리데이 더블 버닝\n\n'
+                  '• 크리스마스: 12/25 0시~12/27 23:59:59\n'
+                  '• 새해: 2027년 1/1 0시~1/3 23:59:59\n'
+                  '• 보상 수령: 2027년 1/6 23:59:59까지\n\n'
+                  '이벤트별 참여 조건과 달성 보상은 공식 이벤트 화면에서 확인하세요.')
+    elif '유망주원석발굴' in text:
+        answer = ('유망주 원석 발굴은 2026년 12/24 오전 9시부터 2027년 1/28 점검 전까지로 안내됐어요. '
+                  '12/23 점검에서 추가됐지만 참여 시작은 다음 날 오전 9시예요.')
+    else:
+        return None
+    return {'answer': answer, 'sources': [{'title': '넥슨 12월 23일 정기점검 안내', 'url': _notice_url(6438)}]}
 
 
 def fetch_recent_updates(*, require_latest: bool = False) -> list[dict]:
@@ -317,6 +351,9 @@ def patch_answer(message: str, codes: set[int]) -> dict:
 
     period = _PERIOD.search(message)
     requested_day = _requested_day(message)
+    if requested_day is None and '오늘' in message:
+        today = datetime.now(ZoneInfo('Asia/Seoul')).date()
+        requested_day = today.month, today.day
     updates = _recent_updates()
     if period:
         year, month = period.groups()

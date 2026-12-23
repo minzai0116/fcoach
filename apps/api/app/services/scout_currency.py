@@ -17,6 +17,7 @@ COIN_GUIDE = f'{EVENTS}/agent/reward/261029CSTU'
 TOKEN_GUIDE = f'{EVENTS}/261029/s/EVOClassRewards'
 EVO_SCHEDULE = f'{NEXON}/news/notice/view?n4ArticleSN=6385'
 _EVO_WAVE_TWO = ('넥슨 2차 EVO 운영 변경 공지', f'{NEXON}/news/notice/view?n4ArticleSN=6421')
+_EVO_RETURN_RESUMED = ('넥슨 EVO 반환 에이전트 재추가 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6429')
 _EVO_NEW_CLASSES = ('넥슨 신규 EVO 클래스 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6418')
 _EVO_ROSTER = ('넥슨 EVO 교환 가능 선수와 신규 특성', 'https://fco.vod.nexoncdn.co.kr/list/2026/12/EVO_vDE6lEjp.html')
 _EVO_INSTANT_BUY = ('넥슨 12월 10일 즉시 구매 운영 안내', f'{NEXON}/news/notice/view?n4ArticleSN=6427')
@@ -131,6 +132,12 @@ def _evo_market_answer(text: str, now: datetime) -> dict | None:
     trading = re.search(r'거래|판매|귀속|교불|교가|워크퍼밋|반환|진화|교환|특성', text)
     if not evo or not (_date('2026-12-10T13:00') <= now < _date('2027-02-18') or '2026년' in text):
         return None
+    if '반환' in text and _date('2026-12-23T12:00') <= now < _date('2027-02-18'):
+        return _reply('12월 23일 정기점검 후 2차 EVO 반환 에이전트가 다시 추가됐어요. '
+                      '거래불가 EVO 11강 선수를 진화 전 재료 선수와 토큰으로 돌려받는 의뢰예요. '
+                      '이용을 제한했던 해당 의뢰의 재개 안내이며, 워크 퍼밋으로 거래 가능 카드로 바꾸는 기능은 아니에요. '
+                      '반환 가능 조건과 대상 카드는 에이전트 의뢰에서 확인하세요.',
+                      _EVO_RETURN_RESUMED, ('넥슨 12월 23일 정기점검', f'{NEXON}/news/notice/view?n4ArticleSN=6438'))
     if wave_two and re.search(r'복구|강화.{0,6}되돌|강화.{0,6}원복', text):
         return _reply('2차 EVO 재료 카드의 강화 복구는 12월 8일 오후 6시부터 12월 9일 오후 11시까지 '
                       '명단 대상 선수를 강화한 기록이 있는 경우에 신청할 수 있어요. '

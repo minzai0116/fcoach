@@ -12,7 +12,8 @@ from app.services.player_datacenter import DatacenterError, _markup, _number, _p
 
 _CACHE = CacheClient()
 _POOL = ThreadPoolExecutor(max_workers=6)
-_ALIASES = {'26HEROES': '26HR', '25HEROES': '25HR', '24HEROES': '24HR', '23HEROES': '23HR', 'NO.7': 'NO7', 'TKI': 'K'}
+_ALIASES = {'26HEROES': '26HR', '25HEROES': '25HR', '24HEROES': '24HR', '23HEROES': '23HR',
+            'NO.7': 'NO7', 'TKI': 'K', '26PL': '26PLA'}
 _RANK = re.compile(r'개봉일\s*0\s*~\s*1시\s*사이\s*기준가\s*TOP\s*(\d+)', re.I)
 _GRADES = re.compile(r'\((\d{1,2})(?:\s*~\s*(\d{1,2}))?강(?:\s*,\s*(\d{2,3})\+)?\)\s*$')
 _ROWS = '//div[@class="tr"][.//input[starts-with(@name,"Strong")]]'
