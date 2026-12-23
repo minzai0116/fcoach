@@ -34,6 +34,20 @@ class December23UpdateTest(TestCase):
         self.assertIn('12월 23일', reply['answer'])
         self.assertIn('따로 안내되지', reply['answer'])
 
+    def test_natural_maintenance_questions_route_to_official_notice_without_model(self):
+        notice = {'article_id': 6438, 'date': '2026-12-23', 'topics': ['신규 이벤트'],
+                  'summary': [], 'title': '(완료) 12/23(수) 정기점검', 'url': scout_notices._notice_url(6438)}
+        with (patch.object(scout_notices, '_recent_updates', return_value=[notice]),
+              patch.object(scout_notices, 'datetime', wraps=datetime) as clock,
+              patch.object(scout_coach, '_ask_model') as model):
+            clock.now.return_value = datetime(2026, 12, 23, 12, tzinfo=sources.KST)
+            for message in ('오늘 점검 내용 알려줘', '이번 점검 뭐 바뀜?', '최근 점검 공지 알려줘', '12/23 점검 내용'):
+                reply = scout_coach.answer(None, None, message)
+                self.assertIn('12월 23일 정기점검', reply['answer'])
+                self.assertIn('EVO', reply['answer'])
+            model.assert_not_called()
+        self.assertNotEqual(scout_coach._clear_intent('내 스쿼드 점검해줘', 0), 'patch')
+
     def test_struck_through_start_time_is_not_read_as_a_current_schedule(self):
         for removed in ('<s>0시</s>', '<span style="text-decoration: line-through;">0시</span>'):
             page = BeautifulSoup(f'<div class="content_body"><p>1. 공식경기 20판: 오전 {removed} 9시 시작</p></div>', 'lxml')

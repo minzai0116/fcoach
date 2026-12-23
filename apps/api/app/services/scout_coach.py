@@ -314,7 +314,7 @@ def _clear_intent(message: str, number: int) -> str | None:
         return 'lineup'
     if re.search(r'(?:다시|재)(?:추천|검색|조회|찾)|(?:선수|카드|후보)(?:만)?(?:으로)?(?:추천|찾아)', text):
         return 'change'
-    if re.search(r'패치|업데이트|정기점검|어떻게바뀌었|발동조건|무슨효과', text) or (
+    if re.search(r'패치|업데이트|정기점검|(?:오늘|최근|이번|금일)점검|점검(?:내용|변경|공지)|어떻게바뀌었|발동조건|무슨효과', text) or (
             re.search(r'너프|버프|상향|하향', text) and mentioned_traits(message)):
         return 'patch'
     if number or re.search(r'추천(?:한)?이유|왜(?:이|추천|골랐|좋은)|장단점', text):
