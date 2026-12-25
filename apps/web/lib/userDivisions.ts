@@ -1,5 +1,6 @@
 type Tier = { status: string; name: string | null; as_of: string | null; icon_url?: string | null };
 export type UserDivisions = { current: Tier; highest: Tier };
+export const TIER_UPDATE_NOTE = "공식 기록 기준이에요. 승급 직후에는 반영이 늦을 수 있어요.";
 
 export function currentTierLabel(tier?: Tier) {
   return tier?.status === "no_current_season_match" ? "경기 기록 없음" : tier?.name ?? "확인 안 됨";

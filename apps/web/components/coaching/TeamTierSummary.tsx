@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { requestApi } from "../../lib/apiClient";
-import { currentTierLabel, tierDateLabel, type UserDivisions } from "../../lib/userDivisions";
+import { currentTierLabel, tierDateLabel, TIER_UPDATE_NOTE, type UserDivisions } from "../../lib/userDivisions";
 import type { PlayStyle } from "../../types/analysis";
 import { TeamPlayStyle } from "./TeamPlayStyle";
 
@@ -25,7 +25,7 @@ export function TeamTierSummary({ ouid, playStyle }: { ouid: string; playStyle?:
         <strong>{!loaded ? "조회 중…" : key === 'current' ? currentTierLabel(tier) : tier?.name ?? "확인 안 됨"}</strong>
         <small>{key === 'current'
           ? <>이번 시즌 1대1{date && <><br />{date} 경기</>}</>
-          : `1대1 공식경기${date ? ` · ${date} 달성` : ''}`}</small>
+          : <>1대1 공식경기{date ? ` · ${date} 달성` : ''}<br />{TIER_UPDATE_NOTE}</>}</small>
       </div>;
     })}
     {playStyle && <TeamPlayStyle style={playStyle} />}

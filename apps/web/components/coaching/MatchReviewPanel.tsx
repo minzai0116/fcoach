@@ -5,7 +5,7 @@ import type { AnalysisPayload, MatchType } from "../../types/analysis";
 import type { MatchMetricValue, MatchReview, MatchReviewSide } from "../../types/matchReview";
 import { requestApi } from "../../lib/apiClient";
 import { MATCH_LABELS } from "../../lib/uiConstants";
-import { currentTierLabel, tierDateLabel } from "../../lib/userDivisions";
+import { currentTierLabel, tierDateLabel, TIER_UPDATE_NOTE } from "../../lib/userDivisions";
 import { InteractiveShotMap } from "./InteractiveShotMap";
 import { ControllerIcon } from "./ControllerIcon";
 import { matchScoreText } from "../../lib/footballDisplay";
@@ -22,7 +22,7 @@ function DivisionCard({ side, label }: { side: MatchReviewSide; label: string })
     {side.profile?.current_nickname && side.profile.current_nickname !== side.nickname && <p>현재 감독명 · {side.profile.current_nickname}</p>}
     <dl>
       <div><dt>이번 시즌 최근 1대1 경기 티어</dt><dd>{currentTierLabel(current)}{current?.name && currentDate && <small>{currentDate} 경기 기준</small>}</dd></div>
-      <div><dt>역대 최고 1대1 등급</dt><dd>{highest?.name ?? "정보 없음"}{highest?.name && highestDate && <small>{highestDate} 달성</small>}</dd></div>
+      <div><dt>역대 최고 1대1 등급</dt><dd>{highest?.name ?? "정보 없음"}{highest?.name && highestDate && <small>{highestDate} 달성</small>}<small>{TIER_UPDATE_NOTE}</small></dd></div>
     </dl>
   </article>;
 }

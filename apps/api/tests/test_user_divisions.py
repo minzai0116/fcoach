@@ -64,6 +64,24 @@ class UserDivisionTest(unittest.TestCase):
             self.assertEqual(self.client.fetch_match_ids.call_count, 3)
             self.assertEqual(self._highest_requests(), 2)
 
+    def test_previous_six_hour_highest_cache_is_not_reused(self):
+        self.client._get.side_effect = lambda path, params: (
+            [{'divisionId': 1000, 'divisionName': '슈퍼 챌린지'}, {'divisionId': 1200, 'divisionName': '챌린저2'}]
+            if 'static' in path else [{'matchType': 50, 'division': 1000, 'achievementDate': '2026-10-30T00:00:00'}])
+        profiles._CACHE.set_json('user_divisions:highest:v4:user-id-123',
+                                 {'tier': {'status': 'available', 'name': '챌린저1'}, 'fetched_at': '2026-10-29'},
+                                 ttl_sec=6 * 3600)
+        self.assertEqual(self._lookup()['highest']['name'], '슈퍼 챌린지')
+        self.assertEqual(self._highest_requests(), 1)
+        self.assertLessEqual(profiles._HIGHEST_TTL, 3600)
+
+    def test_victory_alone_does_not_invent_an_unreported_promotion(self):
+        self.client.fetch_match_detail.return_value['matchInfo'][1].update(
+            division=1100, matchDetail={'matchResult': '승', 'matchEndType': 0})
+        result = self._lookup()
+        self.assertEqual(result['current']['name'], '챔피언스')
+        self.assertEqual(result['highest']['name'], '챔피언스')
+
     def test_unavailable_current_retries_without_evicting_highest(self):
         match = self.client.fetch_match_detail.return_value
         self.client.fetch_match_detail.side_effect = [RuntimeError('Unavailable'), match]
