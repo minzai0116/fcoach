@@ -22,7 +22,7 @@ _EMBLEMS = {code: f'https://ssl.nexon.com/s2/game/fo4/obt/rank/large/update_2026
 
 
 def _names(client):
-    data = _CACHE.get_json('user_divisions:metadata')
+    data = _CACHE.get_json('user_divisions:metadata', local_ttl_sec=60)
     if data is None:
         data = client._get('/static/fconline/meta/division.json', {})
         if isinstance(data, list):
@@ -38,7 +38,7 @@ def _tier(code, names, as_of, source):
 
 def _previous_season_end(today):
     key = 'user_divisions:previous_season_end:v1'
-    cached = _CACHE.get_json(key)
+    cached = _CACHE.get_json(key, local_ttl_sec=30)
     if cached is not None:
         return date.fromisoformat(cached['end']) if cached.get('end') else None
     response = requests.get(_OFFICIAL_RANK_URL, params={'rt': '1vs1'}, timeout=4)
@@ -105,7 +105,7 @@ def get_user_divisions(ouid):
     if season_end is not None and today > season_end:
         keys['current'] = f'user_divisions:current:v4:{season_end}:{ouid}'
     keys['highest'] = f'user_divisions:highest:v5:{ouid}'
-    cached = _CACHE.get_many_json(list(keys.values()))
+    cached = _CACHE.get_many_json(list(keys.values()), local_ttl_sec=15)
     missing = {kind: key for kind, key in keys.items() if key not in cached}
     result = {'current': _tier(None, {}, None, 'latest_official_match'),
               'highest': _tier(None, {}, None, 'maxdivision')}

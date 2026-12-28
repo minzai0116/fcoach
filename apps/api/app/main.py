@@ -494,7 +494,8 @@ def start_season_recap(request: Request, nickname: str = Query(..., min_length=2
     try:
         return {'job': season_recap_store.request_report(user.ouid, user.nickname)}
     except RuntimeError as error:
-        raise HTTPException(status_code=503, detail='월말 결산을 준비하지 못했어요. 잠시 후 다시 시도해주세요.') from error
+        raise HTTPException(status_code=503, detail='현재 결산 기록을 불러올 수 없어요. 서비스 복구 후 다시 확인해주세요.',
+                            headers={'Retry-After': '300'}) from error
 
 
 @app.get('/season-recap/availability', include_in_schema=False)

@@ -34,7 +34,7 @@ class RankerBenchmarkCacheTest(unittest.TestCase):
     @patch.object(benchmark, '_CACHE')
     def test_cold_instance_reuses_last_real_snapshot(self, cache):
         saved = snapshot(1)
-        cache.get_json.side_effect = lambda key: saved if key == benchmark.LAST_VALID_KEY else None
+        cache.get_json.side_effect = lambda key, **_: saved if key == benchmark.LAST_VALID_KEY else None
         self.assertEqual(benchmark.get_ranker_benchmark(), saved)
         self.assertIsNone(benchmark.cached_ranker_benchmark(max_age_hours=24))
 

@@ -431,6 +431,11 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if announcement := gameplay_announcement(message):
         observation.intent = 'patch'
         return {**base, **announcement}
+    if re.search(r'감독\s*모드|감모', message):
+        observation.intent = 'game_guide'
+        return {**base, 'answer': '감독모드는 아직 검증된 전술·스쿼드 자료를 확보하지 못했어요. '
+                                '현재 추천에 쓰는 공식경기 1대1 자료로 감독모드의 성능이나 슈퍼챔피언스 달성을 판단하기는 어려워요. '
+                                '선수 능력치·시세를 비교하거나 공식경기 1대1 스쿼드를 구성하는 질문은 도와드릴 수 있어요.'}
     if topic := personal_topic(message):
         observation.intent = 'personal_advice'
         profile = _load(analysis_key or session.get('analysis_key'))

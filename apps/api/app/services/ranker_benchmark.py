@@ -34,7 +34,7 @@ def _snapshot_age(snapshot, now=None):
 def cached_ranker_benchmark(max_age_hours=None):
     limit = min(nexon_api_data_ttl_days() * 86400, max_age_hours * 3600) if max_age_hours is not None else nexon_api_data_ttl_days() * 86400
     for key in (CACHE_KEY, LAST_VALID_KEY):
-        snapshot = _CACHE.get_json(key)
+        snapshot = _CACHE.get_json(key, local_ttl_sec=30)
         age = _snapshot_age(snapshot)
         if age is not None and 0 <= age < limit:
             return snapshot

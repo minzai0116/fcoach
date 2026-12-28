@@ -82,7 +82,10 @@ def publish_cards(cards: object) -> int | None:
         arguments.extend((checked_at, catalog_expires_at(checked_at), json.dumps({'checked_at': checked_at, 'ability': ability})))
     if len(set(keys)) != len(keys):
         raise ValueError('Duplicate card catalog record')
-    return _cache.run_script(_PUBLISH, keys, *arguments)
+    result = _cache.run_script(_PUBLISH, keys, *arguments)
+    if result is not None:
+        _cache.invalidate_json(*keys)
+    return result
 
 
 def enhanced_ability(base: dict, grade: int) -> dict:
@@ -98,7 +101,8 @@ def enhanced_ability(base: dict, grade: int) -> dict:
 
 def _published_field(card_ids: set[int], field: str, field_type: type) -> dict:
     keys = {f'{_KEY}{card}': card for card in card_ids}
-    abilities = {keys[key]: row.get('ability') for key, row in _cache.get_many_json(list(keys)).items() if isinstance(row, dict)}
+    abilities = {keys[key]: row.get('ability') for key, row in _cache.get_many_json(list(keys), local_ttl_sec=60).items()
+                 if isinstance(row, dict) and type(row.get('checked_at')) is int and catalog_expires_at(row['checked_at']) > time()}
     return {card: value for card, ability in abilities.items()
             if isinstance(ability, dict) and isinstance(value := ability.get(field), field_type)}
 
@@ -115,7 +119,7 @@ def published_ability(sp_id: int, grade: int) -> dict | None:
     if grade not in GRADE_OVR or not _cache.redis_enabled:
         return None
     with measure('card_catalog_read'):
-        cached = _cache.get_json(f'{_KEY}{sp_id}')
+        cached = _cache.get_json(f'{_KEY}{sp_id}', local_ttl_sec=60)
     if cached is None or catalog_expires_at(cached['checked_at']) <= time():
         return None
     return enhanced_ability(cached['ability'], grade)

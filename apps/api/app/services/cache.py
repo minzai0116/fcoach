@@ -12,6 +12,8 @@ from typing import Any
 
 from app.services.attack_timing import measure
 
+_MISSING = object()
+
 
 def _redis_failure(error: Exception) -> str:
     message = str(error).lower()
@@ -128,42 +130,64 @@ class CacheClient:
             except Exception as error:
                 self._defer_redis(error)
 
-    def get_json(self, key: str) -> Any | None:
+    def get_json(self, key: str, *, local_ttl_sec: int = 0) -> Any | None:
         key = self._prefix + key
+        if local_ttl_sec and (cached := self._get_memory_json(key, default=_MISSING)) is not _MISSING:
+            return cached
         if self.redis_enabled:
             try:
                 with measure('redis_read'):
                     payload = self._redis.get(key)
                 if payload:
-                    return json.loads(payload)
+                    value = json.loads(payload)
+                    if local_ttl_sec:
+                        self._set_memory_json(key, payload, local_ttl_sec)
+                    return value
+                if local_ttl_sec:
+                    self._set_memory_json(key, 'null', local_ttl_sec)
+                    return None
             except Exception as error:
                 self._defer_redis(error)
         return self._get_memory_json(key)
 
-    def _get_memory_json(self, key: str) -> Any | None:
+    def _get_memory_json(self, key: str, *, default=None) -> Any:
         with self._memory_lock:
             cached = self._memory.get(key)
             if cached is None or cached.expire_at < time.time():
                 self._memory.pop(key, None)
-                return None
+                return default
             return json.loads(cached.value)
 
-    def get_many_json(self, keys: list[str]) -> dict[str, Any]:
+    def get_many_json(self, keys: list[str], *, local_ttl_sec: int = 0) -> dict[str, Any]:
         if not keys:
             return {}
-        prefixed = [self._prefix + key for key in keys]
-        values = {}
-        if self.redis_enabled:
+        values, missing = {}, []
+        for key in keys:
+            cached = self._get_memory_json(self._prefix + key, default=_MISSING) if local_ttl_sec else _MISSING
+            if cached is _MISSING:
+                missing.append(key)
+            elif cached is not None:
+                values[key] = cached
+        if missing and self.redis_enabled:
             try:
                 with measure('redis_read'):
-                    payloads = self._redis.mget(prefixed)
-                values = {key: json.loads(payload) for key, payload in zip(keys, payloads) if payload is not None}
+                    payloads = self._redis.mget([self._prefix + key for key in missing])
+                for key, payload in zip(missing, payloads):
+                    if payload is not None:
+                        values[key] = json.loads(payload)
+                    if local_ttl_sec:
+                        self._set_memory_json(self._prefix + key, payload or 'null', local_ttl_sec)
             except Exception as error:
                 self._defer_redis(error)
-        for key, redis_key in zip(keys, prefixed):
-            if key not in values and (cached := self._get_memory_json(redis_key)) is not None:
+        for key in missing:
+            if key not in values and (cached := self._get_memory_json(self._prefix + key)) is not None:
                 values[key] = cached
         return values
+
+    def invalidate_json(self, *keys: str) -> None:
+        with self._memory_lock:
+            for key in keys:
+                self._memory.pop(self._prefix + key, None)
 
     def set_json(self, key: str, value: Any, ttl_sec: int = 120) -> None:
         key = self._prefix + key

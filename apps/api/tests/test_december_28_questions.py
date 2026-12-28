@@ -43,15 +43,12 @@ class December28QuestionsTest(TestCase):
         self.assertIn('호나우두', reply['answer'])
         self.assertIn('BP 예산과 포지션', reply['answer'])
 
-    def test_manager_squad_asks_only_for_missing_constraints_and_remembers_brazil(self):
-        with patch.object(squads, 'affiliation_colors', return_value=[{'id': 1, 'name': '브라질'}]):
-            first = coach.answer(None, None, '브라질 감독모드 슈챔 스쿼드')
-            second = coach.answer(None, None, '41212 호나우두 쓰는 중이야', first['conversation'])
-        self.assertIn('포메이션과 전체 BP 예산', first['answer'])
-        self.assertIn('전체 BP 예산만', second['answer'])
-        state = coach._load(second['conversation'])['squad_builder']['settings']
-        self.assertEqual((state['team'], state['formation'], state['mode']), ('브라질', '4-1-2-1-2', 'manager'))
-        self.assertEqual(state['pins'][0]['name'], '호나우두')
+    def test_manager_requests_do_not_reuse_unverified_one_vs_one_recommendations(self):
+        with patch.object(squads, 'build_squad') as build, patch.object(coach, '_ask_model') as model:
+            for question in ('브라질 감독모드 슈챔 스쿼드', '감모 수미 훈코 추천'):
+                reply = coach.answer(None, None, question)
+                self.assertIn('검증된 전술·스쿼드 자료', reply['answer'])
+        build.assert_not_called(); model.assert_not_called()
 
     def test_historical_roster_pins_all_eleven_and_keeps_the_budget(self):
         names = {i: name for i, name in enumerate(REAL_2017.values(), 1)}

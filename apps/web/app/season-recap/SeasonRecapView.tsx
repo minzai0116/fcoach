@@ -71,7 +71,7 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
         if (!active) return;
         setProgress(data.collected);
         if (data.status === "collecting") {
-          timer = setTimeout(check, 1450);
+          timer = setTimeout(check, 3000);
           return;
         }
         if (data.status === "ready") {

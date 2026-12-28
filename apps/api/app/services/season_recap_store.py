@@ -4,6 +4,7 @@ import os
 import re
 import time
 from datetime import datetime
+from functools import lru_cache
 from uuid import uuid4
 
 from app.services.cache import CacheClient
@@ -23,8 +24,9 @@ _CLAIM = """
 local now = tonumber(ARGV[1])
 local interval = tonumber(ARGV[2])
 local month = ARGV[3]
-local active = redis.call('HGET', KEYS[3], 'active')
-local rollover = tonumber(redis.call('HGET', KEYS[3], 'started')) or 0
+local period = redis.call('HMGET', KEYS[3], 'active', 'started')
+local active = period[1]
+local rollover = tonumber(period[2]) or 0
 if not active or month > active then
   rollover = now
   redis.call('HSET', KEYS[3], 'active', month, 'started', rollover)
@@ -36,8 +38,9 @@ local existing = redis.call('ZPOPMIN', KEYS[4], 12)
 for i = 1, #existing, 2 do
   redis.call('ZADD', KEYS[1], 'NX', 0, existing[i])
 end
-redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
 local accounts = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', due, 'LIMIT', 0, 24)
+if #accounts == 0 then return {} end
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
 local claimed = {}
 for _, id in ipairs(accounts) do
   if not redis.call('ZSCORE', KEYS[2], id) then
@@ -77,9 +80,18 @@ def _report_key(ouid: str) -> str:
     return f'monthly-recap:v1:reports:{ouid}'
 
 
+@lru_cache(maxsize=4096)
+def _register_once(cache, ouid: str, hour: int) -> None:
+    if cache.run_script("return redis.call('ZADD', KEYS[1], 'NX', 0, ARGV[1])", [_QUEUE], ouid) is None:
+        raise RuntimeError('Monthly recap registration unavailable')
+
+
 def register(ouid: str) -> None:
     if _OUID.fullmatch(ouid):
-        _CACHE.run_script("return redis.call('ZADD', KEYS[1], 'NX', 0, ARGV[1])", [_QUEUE], ouid)
+        try:
+            _register_once(_CACHE, ouid, int(time.time() // 3600))
+        except RuntimeError:
+            pass
 
 
 def claim(active: str) -> dict:
@@ -106,7 +118,7 @@ def reports(ouid: str) -> list[dict]:
     month = recap_month()
     if month is None or not _OUID.fullmatch(ouid):
         return []
-    return [report for report in (_CACHE.get_json(_report_key(ouid)) or []) if report.get('season') == month]
+    return [report for report in (_CACHE.get_json(_report_key(ouid), local_ttl_sec=5) or []) if report.get('season') == month]
 
 
 def request_report(ouid: str, nickname: str) -> str:
@@ -123,12 +135,14 @@ def request_report(ouid: str, nickname: str) -> str:
 
 
 def report_job(key: str) -> dict | None:
-    state = _CACHE.get_json(f'monthly-recap:v1:job:{key}')
-    if not state or state.get('month') != recap_month():
+    state = _CACHE.get_json(f'monthly-recap:v1:job:{key}', local_ttl_sec=30)
+    if not state or state.get('month') != recap_month() or time.time() - state['created'] >= 1800:
         return None
-    if data := reports(state['ouid']):
-        return {'status': 'ready', 'collected': data[0]['matches'], 'nickname': state['nickname'], 'reports': data}
-    if _CACHE.get_json(_report_key(state['ouid'])) == []:
+    stored = _CACHE.get_json(_report_key(state['ouid']), local_ttl_sec=5)
+    visible = [report for report in stored or [] if report.get('season') == state['month']]
+    if visible:
+        return {'status': 'ready', 'collected': visible[0]['matches'], 'nickname': state['nickname'], 'reports': visible}
+    if stored == []:
         return {'status': 'failed', 'message': '이번 달 공식경기 1대1 기록이 없어요.'}
     if time.time() - state['created'] > 600:
         return {'status': 'failed', 'message': '결산 준비에 시간이 걸리고 있어요. 잠시 후 다시 열어주세요.'}
@@ -163,3 +177,4 @@ def publish(payload: dict) -> None:
                                ouid, active, now, expires - now, value)
     if answer != 1:
         raise RuntimeError('Season recap publication unavailable')
+    _CACHE.invalidate_json(_report_key(ouid))
