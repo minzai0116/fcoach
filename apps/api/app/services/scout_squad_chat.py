@@ -16,12 +16,14 @@ from app.services.scout_notices import normalized
 from app.services.scout_squad import (FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, Option, _REGISTERED, _style_evidence,
                                      build_squad, lineup_player, recommend_team_squad, squad_slot_options, squad_trait_summary)
 from app.services.scout_team_names import is_common_team_name, mentions_common_team, team_mentions
+from app.services.scout_squad_history import historical_roster, historical_pins
 from app.services.squad_evidence import LINEUP_SOURCE, MARKET_SOURCE, MOMENT_SOURCE, RANKER_SOURCE, TRAIT_SOURCE
 
 
 _FORMATION = re.compile(r'(?<!\d)([1-5](?:[ -]?[1-5]){1,4})(?!\d|\s*(?:조|억|만|원|bp|강|카))', re.I)
 _SQUAD = re.compile(r'팀갈|선발\s*11|11\s*명|풀\s*스쿼드|전체\s*(?:팀|스쿼드)|'
-                    r'(?:스쿼드|팀)(?:을|를)?\s*(?:새로\s*)?(?:짜(?:줘|주|줄|달)|맞춰(?:줘|주|줄)|추천|구성(?:해|해줘))')
+                    r'(?:스쿼드|팀)(?:을|를)?\s*(?:새로\s*)?(?:짜(?:줘|주|줄|달)|맞춰(?:줘|주|줄)|추천|구성(?:해|해줘))|'
+                    r'(?:감독모드|슈챔|슈퍼챔피언스).{0,10}스쿼드')
 _STYLES = {
     'runs': r'침투|역습|뒷공간', 'cross': r'크로스|뚝배기|헤딩', 'possession': r'짧은패스|티키타카|점유|지공|연계(?:위주|좋|중심|가좋)',
     'press': r'압박|수비위주|수비우선', 'balanced': r'밸런스|균형',
@@ -168,18 +170,26 @@ def edit_squad(previous: dict, request: ScoutSquadEditRequest) -> tuple[dict, di
 
 
 def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dict, dict, str] | None:
+    if previous and previous['settings'].get('historical_season') and re.fullmatch(r'[가-힣 ]{2,20}', message):
+        specs = _names(message, player_name_catalog.get(), _season_codes())
+        if len(specs) == 1:
+            settings = previous['settings']
+            budget = f"{settings['budget'] / 100_000_000:g}억 BP" if settings.get('budget') else '미정'
+            return ({'answer': f"2016-17 레알 · 예산 {budget} 조건은 기억하고 있어요. {specs[0].name}의 어떤 시즌·강화를 고정할까요?"},
+                    previous, 'clarification')
     if previous and (slot_change := _SLOT_LOCK.fullmatch(message)):
         settings, board, error = _toggle_slot(previous, slot_change[1].upper(), bool(slot_change[2]))
         state = {'settings': settings, 'board': board or previous.get('board')}
         return {'answer': error, **({'squad': board} if board else {})}, state, 'clarification' if error else 'answered'
     text = normalized(message)
+    historical = historical_roster(message)
     formation, budget = _formation(message), parse_budget(message)
-    full = bool(_SQUAD.search(message) or formation and re.search(r'짜\s*줘|맞춰\s*줘', message)
+    full = bool(historical or _SQUAD.search(message) or formation and re.search(r'짜\s*줘|맞춰\s*줘', message)
                 and not re.search(r'공격진|전방', text))
     explicit_squad = re.search(r'스쿼드|팀갈|선발\s*11|11\s*명|팀(?:을)?\s*짜', message) or (
         formation and re.search(r'짜\s*줘|맞춰\s*줘', message) and not re.search(r'공격진|전방', text)) or (
         previous and (_AUTO_COLOR.search(text) or _NO_COLOR.search(text)))
-    if (_NARROW.search(message) and not (full and explicit_squad and re.search(r'공격진|전방', message))
+    if not historical and (_NARROW.search(message) and not (full and explicit_squad and re.search(r'공격진|전방', message))
             or team_color_question(message) and not explicit_squad):
         return None
     known_team = mentions_common_team(message)
@@ -212,6 +222,16 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
 
     def reply(error, outcome='clarification'):
         return {'answer': error, 'sources': [SALARY_NOTICE]}, {'settings': settings, 'board': old_board}, outcome
+
+    if historical:
+        settings['historical_season'] = '2016-17'
+        settings['formation'] = '4-3-3'
+        pins, missing = historical_pins(historical, player_name_catalog.get())
+        if missing:
+            return reply('2016-17 레알의 선수 중 ' + ', '.join(missing) + '의 공식 선수 이름을 확인하지 못했어요. 카드의 선수명을 알려주세요.')
+        settings['pins'] = pins
+    if '감독모드' in text:
+        settings['mode'] = 'manager'
 
     if formation:
         if formation not in FORMATIONS:
@@ -256,6 +276,11 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         if error:
             return reply(error)
         settings['pins'] = pins
+    elif previous and re.search(r'쓰는중|쓰고있|사용중', text):
+        pins, error = _pin_changes(message + ' 고정', settings['pins'], old_board)
+        if error:
+            return reply(error)
+        settings['pins'] = pins
     if grade_range or all_grade:
         if grade_range:
             low, high = map(int, grade_range.groups())
@@ -271,7 +296,7 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         settings['formation'] = '4-2-2-2'
     fields = [label for key, label in (('formation', '포메이션'), ('budget', '전체 BP 예산'), ('team', '팀컬러')) if key not in settings]
     if fields:
-        return reply(f"선발 11명을 구성하려면 {'와 '.join(fields) if len(fields) == 2 else ', '.join(fields)}만 알려주세요. 앞에서 정한 조건은 그대로 쓸게요.")
+        return reply(f"선발 11명을 구성하려면 {'과 '.join(fields) if len(fields) == 2 else ', '.join(fields)}만 알려주세요. 앞에서 정한 조건은 그대로 쓸게요.")
     supported_slots = {slot for row in FORMATIONS[settings['formation']] for slot in row} | {'GK'}
     if requested:
         roles = {slot: _REGISTERED.get(slot, (slot,)) for slot in supported_slots if slot != 'GK'}

@@ -94,6 +94,10 @@ def claim(active: str) -> dict:
     return {'accounts': result}
 
 
+def unavailable_reason() -> str:
+    return _CACHE.last_failure or 'unavailable'
+
+
 def available(ouid: str) -> bool:
     return recap_month() is not None and _OUID.fullmatch(ouid) is not None
 

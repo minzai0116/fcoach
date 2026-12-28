@@ -90,13 +90,21 @@ def publish(snapshot: dict, price_ttl: int) -> bool | None:
         payloads.append(json.dumps(evidence, separators=(',', ':')))
     written = _cache.run_script(_PUBLISH, keys, expires, generation, json.dumps(manifest),
                                 *payloads)
+    if written == 1:
+        _active_manifest.cache_clear()
     return written == 1 if written is not None else None
+
+
+@lru_cache(maxsize=1)
+def _active_manifest(cache, window: int) -> dict | None:
+    return cache.get_json(_MANIFEST)
 
 
 def manifest() -> dict | None:
     if not _cache.redis_enabled:
         return None
-    active = _cache.get_json(_MANIFEST)
+    # Card-by-card price checks share this pointer; the underlying snapshot still expires after two hours.
+    active = _active_manifest(_cache, int(time() // 30))
     return active if isinstance(active, dict) and active['expires_at'] - time() >= 15 else None
 
 

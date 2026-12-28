@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import type { PositionCoaching } from "../../types/coaching";
-import type { PlayerReportEntry, PlayStyle } from "../../types/analysis";
+import type { PlayerReportEntry } from "../../types/analysis";
 import type { RankerCoaching } from "../../types/comparison";
 import type { MetricGroup, RankerBenchmark } from "../../types/comparison";
 import { PlayerComparisonPanel } from "./PlayerComparisonPanel";
@@ -11,13 +11,11 @@ import { PlayerPitch } from "./PlayerPitch";
 import { SquadFeedSettings } from "./SquadFeedSettings";
 import { FeedPlanCard } from "./FeedPlanCard";
 import { TeamTierSummary } from "./TeamTierSummary";
-import { TeamPlayStyle } from "./TeamPlayStyle";
 import { SquadScoutPanel } from "./SquadScoutPanel";
 
 type PositionCoachingPanelProps = {
   nickname?: string;
   ouid?: string;
-  playStyle?: PlayStyle;
   scoutCoachAnalysis?: string;
   onOpenScoutCoach?: (context: string, message: string) => void;
   section: "team" | "players";
@@ -31,7 +29,7 @@ type PositionCoachingPanelProps = {
   initialView?: "report";
 };
 
-export function PositionCoachingPanel({ section, coaching, reportPlayers, renderReport, renderOverview, rankerCoaching, comparisonGroups, benchmark, nickname, ouid, playStyle, scoutCoachAnalysis, onOpenScoutCoach, initialView }: PositionCoachingPanelProps) {
+export function PositionCoachingPanel({ section, coaching, reportPlayers, renderReport, renderOverview, rankerCoaching, comparisonGroups, benchmark, nickname, ouid, scoutCoachAnalysis, onOpenScoutCoach, initialView }: PositionCoachingPanelProps) {
   const [view, setView] = useState(initialView ?? (section === "team" ? "overview" : "players"));
   const scoutEnabled = process.env.NEXT_PUBLIC_ENABLE_SQUAD_SCOUT === "1";
   const title = section === "team" ? "팀 분석" : "선수 분석";
@@ -50,7 +48,7 @@ export function PositionCoachingPanel({ section, coaching, reportPlayers, render
   </>;
   return <article className="panel position-coaching-panel" data-view={view}>
     {section === "team" ? <header className="team-analysis-header"><div>{heading}</div>
-      {ouid ? <TeamTierSummary ouid={ouid} playStyle={playStyle} /> : playStyle && <TeamPlayStyle style={playStyle} />}
+      {ouid && <TeamTierSummary ouid={ouid} />}
     </header> : heading}
     <div className="analysis-view-body">
     {view === "overview" && renderOverview?.()}

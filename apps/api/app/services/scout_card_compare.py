@@ -18,11 +18,11 @@ from app.services.scout_team_names import mentions_common_team, team_mentions
 _POOL = ThreadPoolExecutor(max_workers=4)
 _PRICE_POOL = ThreadPoolExecutor(max_workers=4)
 _VERSUS = re.compile(r'\s*(?:(?<![a-z])(?:versus|vs)(?![a-z])|(?<=[강카])vs)\.?\s*', re.I)
-_SEPARATOR = re.compile(r'(?<=[가-힣a-z0-9])(?:이랑|랑|하고|와|과)\s+|(?<=[강카])(?:이랑|랑)\s*|\s+대\s+', re.I)
+_SEPARATOR = re.compile(r'(?<=[가-힣a-z0-9])(?:이랑|랑|하고|와|과)\s+|(?<=[강카])(?:이랑|랑)\s*|\s+(?:대|와|과)\s+', re.I)
 _BUDGET_PHRASE = re.compile(r'(?<!\d)\d[\d,.]*\s*(?:조(?:\s*\d[\d,.]*\s*억)?|억)\s*(?:BP|비피)?\s*'
                             r'(?:이하|이상|미만|초과|정도|내외|까지)?', re.I)
 _GRADE = re.compile(r'(?<!\d)(1[0-3]|[1-9])\s*(?:강|카)(?!드)|\+\s*(1[0-3]|[1-9])(?!\d)|(?<!백)([금은])카')
-_CHOOSE = re.compile(r'비교|차이|(?:뭐|머)\s*(?:가|씀|쓰|쓸)|나은|나을|낫나|어떤|추천|누구|고민|골라|택\s*1|쓸래|쓸까|쓰겠')
+_CHOOSE = re.compile(r'비교|차이|(?:뭐|머)\s*(?:가|씀|쓰|쓸)|나은|나을|낫나|어떤|어느|좋(?:을까|지|아|나|음)|추천|누구|고민|골라|택\s*1|쓸래|쓸까|쓰겠')
 _OR = re.compile(r'\s*(?:아니면|혹은)\s*')
 _BETTER_THAN = re.compile(r'(?<=[강카])\s*보다\s*')
 _LINEUP_SETUP = re.compile(r'\s+(?=[A-Za-z][A-Za-z0-9_-]{1,15}\s*시즌(?:은|이면|이라면)\s+)')
@@ -38,6 +38,8 @@ _LISTED_SEASONS = re.compile(
     rf'\s*([,/])\s*({_SEASON_TOKEN}){_SEASON_END}', re.I
 )
 _PLAYER_ALIASES = {
+    '메시': '리오넬 메시',
+    '카세미루': '카제미루', '다니 카르바할': '카르바할',
     '반바': '마르코 반바스텐', '반바스텐': '마르코 반바스텐', '호돈': '호나우두', '호돈신': '호나우두',
     '이삭': '알렉산데르 이사크', '이사크': '알렉산데르 이사크',
     '토레스': '페르난도 토레스', '살라': '모하메드 살라', '음바페': '킬리안 음바페',

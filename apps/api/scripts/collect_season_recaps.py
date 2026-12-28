@@ -3,6 +3,7 @@ import argparse
 import logging
 import os
 from pathlib import Path
+from time import time
 
 import requests
 
@@ -11,6 +12,25 @@ from app.services.season_recap import enabled_accounts, prune_old_seasons, repor
 
 
 def refresh_production(url: str, key_file: Path) -> int:
+    retry_file = Path(os.environ['HABIT_LAB_SEASON_RECAP_DIR']) / 'publication-retry-at'
+    try:
+        if 0 < int(retry_file.read_text()) - time() <= 900:
+            logging.info('Production publication is cooling down after a failed request')
+            return 0
+    except (OSError, ValueError):
+        pass
+    try:
+        result = _refresh_production(url, key_file)
+    except requests.RequestException as error:
+        retry_file.parent.mkdir(parents=True, exist_ok=True)
+        retry_file.write_text(str(int(time()) + 300))
+        logging.warning('Production request failed (%s); retrying after 5 minutes', type(error).__name__)
+        return 1
+    retry_file.unlink(missing_ok=True)
+    return result
+
+
+def _refresh_production(url: str, key_file: Path) -> int:
     season = recap_month()
     if season is None:
         logging.info('Monthly recap collection opens on the 28th')
@@ -31,6 +51,8 @@ def refresh_production(url: str, key_file: Path) -> int:
                 reply.raise_for_status()
             except Exception as error:
                 logging.warning('Month %s refresh/publication failed: %s', season, type(error).__name__)
+                if isinstance(error, requests.HTTPError) and error.response is not None and error.response.status_code in (429, 503):
+                    raise
                 failures += 1
     prune_old_seasons()
     logging.info('Month %s refreshed %s/%s production accounts', season, len(accounts) - failures, len(accounts))

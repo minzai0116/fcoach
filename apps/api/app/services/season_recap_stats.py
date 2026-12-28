@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 
 from app.services.coaching_data import is_shootout, number as recorded_number
 from app.services.shot_types import SHOT_TYPES
+from app.services.season_recap_insights import add_insights, blank_insights, merge_insights
 
 KST = ZoneInfo('Asia/Seoul')
 OUTCOMES = ('승', '무', '패')
@@ -31,7 +32,7 @@ def blank_summary():
             'best_tier': None, 'last_tier': None, 'score_matches': 0, 'goals': [0, 0],
             'streak': [0, 0, 0], 'detail_matches': 0, 'role_matches': 0, 'roles': {},
             'goal_types': {}, 'unknown_goal_types': 0, 'goal_pairs': {}, 'pair_grades': {},
-            'tier_events': [], 'last_tier_at': None, 'biggest_win': None}
+            'tier_events': [], 'last_tier_at': None, 'biggest_win': None, 'insights': blank_insights()}
 
 
 def _win_order(win):
@@ -111,6 +112,8 @@ def add_match(summary: dict, payload: dict, mine: dict, roles: dict[int, str]):
         return
     summary['detail_matches'] += 1
     opponent = next((item for item in payload.get('matchInfo', []) if item.get('ouid') != mine['ouid']), {})
+    if (opponent.get('matchDetail') or {}).get('matchEndType', 0) == 0:
+        add_insights(summary['insights'], mine, opponent, at)
     goals_for = number((mine.get('shoot') or {}).get('goalTotalDisplay'))
     goals_against = number((opponent.get('shoot') or {}).get('goalTotalDisplay'))
     if goals_for is not None and goals_against is not None:
@@ -128,6 +131,7 @@ def add_match(summary: dict, payload: dict, mine: dict, roles: dict[int, str]):
 def fold_days(days: list[dict]) -> dict:
     combined = blank_summary()
     for day in days:
+        merge_insights(combined['insights'], day.get('insights'))
         previous_count = combined['matches']
         lead, tail, best = combined['streak']
         next_lead, next_tail, next_best = day['streak']

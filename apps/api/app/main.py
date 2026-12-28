@@ -745,7 +745,9 @@ def claim_season_recaps(active: str, authorization: str | None = Header(default=
     except ValueError as error:
         raise HTTPException(status_code=400, detail='Invalid active season.') from error
     except RuntimeError as error:
-        raise HTTPException(status_code=503, detail='Season recap queue unavailable.') from error
+        raise HTTPException(status_code=503, detail={'message': 'Season recap queue unavailable.',
+                                                    'reason': season_recap_store.unavailable_reason()},
+                            headers={'Retry-After': '300'}) from error
 
 
 @app.post('/internal/season-recap/snapshot', include_in_schema=False, status_code=204)

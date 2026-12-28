@@ -1,11 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
 import { requestApi } from "../../lib/apiClient";
-import { currentTierLabel, tierDateLabel, TIER_UPDATE_NOTE, type UserDivisions } from "../../lib/userDivisions";
-import type { PlayStyle } from "../../types/analysis";
-import { TeamPlayStyle } from "./TeamPlayStyle";
+import { currentTierLabel, tierDateLabel, type UserDivisions } from "../../lib/userDivisions";
 
-export function TeamTierSummary({ ouid, playStyle }: { ouid: string; playStyle?: PlayStyle }) {
+export function TeamTierSummary({ ouid }: { ouid: string }) {
   const [state, setState] = useState<{ouid: string; data: UserDivisions | null} | null>(null);
   useEffect(() => {
     let active = true;
@@ -16,7 +14,7 @@ export function TeamTierSummary({ ouid, playStyle }: { ouid: string; playStyle?:
   }, [ouid]);
   const loaded = state?.ouid === ouid;
   const data = loaded ? state.data : null;
-  return <aside className="team-tier-summary" data-play-style={!!playStyle} aria-label={playStyle ? "티어와 플레이스타일" : "1대1 공식경기 티어"} aria-busy={!loaded}>
+  return <aside className="team-tier-summary" aria-label="1대1 공식경기 티어" aria-busy={!loaded}>
     {([['current', '최근 경기 티어'], ['highest', '역대 최고 티어']] as const).map(([key, label]) => {
       const tier = data?.[key];
       const date = tier?.name ? tierDateLabel(tier.as_of, key === 'current' ? 'time' : 'day') : '';
@@ -25,9 +23,8 @@ export function TeamTierSummary({ ouid, playStyle }: { ouid: string; playStyle?:
         <strong>{!loaded ? "조회 중…" : key === 'current' ? currentTierLabel(tier) : tier?.name ?? "확인 안 됨"}</strong>
         <small>{key === 'current'
           ? <>이번 시즌 1대1{date && <><br />{date} 경기</>}</>
-          : <>1대1 공식경기{date ? ` · ${date} 달성` : ''}<br />{TIER_UPDATE_NOTE}</>}</small>
+          : `1대1 공식경기${date ? ` · ${date} 달성` : ''}`}</small>
       </div>;
     })}
-    {playStyle && <TeamPlayStyle style={playStyle} />}
   </aside>;
 }

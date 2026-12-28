@@ -13,7 +13,7 @@ _CACHE = CacheClient()
 _OFFICIAL_RANK_URL = 'https://fconline.nexon.com/datacenter/rank'
 _KST = timezone(timedelta(hours=9))
 _CURRENT_TTL = 300
-_HIGHEST_TTL = 3600
+_HIGHEST_TTL = 6 * 3600
 _RETRY_TTL = 30
 # 공식 랭킹의 2026 엠블럼 순서. 마스터 등급 때문에 등급 코드의 단순 산술 변환은 맞지 않는다.
 _EMBLEMS = {code: f'https://ssl.nexon.com/s2/game/fo4/obt/rank/large/update_2026/ico_rank{index}.png'

@@ -23,7 +23,7 @@ import requests
 _LOG = logging.getLogger(__name__)
 _MATCH_TYPE = 50
 _PAGE_SIZE = 32
-_STATS_VERSION = 3
+_STATS_VERSION = 4
 _POLL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='season-recap')
 _JOBS: dict = {}
 _JOB_LOCK = Lock()
@@ -220,15 +220,16 @@ def reports_for(ouid: str, month: str) -> list[dict]:
                                             'rating': round(order[0] / 100, 2), 'goals': goals, 'assists': assists})
         pairs = summary.pop('goal_pairs')
         pair_grades = summary.pop('pair_grades')
-        combo = None
+        connections = []
         for key, counts in sorted(pairs.items(), key=lambda item: (-sum(item[1]), item[0])):
             one, two = map(int, key.split(':'))
             if one in player_names and two in player_names:
                 variants = pair_grades.get(key, {})
                 grades = [int(grade) for grade in max(variants, key=lambda value: (variants[value], value)).split(':')] if variants else [None, None]
-                combo = {'cards': [player_card(one, grades[0]), player_card(two, grades[1])],
-                         'goals': sum(counts), 'directions': counts}
-                break
+                connections.append({'cards': [player_card(one, grades[0]), player_card(two, grades[1])],
+                                    'goals': sum(counts), 'directions': counts})
+                if len(connections) == 3:
+                    break
         types = sorted(summary.pop('goal_types').items(), key=lambda item: (-item[1], int(item[0])))
         observations = summary.pop('tier_events')
         last_at = summary.pop('last_tier_at')
@@ -241,7 +242,8 @@ def reports_for(ouid: str, month: str) -> list[dict]:
             'partial_coverage': datetime.fromisoformat(first_checked).astimezone(KST).date() - timedelta(days=30) > month_bounds(season)[0],
             'best_tier': tiers.get(summary['best_tier']), 'last_tier': tiers.get(summary['last_tier']),
             'role_leaders': [leaders[role][1] for role in ROLE_LABELS if role in leaders], 'minimum_appearances': minimum,
-            'goal_combo': combo, 'top_goal_types': [{'name': shot_type_label(int(code)), 'count': count} for code, count in types[:3]],
+            'goal_combo': next(iter(connections), None), 'goal_connections': connections,
+            'top_goal_types': [{'name': shot_type_label(int(code)), 'count': count} for code, count in types[:3]],
             'tier_timeline': timeline, 'active_days': len(days), 'longest_win_streak': summary['streak'][2],
         })
     return reports

@@ -21,7 +21,7 @@ _OVR = re.compile(r'(?:ovr|오버롤)\s*([1-9]\d{2})\s*(?:이상|넘|부터)?', 
 _COUNT = re.compile(r'(?<!\d)([1-5]|한|두|세|네|다섯)\s*명')
 _MARKET_TERMS = re.compile(r'우상향|떡상|시세(?:가)?(?:오를|오르는|상승)|매물.{0,6}(?:사놓|오를)|코인.{0,12}(?:사[놓둘]|투자)|'
                            r'(?:사[놓둘]|투자).{0,10}코인|(?:시세|가격).{0,6}(?:오를만|오를것같)|투자용|'
-                           r'묵히면.{0,6}(?:오를|떡상)')
+                           r'묵히면.{0,6}(?:오를|떡상)|투자물건|장기보유')
 _TEAM_CHANGE_TIMING = re.compile(r'팀갈(?:이)?(?:시기|타이밍|언제)')
 _RELEASE_MARKET = re.compile(r'출시|나오면|나오고|풀리면|공급|패키지')
 _POSITION_ONLY = re.compile(r'(?:그럼|그러면)?(?:공격수|스트라이커|수비수|센터백|풀백|골키퍼|미드필더|윙)(?:중에|로|만)?')
@@ -74,9 +74,12 @@ def card_market_answer(message: str, *, previous: str | None = None) -> dict | N
 def card_role_answer(message: str) -> dict | None:
     text = normalized(message)
     existence = re.search(r'시즌(?:이|은|도)?(?:있|나왔|추가)|클래스(?:가|도)?(?:있|나왔)', text)
-    if (not (existence or re.search(r'어때|좋나|좋음|쓸만|괜찮|실사용', text))
-            or re.search(r'보강|추천|갈아타|집중훈련|훈련코치|특성추천|전술|패치|조합|빠칭코', text)
-            or comparison_question(message)):
+    if (not (existence or re.search(r'어때|좋나|좋음|쓸만|괜찮|실사용|추천|투톱.{0,5}한자리', text))
+            or re.search(r'보강|갈아타|집중훈련|훈련코치|특성추천|전술|패치|조합|빠칭코', text)
+            or comparison_question(message) or re.search(r'중.{0,25}(?:추천|누구|골라|선택|어느|나아)', text)):
+        return None
+    base = {pid: name for pid, name in player_name_catalog.get().items() if pid < 1_000_000}
+    if len(_find_ids(message, base)) > 1:
         return None
     if not (ref := single_card_ref(message, default_grade=8)):
         return None
@@ -123,11 +126,18 @@ def market_watch(message: str, previous: dict | None) -> dict | None:
         return None
     if re.search(r'현질|빠칭코|패키지|프리미엄코인', text):
         return None
-    return {'budget': parse_budget(message) or (previous or {}).get('budget'),
+    return {'question': message, 'budget': parse_budget(message) or (previous or {}).get('budget'),
             'role': role or (previous or {}).get('role')}
 
 
 def market_watch_answer(settings: dict) -> dict:
+    if comparison_question(settings.get('question', '')) or re.search(r'(?:와|과)\s+.{1,60}중', settings.get('question', '')):
+        from app.services.scout_card_compare import compare_cards
+        comparison = compare_cards(settings['question'], {}, None)
+        comparison['answer'] = ('장기 보유 후의 가격 상승은 현재 기준가·능력치만으로 예측할 수 없어요. '
+                                '같은 강화의 공급 일정·최근 체결량·판매 수수료를 따로 확인해야 해요.\n\n'
+                                + (comparison.get('answer') or ''))
+        return comparison
     if settings.get('team_change'):
         return {'answer': '팀갈 시점을 고를 때는 지금 팀의 판매 수수료 차감 후 수령액과 새 스쿼드 구매액을 같은 날 비교해 보세요. '
                           '구매할 카드의 매물과 거래량을 먼저 확인하면 팔고 나서 원하는 카드를 못 사는 상황을 줄일 수 있어요. '
@@ -144,6 +154,30 @@ def market_watch_answer(settings: dict) -> dict:
         '패키지·이벤트에서 물량이 더 풀릴 일정이 있는지 확인하고 판매 수수료까지 넣어 손익을 계산하는 게 좋아요. '
         '비교할 카드 이름을 알려주면 현재 기준가와 게임에서 쓸 때의 장단점을 비교해드릴게요.'
     ), 'sources': [_DATA]}
+
+
+def player_question_clarification(message: str) -> str | None:
+    catalog = player_name_catalog.get()
+    names = list(dict.fromkeys(catalog[pid] for pid in _find_ids(message, {pid: name for pid, name in catalog.items() if pid < 1_000_000})))
+    if len(names) != 1:
+        return None
+    season, ids = card_class(message)
+    name = names[0]
+    if season and not _find_ids(message, {pid: label for pid, label in catalog.items() if pid // 1_000_000 in ids}):
+        return f'공식 선수 목록에서 {season} {name} 카드를 확인하지 못했어요. 카드에 표시된 시즌 코드를 알려주세요.'
+    grade = _card_grade(message)
+    label = ' '.join(filter(None, (season, name, f'{grade}강' if grade else None)))
+    return (f'{label}를 영입할 때 쓸 BP 예산과 포지션을 알려주세요. '
+            f'“{name} ST, 30억 이하”처럼 적으면 그 선수의 시즌·강화를 예산에 맞춰 비교할 수 있어요.')
+
+
+def carry_named_grade(message: str, previous: str | None) -> str:
+    if not previous or _card_grade(message) or not (grade := _card_grade(previous)):
+        return message
+    base = {pid: name for pid, name in player_name_catalog.get().items() if pid < 1_000_000}
+    if set(_find_ids(message, base)) & set(_find_ids(previous, base)):
+        return f'{message} {grade}강'
+    return message
 
 
 def season_upgrade_request(message: str) -> bool:

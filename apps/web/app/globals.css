@@ -2483,13 +2483,6 @@ code {
 .team-tier-card > small { font-size: 11px; line-height: 1.5; color: #596e8d; }
 .team-tier-card.tier-highest { background: #fffbef; border-color: #ece0ba; }
 .tier-highest > strong { color: #87611a; }
-.team-tier-summary[data-play-style="true"] { grid-template-columns: repeat(3, minmax(0, 1fr)); width: 470px; }
-.team-play-style { background: #eefaf6; border-color: #c7e3d9; }
-.team-play-style > strong { color: #125945; }
-.team-play-style-icon { flex: 0 0 auto; width: 50px; height: 49px; background-size: 280px 233.2px; border-radius: 8px; }
-@media (max-width: 900px) {
-  .team-analysis-header:has(.team-play-style) { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-}
 @media (max-width: 700px) {
   .team-analysis-header { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .team-tier-summary { width: 100%; margin: 0 0 16px; }
@@ -2497,16 +2490,8 @@ code {
   .team-tier-card-top { min-height: 44px; }
   .team-tier-card-top > img { width: 44px; height: 44px; }
   .team-tier-card > strong { font-size: 17px; }
-  .team-tier-summary[data-play-style="true"] { width: 100%; }
   .analysis-progress-panel { padding: 14px; }
   .analysis-progress-panel strong { font-size: 14px; }
-}
-@media (max-width: 500px) {
-  .team-tier-summary[data-play-style="true"] { gap: 6px; }
-  .team-tier-summary[data-play-style="true"] .team-tier-card { padding: 9px; }
-  .team-tier-summary[data-play-style="true"] .team-tier-card-top {
-    display: grid; grid-template-rows: auto 49px; align-items: start; gap: 4px; min-height: 67px;
-  }
 }
 .analysis-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .analysis-info { position: relative; font-size: 13px; }

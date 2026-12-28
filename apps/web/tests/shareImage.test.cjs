@@ -15,6 +15,20 @@ const { shareComparisonMetrics } = load('shareComparison');
 const { allowedShareAsset } = load('shareAssetPolicy');
 const { shareSquadLayout } = load('shareSquadLayout');
 const { compareTrendEndpoints, trendEndpointIndices, trendEndpointLabels } = load('trendPeriods');
+const { recapSlides } = load('seasonRecapImage');
+
+test('월말 결산은 기록된 슈팅의 전환율과 검증된 역전승을 사용한다', () => {
+  const report = { season: '2026-12', finished: false, matches: 48, results: [25, 8, 15],
+    longest_win_streak: 5, biggest_win: null, best_tier: '챌린저1', last_tier: '챌린저1',
+    goal_combo: null, role_leaders: [], minimum_appearances: 5, tier_timeline: [],
+    top_goal_types: [{name:'감아차기',count:39}], goals: [96,60], score_matches:30,
+    insights: {shots:227,goals:96,comeback_wins:7,biggest_comeback:{deficit:1,for:6,against:3}} };
+  const slides = recapSlides(report);
+  assert.equal(slides.length, 5);
+  assert.equal(slides[4].value, '42.3%');
+  assert.match(slides[1].note, /역전승 7회/);
+  assert.equal(recapSlides({...report,insights:undefined})[4].value, '감아차기');
+});
 const metric = (id, unit, before, after, factor = 1) => ({ id, label: id, unit, direction: 'higher', history: [...before, ...after].map(value => ({
   value: null, observed_matches: 1, match: unit === 'rate' ? { success: value, trials: 10, observed: 1, total: 0 } : { success: 0, trials: 0, observed: 1, total: value * factor },
 })) });

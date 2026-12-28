@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from logging import getLogger
+
 import os
 import re
 import time
@@ -389,6 +391,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         observation.intent = 'shop'
         return {**base, **coupon}
     session = {} if new_topic else _load(conversation_key)
+    from app.services.scout_player_questions import carry_named_grade
+    message = carry_named_grade(message, session.get('named_card_question') or session.get('market_watch', {}).get('question'))
     analysis_key = analysis_key or session.get('analysis_key')
     message = guide_followup(message, session.get('guide_topic'))
     if (reward_question := session.get('shop', {}).get('reward_question')) and re.fullmatch(
@@ -471,7 +475,11 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         observation.intent = 'trait_advice'
         return {**base, **trait_help}
     if settings := market_watch(message, session.get('market_watch')):
-        return {**base, **market_watch_answer(settings), 'conversation': _store({'market_watch': settings})}
+        observation.intent = 'card_compare'
+        result = market_watch_answer(settings)
+        if result.get('needs_card_details'):
+            observation.outcome = 'clarification'
+        return {**base, **result, 'conversation': _store({'market_watch': settings})}
     prior_market = session.get('market_question')
     price = card_market_answer(message, previous=prior_market) if prior_market else card_market_answer(message)
     if price:
@@ -482,7 +490,7 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**base, **price}
     if card := card_role_answer(message):
         observation.intent = 'card_compare'
-        return {**base, **card}
+        return {**base, **card, 'conversation': _store({'named_card_question': message})}
     if session.get('squad_builder') and re.search(r'반영|포함|적용|계산', message) and re.search(
             r'팀[캐케]미|팀컬러|강화|능력치|오버롤|OVR', message, re.I) and not re.search(r'짜줘|맞춰줘', message):
         observation.intent = 'squad_explanation'
@@ -712,10 +720,9 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     else:
         try:
             decision, timings = _classify(message, candidates, traits, plans)
-        except CoachUnavailable:
-            if clear_intent != 'review':
-                raise
-            decision, timings = {'intent': 'review'}, {}
+        except CoachUnavailable as error:
+            getLogger(__name__).warning('Scout classifier unavailable: %s; using rule-based clarification', error.reason)
+            decision, timings = {'intent': 'review' if clear_intent == 'review' else 'unknown'}, {}
     intent = clear_intent or decision['intent']
     observation.intent = intent
     reply = {**base, 'timings_ms': timings}
@@ -861,5 +868,6 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
         return {**reply, 'answer': _explanation(candidate, settings, decision['emphasis']), 'sources': sources,
                 **({'conversation': _store({'compare_player': sp_id})} if (sp_id := candidate.get('sp_id')) else {})}
     observation.outcome = 'clarification'
-    return {**reply, 'answer': '확인할 선수나 팀의 이름과, 가장 궁금한 점 한 가지만 알려주세요.',
+    from app.services.scout_player_questions import player_question_clarification
+    return {**reply, 'answer': player_question_clarification(message) or '확인할 선수나 팀의 이름과, 가장 궁금한 점 한 가지만 알려주세요.',
             'conversation': conversation_key if session else None}

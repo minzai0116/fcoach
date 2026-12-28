@@ -1092,7 +1092,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
           <button type="button" className="btn" onClick={() => goToScreen("search")}>경기 검색</button>
         </section>}
       {screen === "diagnosis" && analysis && (
-        <PositionCoachingPanel key="team" section="team" ouid={analysis.ouid} playStyle={analysis.play_style} rankerCoaching={analysis.ranker_coaching} comparisonGroups={analysis.comparison_metrics?.all} benchmark={analysis.ranker_benchmark} coaching={analysis.coaching} renderOverview={() => <section className="grid grid-3">
+        <PositionCoachingPanel key="team" section="team" ouid={analysis.ouid} rankerCoaching={analysis.ranker_coaching} comparisonGroups={analysis.comparison_metrics?.all} benchmark={analysis.ranker_benchmark} coaching={analysis.coaching} renderOverview={() => <section className="grid grid-3">
           <DomainScorePanel data={analysis.domain_scores} share={{ nickname: resolvedUser?.nickname ?? "", period: sharePeriod((analysis.selected_matches ?? analysis.recent_matches ?? []).map(match => match.match_date)), matches: analysisSampleCount }} />
           <OpponentComparisonPanel comparison={analysis.opponent_comparison} modeCounts={analysis.mode_counts} />
           <FeedConnectionSummary context={analysis?.coaching?.squad_feed} onOpen={() => goToScreen("actions")} />

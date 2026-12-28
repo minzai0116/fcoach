@@ -1,4 +1,5 @@
 import { allowedShareAsset } from "./shareAssetPolicy";
+import { drawGoalNetwork, drawGoalTiming, drawShotAtlas } from "./seasonRecapVisuals";
 
 type PlayerCard = { sp_id: number; name: string; class: string; season_image: string; grade: number | null };
 type RoleLeader = PlayerCard & { role: string; matches: number; rating: number; goals: number; assists: number };
@@ -9,6 +10,10 @@ export type Recap = {
   longest_win_streak: number; biggest_win: { at: string; for: number; against: number } | null;
   role_leaders: RoleLeader[]; minimum_appearances: number; tier_timeline: TierPoint[];
   goal_combo: { cards: [PlayerCard, PlayerCard]; goals: number; directions: [number, number] } | null;
+  goal_connections?: { cards: [PlayerCard, PlayerCard]; goals: number; directions: [number, number] }[];
+  insights?: { matches: number; shots: number; goals: number; shot_cells: [number, number][];
+    timing: [number, number][]; timeline_matches: number; comeback_wins: number;
+    biggest_comeback: { at: string; deficit: number; for: number; against: number } | null };
   top_goal_types: { name: string; count: number }[];
 };
 
@@ -47,27 +52,28 @@ export function recapSlides(report: Recap): RecapSlide[] {
   const biggest = report.biggest_win;
   const topGoal = report.top_goal_types[0];
   const timeline = report.tier_timeline;
+  const comeback = report.insights?.biggest_comeback;
   return [
     { id: "scope", name: "이달의 전적", title: ["나의", "월말 결산"], value: number.format(report.matches) + "경기",
       note: "공식경기 1대1" + (report.finished ? "" : " · 이번 달 집계 중"), rows: [["전적", wins + "승 " + draws + "무 " + losses + "패"], ["승률", total ? (100 * wins / total).toFixed(1) + "%" : "확인 안 됨"]],
       accessibility: timeline.length ? "티어 흐름 " + timeline[0].name + "에서 " + timeline.at(-1)?.name : "티어 기록 없음",
       accent: "#68f0bc", shade: "#124c50" },
     { id: "run", name: "하이라이트", title: ["가장 뜨거웠던", "이달의 순간"], value: report.longest_win_streak + "연승",
-      note: "최장 연승", rows: [["최고 티어", report.best_tier ?? "확인 안 됨"], ["마지막 티어", report.last_tier ?? "확인 안 됨"],
+      note: comeback ? "최장 연승 · 역전승 " + report.insights!.comeback_wins + "회" : "최장 연승", rows: [["최고 티어", report.best_tier ?? "확인 안 됨"], ["마지막 티어", report.last_tier ?? "확인 안 됨"],
         ["최대 점수 차 승리", biggest ? biggest.for + " : " + biggest.against : "기록 없음", biggest ? matchDate.format(new Date(biggest.at)) : undefined]],
       accent: "#f6cb88", shade: "#604736" },
     { id: "players", name: "베스트 3", title: ["포지션별", "이달의 베스트"],
       note: report.minimum_appearances + "경기 이상 출전 · 평균 평점 기준", rows: [],
       accessibility: report.role_leaders.map(player => player.role + " " + describeCard(player) + " 평점 " + player.rating.toFixed(2)).join(" · "),
       accent: "#bbaaff", shade: "#48457e", focus: "players" },
-    { id: "combo", name: "골콤비", title: ["골을 만든", "최고의 콤비"], value: combo ? combo.goals + "골 합작" : "기록 없음",
+    { id: "combo", name: "골콤비", title: ["우리 팀의", "골 연결망"], value: combo ? combo.goals + "골 합작" : "기록 없음",
       note: combo ? undefined : "확인된 도움과 득점 연결이 없어요.",
       accessibility: combo?.cards.map(describeCard).join(" × "),
       rows: combo ? [[combo.cards[0].name + " 도움 → " + combo.cards[1].name + " 골", combo.directions[0] + "골"],
         [combo.cards[1].name + " 도움 → " + combo.cards[0].name + " 골", combo.directions[1] + "골"]] : [],
       accent: "#81b7ff", shade: "#234d85", focus: "combo" },
-    { id: "goals", name: "득점 유형", title: ["내 득점을", "만든 슈팅"], value: topGoal?.name ?? "기록 없음",
-      note: topGoal ? "이달의 최다 득점 유형 · " + topGoal.count + "골" : undefined,
+    { id: "goals", name: "득점 지도", title: ["골이 터진", "나만의 자리"], value: report.insights?.shots ? (100 * report.insights.goals / report.insights.shots).toFixed(1) + "%" : topGoal?.name ?? "기록 없음",
+      note: report.insights?.shots ? "슈팅 " + report.insights.shots + "회 중 " + report.insights.goals + "골 · 득점 전환율" : topGoal ? "이달의 최다 득점 유형 · " + topGoal.count + "골" : undefined,
       rows: report.top_goal_types.map(item => [item.name, item.count + "골"]),
       accessibility: report.score_matches ? "득점 " + report.goals[0] + "골 · 실점 " + report.goals[1] + "골" : undefined,
       accent: "#ffab9f", shade: "#714452", focus: "goals" },
@@ -92,7 +98,7 @@ async function loadImage(url: string): Promise<HTMLImageElement | undefined> {
 }
 
 export async function loadRecapArt(report: Recap): Promise<RecapArt> {
-  const cards = [...report.role_leaders, ...(report.goal_combo?.cards ?? [])];
+  const cards = [...report.role_leaders, ...(report.goal_combo?.cards ?? []), ...(report.goal_connections ?? []).flatMap(item => item.cards)];
   const unique = new Map(cards.map(card => [card.sp_id, card]));
   const images = new Map<string, Promise<HTMLImageElement | undefined>>();
   const load = (url: string) => {
@@ -184,7 +190,13 @@ export function drawRecapSlide(canvas: HTMLCanvasElement, slide: RecapSlide, rep
   if (slide.value) text(slide.value, 70, slide.id === "scope" ? 742 : 811, slide.id === "scope" ? 125 : 139, 900, accent);
   if (slide.note) text(slide.note, 77, slide.id === "scope" ? 809 : slide.value ? 892 : 691, 41, 650, "#f2f6ff");
 
-  if (slide.id === "scope") {
+  if (slide.id === "run" && report.insights?.matches) {
+    drawGoalTiming(ctx, report, accent);
+  } else if (slide.id === "combo" && report.goal_connections?.length) {
+    drawGoalNetwork(ctx, report, accent, artworks, badges);
+  } else if (slide.id === "goals" && report.insights?.shot_cells.some(cell => cell[0])) {
+    drawShotAtlas(ctx, report, accent);
+  } else if (slide.id === "scope") {
     slide.rows.forEach(([label, value], i) => {
       const x = 72 + i * 475;
       box(x, 858, 461, 150, 25, "#07122480");

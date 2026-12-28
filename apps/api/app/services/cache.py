@@ -7,9 +7,22 @@ import time
 import uuid
 from dataclasses import dataclass
 from functools import lru_cache
+from logging import getLogger
 from typing import Any
 
 from app.services.attack_timing import measure
+
+
+def _redis_failure(error: Exception) -> str:
+    message = str(error).lower()
+    if any(text in message for text in ('max requests limit', 'monthly command', 'monthly limit', 'quota exceeded')):
+        return 'quota_exceeded'
+    if any(text in message for text in ('wrongpass', 'authentication', 'invalid password', 'noauth')):
+        return 'authentication'
+    if isinstance(error, (ConnectionError, TimeoutError)) or any(
+            text in type(error).__name__.lower() for text in ('connection', 'timeout')):
+        return 'connection'
+    return 'unavailable'
 
 
 def shared_coach_state_required() -> bool:
@@ -63,6 +76,7 @@ class CacheClient:
         self._memory_lock = threading.Lock()
         self._redis = None
         self._redis_retry_at = 0.0
+        self.last_failure: str | None = None
         namespace = os.getenv('HABIT_LAB_CACHE_NAMESPACE', '').strip()
         self._prefix = f'{namespace}:' if namespace else ''
         redis_url = os.getenv("REDIS_URL", "").strip()
@@ -76,15 +90,17 @@ class CacheClient:
     def redis_enabled(self) -> bool:
         return self._redis is not None and time.monotonic() >= self._redis_retry_at
 
-    def _defer_redis(self) -> None:
-        self._redis_retry_at = time.monotonic() + 2
+    def _defer_redis(self, error: Exception) -> None:
+        self.last_failure = _redis_failure(error)
+        self._redis_retry_at = time.monotonic() + (300 if self.last_failure == 'quota_exceeded' else 2)
+        getLogger(__name__).warning('Redis unavailable: %s', self.last_failure)
 
     def run_script(self, script: str, keys: list[str], *args) -> Any | None:
         if self.redis_enabled:
             try:
                 return self._redis.eval(script, len(keys), *(self._prefix + key for key in keys), *args)
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
         return None
 
     def rate_retry_after(self, key: str, limit: int, window_sec: int) -> int | None:
@@ -92,8 +108,8 @@ class CacheClient:
             try:
                 return int(self._redis.eval(_RATE_WINDOW, 1, self._prefix + key,
                                             window_sec * 1000, limit, uuid.uuid4().hex))
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
         return None
 
     def acquire_model_slot(self, token: str, limit: int, ttl_sec: int) -> int | None:
@@ -101,16 +117,16 @@ class CacheClient:
             try:
                 return int(self._redis.eval(_MODEL_SLOT, 2, self._prefix + 'scout-model:active',
                                             self._prefix + 'scout-model:disabled', limit, ttl_sec, token))
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
         return None
 
     def release_model_slot(self, token: str) -> None:
         if self.redis_enabled:
             try:
                 self._redis.zrem(self._prefix + 'scout-model:active', token)
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
 
     def get_json(self, key: str) -> Any | None:
         key = self._prefix + key
@@ -120,8 +136,8 @@ class CacheClient:
                     payload = self._redis.get(key)
                 if payload:
                     return json.loads(payload)
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
         return self._get_memory_json(key)
 
     def _get_memory_json(self, key: str) -> Any | None:
@@ -142,8 +158,8 @@ class CacheClient:
                 with measure('redis_read'):
                     payloads = self._redis.mget(prefixed)
                 values = {key: json.loads(payload) for key, payload in zip(keys, payloads) if payload is not None}
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
         for key, redis_key in zip(keys, prefixed):
             if key not in values and (cached := self._get_memory_json(redis_key)) is not None:
                 values[key] = cached
@@ -159,8 +175,8 @@ class CacheClient:
                 with self._memory_lock:
                     self._memory.pop(key, None)
                 return
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
         self._set_memory_json(key, payload, ttl_sec)
 
     def set_many_json(self, entries: dict[str, tuple[Any, int]]) -> None:
@@ -179,8 +195,8 @@ class CacheClient:
                     for key, _, _ in values:
                         self._memory.pop(key, None)
                 return
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
         for key, payload, ttl in values:
             self._set_memory_json(key, payload, ttl)
 
@@ -202,8 +218,8 @@ class CacheClient:
             try:
                 ok = self._redis.set(key, token, nx=True, ex=ttl_sec)
                 return token if ok else None
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
         if shared_only:
             return None
 
@@ -229,8 +245,8 @@ class CacheClient:
                 )
                 if deleted:
                     return
-            except Exception:
-                self._defer_redis()
+            except Exception as error:
+                self._defer_redis(error)
         with self._memory_lock:
             cached = self._memory.get(key)
             if cached and cached.value == token:
