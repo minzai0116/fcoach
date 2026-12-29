@@ -3,7 +3,7 @@ import { paintRecapSlide } from "./seasonRecapCards";
 
 type PlayerCard = { sp_id: number; name: string; class: string; season_image: string; grade: number | null };
 type RoleLeader = PlayerCard & { role: string; matches: number; rating: number; goals: number; assists: number };
-type TierPoint = { at: string; rank: number; name: string };
+type TierPoint = { at: string; rank: number; name: string; source?: "achievement" };
 export type Recap = {
   season: string; finished: boolean; current: boolean; partial_coverage?: boolean; matches: number; results: [number, number, number];
   period?: { kind: "recent_30_days"; start: string; end: string };
@@ -65,7 +65,8 @@ export function recapSlides(report: Recap): RecapSlide[] {
   return [
     { id: "scope", name: "전적", title: [wins ? `${wins}승을 쌓은 한 달` : "나의 최근 경기"], value: rate,
       note: `${number.format(report.matches)}경기 · 공식경기 1대1`, rows: [["전적", `${wins}승 ${draws}무 ${losses}패`]],
-      accessibility: report.tier_timeline.length ? "티어 흐름 " + report.tier_timeline[0].name + "에서 " + report.tier_timeline.at(-1)?.name : "티어 기록 없음",
+      accessibility: [report.tier_timeline.length ? "티어 흐름 " + report.tier_timeline[0].name + "에서 " + report.tier_timeline.at(-1)?.name : "티어 기록 없음",
+        report.best_tier && "기간 내 최고 " + report.best_tier].filter(Boolean).join(" · "),
       accent: "#68f0bc", shade: "#124c50" },
     { id: "run", name: "하이라이트", title: ["나의 최장 연승"], value: report.longest_win_streak + "연승",
       note: report.insights?.timeline_matches ? `역전승 ${report.insights.comeback_wins}회` : "경기에서 이어진 승리 기록",

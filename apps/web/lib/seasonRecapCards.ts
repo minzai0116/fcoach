@@ -146,7 +146,8 @@ export function paintRecapSlide(canvas: HTMLCanvasElement, slide: RecapSlide, re
 function drawTierTimeline(ctx: CanvasRenderingContext2D, report: Recap, accent: string) {
   const { box, text, line } = recapInk(ctx, accent);
   box(72, 867, 936, 737);
-  text("티어가 바뀐 순간들", 105, 941, 45);
+  text("티어가 바뀐 순간들", 105, 941, 45, "#f5f8ff", 420);
+  if (report.best_tier) text("최고 " + report.best_tier, 974, 941, 33, accent, 420, 750, "right");
   const points = report.tier_timeline;
   if (!points.length) { text("확인된 티어 기록이 없어요.", 105, 1250, 42, "#cbdce4"); return; }
   const ranks = [...new Map(points.map(point => [point.rank, point.name])).entries()].sort((a, b) => a[0] - b[0]);
@@ -167,7 +168,10 @@ function drawTierTimeline(ctx: CanvasRenderingContext2D, report: Recap, accent: 
   ctx.strokeStyle = accent; ctx.lineWidth = 8; ctx.lineJoin = "round"; ctx.stroke();
   points.forEach((point, i) => {
     if (i && i < points.length - 1 && point.rank === points[i - 1].rank) return;
-    ctx.beginPath(); ctx.arc(x(point.at), y(point.rank), 9, 0, Math.PI * 2); ctx.fillStyle = accent; ctx.fill();
+    const achieved = point.source === "achievement";
+    ctx.beginPath(); ctx.arc(x(point.at), y(point.rank), achieved ? 14 : 9, 0, Math.PI * 2);
+    ctx.fillStyle = accent; ctx.fill();
+    if (achieved) { ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 4; ctx.stroke(); }
   });
   text(dayLabel.format(start), 307, 1538, 33, "#c7dbe8", 300, 650);
   if (start !== end) text(dayLabel.format(end), 962, 1538, 33, "#c7dbe8", 300, 650, "right");

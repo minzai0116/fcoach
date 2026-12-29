@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from app.services.openapi_client import NexonOpenApiClient
 from app.services.recap_period import month_bounds, month_finished, recap_month, recent_bounds, recent_period
+from app.services.recap_tiers import peak_history, tier_timeline
 from app.services.season_recap_stats import KST, ROLE_LABELS, add_match, blank_summary, fold_days, match_participant, match_time
 from app.services.shot_types import shot_type_label
 import requests
@@ -54,6 +55,9 @@ def _db():
           CREATE TABLE IF NOT EXISTS recap_source (
             ouid TEXT NOT NULL, season TEXT NOT NULL, version INTEGER NOT NULL, head TEXT,
             PRIMARY KEY (ouid, season)
+          );
+          CREATE TABLE IF NOT EXISTS recap_tiers (
+            ouid TEXT PRIMARY KEY, checked TEXT NOT NULL, expires REAL NOT NULL, events TEXT NOT NULL
           );
         """)
         yield db
@@ -190,6 +194,7 @@ def prune_old_seasons() -> None:
         for table in ('days', 'recap_source'):
             db.execute(f'DELETE FROM {table} WHERE (ouid, season) IN (SELECT ouid, season FROM sync WHERE checked<?)', (cutoff,))
         db.execute('DELETE FROM sync WHERE checked<?', (cutoff,))
+        db.execute('DELETE FROM recap_tiers WHERE checked<?', (cutoff,))
 
 
 def reports_for(ouid: str, month: str) -> list[dict]:
@@ -206,10 +211,11 @@ def reports_for(ouid: str, month: str) -> list[dict]:
         return []
     player_names, classes = _spid_name_map(), _season_meta_map()
     try:
-        tiers = _names(NexonOpenApiClient(timeout_sec=5, retries=1))
+        client = NexonOpenApiClient(timeout_sec=5, retries=1)
+        tiers = _names(client)
     except (RuntimeError, requests.RequestException):
         tiers = {}
-    divisions = {code: rank for rank, code in enumerate(sorted(tiers))}
+    achievements = peak_history(ouid, client, _db) if tiers else []
 
     def player_card(spid: int, grade: int | None) -> dict:
         meta = classes.get(spid // 1000000, {})
@@ -247,16 +253,14 @@ def reports_for(ouid: str, month: str) -> list[dict]:
         types = sorted(summary.pop('goal_types').items(), key=lambda item: (-item[1], int(item[0])))
         observations = summary.pop('tier_events')
         last_at = summary.pop('last_tier_at')
-        if observations and last_at and last_at != observations[-1][0]:
-            observations.append([last_at, observations[-1][1]])
-        timeline = [{'at': at, 'rank': divisions[code], 'name': tiers[code]}
-                    for at, code in observations if code in divisions]
+        peak, timeline = tier_timeline(observations, last_at, achievements, bounds,
+                                       datetime.fromisoformat(checked), tiers)
         # 기존 발행 주기 필드는 유지하고, 실제 기록 범위는 period로 전달한다.
         reports.append({
             **summary, 'season': season, 'checked': checked, 'finished': bool(finished), 'current': not bool(finished),
             **({'period': period} if period else {}),
             'partial_coverage': datetime.fromisoformat(first_checked).astimezone(KST).date() - timedelta(days=30) > bounds[0],
-            'best_tier': tiers.get(summary['best_tier']), 'last_tier': tiers.get(summary['last_tier']),
+            'best_tier': tiers.get(peak if peak is not None else summary['best_tier']), 'last_tier': tiers.get(summary['last_tier']),
             'role_leaders': [leaders[role][1] for role in ROLE_LABELS if role in leaders], 'minimum_appearances': minimum,
             'goal_combo': next(iter(connections), None), 'goal_connections': connections,
             'top_goal_types': [{'name': shot_type_label(int(code)), 'count': count} for code, count in types[:3]],

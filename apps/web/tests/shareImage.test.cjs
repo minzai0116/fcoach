@@ -43,6 +43,11 @@ test('결산 제목은 실제 선수·합작·득점 기록을 사용하고 부�
   assert.doesNotMatch(slides[0].note, /집계 중/);
   assert.equal(recapLabel({...report,period:{kind:'recent_30_days',start:'2026-11-30',end:'2026-12-29'}}), '최근 30일 · 11.30–12.29');
   assert.equal(recapLabel(report), '2026년 12월');
+  const promoted = recapSlides({...report,best_tier:'슈퍼 챌린지',tier_timeline:[
+    {at:'2026-12-23T15:32:12Z',rank:3,name:'챌린저1'},
+    {at:'2026-12-23T15:32:12Z',rank:2,name:'슈퍼 챌린지',source:'achievement'},
+  ]});
+  assert.match(promoted[0].accessibility, /기간 내 최고 슈퍼 챌린지/);
 });
 const metric = (id, unit, before, after, factor = 1) => ({ id, label: id, unit, direction: 'higher', history: [...before, ...after].map(value => ({
   value: null, observed_matches: 1, match: unit === 'rate' ? { success: value, trials: 10, observed: 1, total: 0 } : { success: 0, trials: 0, observed: 1, total: value * factor },
