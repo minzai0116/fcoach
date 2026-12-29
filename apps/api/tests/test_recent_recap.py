@@ -97,5 +97,6 @@ class RecentRecapTest(TestCase):
         state = {'ouid': 'test-ouid', 'nickname': '테스트', 'month': '2026-12', 'created': 100}
         with (patch.object(store, 'recap_month', return_value='2026-12'),
               patch.object(store.time, 'time', return_value=101),
-              patch.object(store._CACHE, 'get_json', side_effect=[state, [], None])):
+              patch.object(store._CACHE, 'get_json', side_effect=[state, None]),
+              patch.object(store._CACHE, 'get_many_json', return_value={store._report_key('test-ouid'): []})):
             self.assertEqual(store.report_job('job')['status'], 'collecting')

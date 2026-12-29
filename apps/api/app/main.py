@@ -53,6 +53,7 @@ from app.services import scout_coach
 from app.services import scout_benchmark
 from app.services.scout_inference import CoachUnavailable
 from app.services.scout_feedback import Observation, feedback_destination
+from app.services.recap_dispatch import notify_recap
 from app.services.scout_notices import MAX_PUBLICATION_BYTES as MAX_PATCH_PUBLICATION_BYTES, publish_updates
 from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
 from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
@@ -475,7 +476,7 @@ def match_review(request: Request, match_id: str, ouid: str = Query(..., min_len
 
 
 @app.post('/season-recap', include_in_schema=False)
-def start_season_recap(request: Request, nickname: str = Query(..., min_length=2, max_length=32)) -> dict:
+def start_season_recap(request: Request, tasks: BackgroundTasks, nickname: str = Query(..., min_length=2, max_length=32)) -> dict:
     if not season_recap_store.enabled():
         raise HTTPException(status_code=404, detail='월말 결산을 사용할 수 없어요.')
     from app.services.recap_period import recap_month
@@ -492,7 +493,9 @@ def start_season_recap(request: Request, nickname: str = Query(..., min_length=2
     if reports := season_recap_store.reports(user.ouid):
         return {'status': 'ready', 'collected': reports[0]['matches'], 'nickname': user.nickname, 'reports': reports}
     try:
-        return {'job': season_recap_store.request_report(user.ouid, user.nickname)}
+        job = season_recap_store.request_report(user.ouid, user.nickname)
+        tasks.add_task(notify_recap, user.ouid, recap_month())
+        return {'job': job}
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail='현재 결산 기록을 불러올 수 없어요. 서비스 복구 후 다시 확인해주세요.',
                             headers={'Retry-After': '300'}) from error
@@ -761,6 +764,18 @@ async def publish_season_recap(request: Request, authorization: str | None = Hea
         raise HTTPException(status_code=400, detail='Invalid season recap snapshot.') from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail='Season recap publication unavailable.') from error
+    return Response(status_code=204)
+
+
+@app.post('/internal/season-recap/progress', include_in_schema=False, status_code=204)
+async def publish_recap_progress(request: Request, authorization: str | None = Header(default=None)) -> Response:
+    body = await _publication_body(request, authorization, 'HABIT_LAB_RANKER_PUBLISH_KEY', 1024)
+    try:
+        await run_in_threadpool(season_recap_store.publish_progress, json.loads(body))
+    except ValueError:
+        raise HTTPException(status_code=400, detail='Invalid recap progress.') from None
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail='Recap progress unavailable.') from None
     return Response(status_code=204)
 
 

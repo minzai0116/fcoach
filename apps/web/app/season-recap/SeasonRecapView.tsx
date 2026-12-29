@@ -8,12 +8,14 @@ import { drawRecapSlide, loadRecapArt, recapFollowLabels, recapSlides, recapLabe
 import { SCREEN_PATHS, type ANALYSIS_SCREENS } from "../../lib/uiConstants";
 import styles from "./SeasonRecap.module.css";
 
-type Job = { status: "collecting" | "ready" | "failed"; collected: number; nickname?: string; reports?: Recap[]; message?: string };
+type Job = { status: "collecting" | "ready" | "failed"; collected: number; stage?: "queued" | "collecting" | "summarizing"; nickname?: string; reports?: Recap[]; message?: string };
 
 export function SeasonRecapView({ club, returnScreen }: { club: string; returnScreen: (typeof ANALYSIS_SCREENS)[number] }) {
   const [attempt, setAttempt] = useState(0);
   const [job, setJob] = useState("");
   const [progress, setProgress] = useState(0);
+  const [stage, setStage] = useState<Job["stage"]>("queued");
+  const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState("");
   const [result, setResult] = useState<Job>();
   const [season, setSeason] = useState(0);
@@ -71,6 +73,7 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
         const data = await requestApi<Job>("/season-recap/" + job);
         if (!active) return;
         setProgress(data.collected);
+        setStage(data.stage);
         if (data.status === "collecting") {
           timer = setTimeout(check, 3000);
           return;
@@ -93,6 +96,14 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
     void check();
     return () => { active = false; clearTimeout(timer); };
   }, [job]);
+
+  useEffect(() => {
+    if (result || error) return;
+    const started = Date.now();
+    setElapsed(0);
+    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [attempt, result, error]);
 
   useEffect(() => {
     if (!report) return;
@@ -187,11 +198,16 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
       </header>
       {error && <section className={styles.waiting}>
         <h1>월말 결산</h1><p role="alert">{error}</p>
-        <button type="button" className={styles.primary} onClick={() => { setError(""); setProgress(0); setAttempt(value => value + 1); }}>다시 시도</button>
+        <button type="button" className={styles.primary} onClick={() => { setError(""); setProgress(0); setStage("queued"); setAttempt(value => value + 1); }}>다시 시도</button>
       </section>}
       {!error && !report && <section className={styles.waiting} aria-live="polite">
         <h1>{club} 월말 결산</h1>
-        <p className={styles.status}><span aria-hidden="true" />공식경기 기록 확인 중{progress > 0 && " · " + progress.toLocaleString("ko-KR") + "경기"}</p>
+        <p className={styles.status}><span aria-hidden="true" />{stage === "summarizing" ? "선수와 경기 기록 정리 중" : stage === "collecting" ? "공식경기 기록 수집 중" : "결산 수집 요청 중"}</p>
+        <div className={styles.collection}>
+          <div><strong>{progress > 0 ? progress.toLocaleString("ko-KR") + "경기 확인" : "최근 30일의 기록을 확인하고 있어요"}</strong><span role="timer" aria-live="off">{elapsed}초 경과</span></div>
+          <div className={styles.collectionBar} aria-hidden="true"><i /></div>
+          <p>처음 조회하는 구단은 경기 수에 따라 시간이 걸릴 수 있어요.</p>
+        </div>
       </section>}
       {report?.partial_coverage && <p role="status">조회 가능한 경기 기록 일부가 빠졌을 수 있어요.</p>}
       {report && slide && <section className={styles.deck} aria-label="월말 결산 결과">

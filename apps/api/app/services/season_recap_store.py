@@ -64,10 +64,23 @@ else
 end
 redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
 redis.call('ZREM', KEYS[3], ARGV[1])
+redis.call('DEL', KEYS[5])
+return 1
+"""
+
+_PROGRESS = """
+if redis.call('HGET', KEYS[1], 'active') ~= ARGV[1] or not redis.call('ZSCORE', KEYS[2], ARGV[2]) then
+  return 0
+end
+redis.call('SET', KEYS[3], ARGV[3], 'EX', 1800)
 return 1
 """
 
 _REQUEST = """
+local active = redis.call('HGET', KEYS[3], 'active')
+if not active or ARGV[2] > active then
+  redis.call('HSET', KEYS[3], 'active', ARGV[2], 'started', ARGV[3])
+end
 if redis.call('GET', KEYS[2]) == '[]' then redis.call('DEL', KEYS[2]) end
 return redis.call('ZADD', KEYS[1], 0, ARGV[1])
 """
@@ -83,6 +96,10 @@ def enabled() -> bool:
 
 def _report_key(ouid: str) -> str:
     return f'monthly-recap:v1:reports:{ouid}'
+
+
+def _progress_key(ouid: str) -> str:
+    return f'monthly-recap:v1:progress:{ouid}'
 
 
 @lru_cache(maxsize=4096)
@@ -135,7 +152,7 @@ def request_report(ouid: str, nickname: str) -> str:
     month = recap_month()
     if month is None or not _OUID.fullmatch(ouid):
         raise ValueError('Monthly recap is closed')
-    queued = _CACHE.run_script(_REQUEST, [_QUEUE, _report_key(ouid)], ouid)
+    queued = _CACHE.run_script(_REQUEST, [_QUEUE, _report_key(ouid), _ROLLOVER], ouid, month, int(time.time()))
     if queued is None:
         raise RuntimeError('Monthly recap queue unavailable')
     _CACHE.invalidate_json(_report_key(ouid))
@@ -149,7 +166,9 @@ def report_job(key: str) -> dict | None:
     state = _CACHE.get_json(f'monthly-recap:v1:job:{key}', local_ttl_sec=30)
     if not state or state.get('month') != recap_month() or time.time() - state['created'] >= 1800:
         return None
-    stored = _CACHE.get_json(_report_key(state['ouid']), local_ttl_sec=5)
+    report_key, progress_key = _report_key(state['ouid']), _progress_key(state['ouid'])
+    snapshot = _CACHE.get_many_json([report_key, progress_key], local_ttl_sec=5)
+    stored = snapshot.get(report_key)
     visible = _recent_reports(stored, state['month'])
     if visible:
         return {'status': 'ready', 'collected': visible[0]['matches'], 'nickname': state['nickname'], 'reports': visible}
@@ -157,7 +176,25 @@ def report_job(key: str) -> dict | None:
         return {'status': 'failed', 'message': '최근 30일의 공식경기 1대1 기록이 없어요.'}
     if time.time() - state['created'] > 600:
         return {'status': 'failed', 'message': '결산 준비에 시간이 걸리고 있어요. 잠시 후 다시 열어주세요.'}
-    return {'status': 'collecting', 'collected': 0}
+    progress = snapshot.get(progress_key) or {}
+    if progress.get('active') != state['month']:
+        progress = {}
+    return {'status': 'collecting', 'collected': progress.get('collected', 0), 'stage': progress.get('stage', 'queued')}
+
+
+def publish_progress(payload: dict) -> None:
+    if not isinstance(payload, dict):
+        raise ValueError('Invalid recap progress')
+    ouid, active, stage, count = (payload.get(key) for key in ('ouid', 'active', 'stage', 'collected'))
+    if (not isinstance(ouid, str) or not _OUID.fullmatch(ouid) or not isinstance(active, str) or
+            not _MONTH.fullmatch(active) or active != recap_month() or
+            stage not in ('collecting', 'summarizing') or type(count) is not int or not 0 <= count <= 100_000):
+        raise ValueError('Invalid recap progress')
+    key = _progress_key(ouid)
+    value = json.dumps({'active': active, 'stage': stage, 'collected': count}, separators=(',', ':'))
+    if _CACHE.run_script(_PROGRESS, [_ROLLOVER, _QUEUE, key], active, ouid, value) != 1:
+        raise RuntimeError('Recap progress unavailable')
+    _CACHE.invalidate_json(key)
 
 
 def publish(payload: dict) -> None:
@@ -186,8 +223,8 @@ def publish(payload: dict) -> None:
             raise ValueError('Invalid recent recap period')
         visible.append(report)
     value = json.dumps(visible, ensure_ascii=False, separators=(',', ':'))
-    answer = _CACHE.run_script(_PUBLISH, [_QUEUE, _report_key(ouid), _LEASES, _ROLLOVER],
+    answer = _CACHE.run_script(_PUBLISH, [_QUEUE, _report_key(ouid), _LEASES, _ROLLOVER, _progress_key(ouid)],
                                ouid, active, now, expires - now, value)
     if answer != 1:
         raise RuntimeError('Season recap publication unavailable')
-    _CACHE.invalidate_json(_report_key(ouid))
+    _CACHE.invalidate_json(_report_key(ouid), _progress_key(ouid))

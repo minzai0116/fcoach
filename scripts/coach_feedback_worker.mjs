@@ -1,4 +1,5 @@
 const PATH = "/internal/coach-feedback";
+const RECAP_PATH = "/internal/season-recap/request";
 const MAX_BYTES = 8192;
 const encoder = new TextEncoder();
 
@@ -7,7 +8,7 @@ const response = status => new Response(null, { status, headers: { "Cache-Contro
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method !== "POST" || url.pathname !== PATH || url.search) return response(404);
+    if (request.method !== "POST" || ![PATH, RECAP_PATH].includes(url.pathname) || url.search) return response(404);
 
     const authorization = request.headers.get("Authorization") ?? "";
     const supplied = authorization.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
@@ -30,13 +31,13 @@ export default {
       size += value.byteLength;
     }
     try {
-      const saved = await env.COACH_FEEDBACK.fetch(new Request(`http://127.0.0.1:8769${PATH}`, {
+      const saved = await env.COACH_FEEDBACK.fetch(new Request(`http://127.0.0.1:8769${url.pathname}`, {
         method: "POST",
         headers: { Authorization: authorization, "Content-Type": "application/json" },
         body: body.subarray(0, size),
         redirect: "manual",
       }));
-      return response([204, 400, 413].includes(saved.status) ? saved.status : 502);
+      return response([202, 204, 400, 413, 429].includes(saved.status) ? saved.status : 502);
     } catch {
       return response(502);
     }

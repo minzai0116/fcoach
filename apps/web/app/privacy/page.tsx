@@ -6,7 +6,7 @@ export default function PrivacyPage() {
     <main className="container grid">
       <section className="panel">
         <h1 className="title">개인정보처리방침</h1>
-        <p className="muted">최종 업데이트 2026-12-18 (KST)</p>
+        <p className="muted">최종 업데이트 2026-12-29 (KST)</p>
       </section>
 
       <section className="panel">
@@ -50,7 +50,7 @@ export default function PrivacyPage() {
         <ul className="list">
           <li>넥슨에는 사용자 요청에 따라 감독명·구단주 식별자·경기 ID 등 조회에 필요한 값을 보냅니다. 페이지뷰 집계에는 페이지 경로, 도메인, 유입 출처, 화면 크기를 별도로 전송합니다.</li>
           <li>Vercel은 웹과 API를 호스팅합니다. Vercel Web Analytics에는 쿼리와 해시를 제거한 페이지뷰가 전달됩니다. 유입 출처와 기기 등 집계 항목은 <a href="https://vercel.com/docs/analytics/privacy-policy">Vercel Web Analytics 개인정보 안내</a>에서 확인할 수 있습니다.</li>
-          <li>모델 처리가 필요한 질문과 답변에 사용하는 일부 문맥은 Vercel API와 Cloudflare를 거쳐 FCOACH가 운영하는 모델 서버로 전달됩니다.</li>
+          <li>모델 처리에 필요한 질문·문맥과 월말 결산 수집에 필요한 구단주 식별자는 용도에 따라 Vercel API와 Cloudflare를 거쳐 FCOACH가 운영하는 서버로 전달됩니다.</li>
           {COACH_QUESTION_SHARING && <li>보낸 질문과 질문 유형·처리 결과는 Vercel API와 Cloudflare를 통해 운영자 맥미니로 전달되며, 개선용 기록은 맥미니에 보관합니다.</li>}
           <li>Upstash Redis를 통해 이어 묻기 문맥, 이용 집계, 월말 결산 대상 구단의 식별자와 월별 결산을 보관합니다.</li>
         </ul>

@@ -63,22 +63,24 @@ class CacheReadReuseTest(unittest.TestCase):
         cache._redis.get.return_value = '{"value":3}'
         self.assertEqual(cache.get_json('card', local_ttl_sec=60), {'value': 3})
 
-    def test_monthly_polling_reads_two_keys_once_and_observes_a_published_result(self):
+    def test_monthly_polling_batches_progress_without_increasing_remote_round_trips(self):
         cache = self.cache()
         state = {'ouid': 'test-ouid', 'nickname': '테스트', 'month': '2026-12', 'created': 100}
         report = None
         cache._redis.get.side_effect = lambda key: json.dumps(state if ':job:' in key else report)
+        cache._redis.mget.side_effect = lambda keys: [json.dumps(report) if report is not None else None,
+                                                     '{"active":"2026-12","stage":"collecting","collected":32}']
         with (patch.object(recap, '_CACHE', cache), patch.object(recap, 'recap_month', return_value='2026-12'),
               patch('app.services.cache.time.time', return_value=100) as now):
             for step in range(10):
-                now.return_value = 100 + step * 3
-                self.assertEqual(recap.report_job('job')['status'], 'collecting')
-            self.assertEqual(cache._redis.get.call_count, 6)
+                now.return_value = 100 + step * 3.05
+                self.assertEqual(recap.report_job('job')['collected'], 32)
+            self.assertEqual(cache._redis.get.call_count + cache._redis.mget.call_count, 6)
             report = [{'season': '2026-12', 'matches': 48,
                        'period': {'kind': 'recent_30_days', 'start': '2026-11-30', 'end': '2026-12-29'}}]
             now.return_value = 130
             self.assertEqual(recap.report_job('job')['collected'], 48)
-            self.assertEqual(cache._redis.get.call_count, 7)
+            self.assertEqual(cache._redis.get.call_count + cache._redis.mget.call_count, 7)
             now.return_value = 1901
             self.assertIsNone(recap.report_job('job'))
 

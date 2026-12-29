@@ -124,7 +124,7 @@ def _timestamp(text: str) -> int:
         raise argparse.ArgumentTypeError('조회 시작 시각은 시간대가 포함된 ISO 날짜로 적어주세요.') from None
 
 
-def create_receiver(path: Path, key: str) -> FastAPI:
+def create_receiver(path: Path, key: str, recap_dispatcher=None) -> FastAPI:
     expected = f'Bearer {key}'.encode()
 
     async def prune_hourly():
@@ -143,6 +143,8 @@ def create_receiver(path: Path, key: str) -> FastAPI:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            if recap_dispatcher is not None:
+                await run_in_threadpool(recap_dispatcher.close)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -162,6 +164,9 @@ def create_receiver(path: Path, key: str) -> FastAPI:
         await run_in_threadpool(record, path, event, int(time()))
         return Response(status_code=204, headers={'Cache-Control': 'no-store'})
 
+    if recap_dispatcher is not None:
+        from scripts.recap_receiver import recap_router
+        app.include_router(recap_router(key, recap_dispatcher))
     return app
 
 
@@ -204,7 +209,14 @@ def main() -> None:
     key = (args.state_dir / 'receiver.key').read_text().strip()
     if not re.fullmatch(r'[a-f0-9]{64}', key):
         parser.error('Invalid receiver key')
-    uvicorn.run(create_receiver(path, key), host='127.0.0.1', port=args.port, access_log=False)
+    from scripts.recap_receiver import RecapDispatcher
+    publication_key = args.state_dir.parent / 'ranker-publish-key'
+    dispatcher = None
+    if publication_key.is_file():
+        os.environ['HABIT_LAB_SEASON_RECAP_DIR'] = str(args.state_dir.parent / 'season-recap')
+        dispatcher = RecapDispatcher('https://api.fcoach.fun/internal/season-recap', publication_key)
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    uvicorn.run(create_receiver(path, key, dispatcher), host='127.0.0.1', port=args.port, access_log=False)
 
 
 if __name__ == '__main__':

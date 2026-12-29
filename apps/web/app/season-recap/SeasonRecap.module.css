@@ -113,5 +113,12 @@
 .waiting p { margin: 11px 0 18px; color: #dde8f1; }
 .status { display: inline-flex; align-items: center; gap: 9px; }
 .status span { width: 14px; height: 14px; border: 2px solid #52797e; border-top-color: #9cffd9; border-radius: 50%; animation: turn .8s linear infinite; }
+.collection { margin: 22px auto 0; padding: 16px; border: 1px solid #446071; border-radius: 12px; background: #142638; text-align: left; }
+.collection > div:first-child { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: .85rem; }
+.collection > div > span { color: #b4cbdc; font-variant-numeric: tabular-nums; }
+.collection p { margin: 12px 0 0; font-size: .8rem; color: #b4cbdc; }
+.collectionBar { height: 5px; margin-top: 14px; border-radius: 8px; background: #30495c; overflow: hidden; }
+.collectionBar i { display: block; width: 35%; height: 100%; border-radius: inherit; background: #7bebc4; animation: collect 1.7s ease-in-out infinite; }
+@keyframes collect { from { transform: translateX(-100%); } to { transform: translateX(390%); } }
 @keyframes turn { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .status span { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .status span, .collectionBar i { animation: none; } }

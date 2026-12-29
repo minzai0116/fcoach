@@ -173,12 +173,16 @@ class SeasonRecapTest(unittest.TestCase):
                   'period': {'kind': 'recent_30_days', 'start': '2026-11-30', 'end': '2026-12-29'}}
         with (patch.object(season_recap_store, 'recap_month', return_value='2026-12'),
               patch.object(season_recap_store.time, 'time', return_value=101),
-              patch.object(season_recap_store._CACHE, 'get_json') as cache):
-            cache.side_effect = [state, [report]]
+              patch.object(season_recap_store._CACHE, 'get_json') as cache,
+              patch.object(season_recap_store._CACHE, 'get_many_json') as snapshot):
+            cache.return_value = state
+            snapshot.return_value = {season_recap_store._report_key('test-ouid'): [report]}
             self.assertEqual(season_recap_store.report_job('job')['status'], 'ready')
-            cache.side_effect = [state, [], []]
+            snapshot.return_value = {season_recap_store._report_key('test-ouid'): []}
+            cache.side_effect = [state, []]
             self.assertEqual(season_recap_store.report_job('job')['status'], 'failed')
-            cache.side_effect = [state, None, None]
+            snapshot.return_value = {}
+            cache.side_effect = [state]
             self.assertEqual(season_recap_store.report_job('job')['status'], 'collecting')
         with (patch.object(season_recap_store, 'recap_month', return_value=None),
               patch.object(season_recap_store._CACHE, 'get_json', return_value=state)):
