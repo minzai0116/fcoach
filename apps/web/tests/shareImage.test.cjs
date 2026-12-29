@@ -17,17 +17,29 @@ const { shareSquadLayout } = load('shareSquadLayout');
 const { compareTrendEndpoints, trendEndpointIndices, trendEndpointLabels } = load('trendPeriods');
 const { recapSlides, recapLabel } = load('seasonRecapImage');
 
-test('월말 결산은 기록된 슈팅의 전환율과 검증된 역전승을 사용한다', () => {
+test('결산 제목은 실제 선수·합작·득점 기록을 사용하고 부족한 기록을 채우지 않는다', () => {
+  const player = {sp_id: 877138449, name:'카카', class:'UC', grade:9, role:'공격수', matches:30, rating:8.77, goals:45, assists:21};
+  const pair = {cards:[{name:'킬리안 음바페',class:'PTG',grade:9},player],goals:33,directions:[21,12]};
   const report = { season: '2026-12', finished: false, matches: 48, results: [25, 8, 15],
     longest_win_streak: 5, biggest_win: null, best_tier: '챌린저1', last_tier: '챌린저1',
-    goal_combo: null, role_leaders: [], minimum_appearances: 5, tier_timeline: [],
+    goal_combo: pair, role_leaders: [player], minimum_appearances: 5, tier_timeline: [],
     top_goal_types: [{name:'감아차기',count:39}], goals: [96,60], score_matches:30,
-    insights: {shots:227,goals:96,comeback_wins:7,biggest_comeback:{deficit:1,for:6,against:3}} };
+    insights: {shots:227,goals:96,timeline_matches:30,comeback_wins:7,biggest_comeback:{deficit:1,for:6,against:3}} };
   const slides = recapSlides(report);
   assert.equal(slides.length, 5);
-  assert.equal(slides[4].value, '42.3%');
+  assert.equal(slides[2].value, '45골 21도움');
+  assert.match(slides[2].note, /30경기.*9강/);
+  assert.equal(slides[3].title[0], '음바페 × 카카');
+  assert.equal(slides[3].value, '33골 합작');
+  assert.equal(slides[4].value, '39골');
+  assert.match(slides[4].accessibility, /227회 중 96골.*42.3%/);
   assert.match(slides[1].note, /역전승 7회/);
-  assert.equal(recapSlides({...report,insights:undefined})[4].value, '감아차기');
+  assert.equal(recapSlides({...report,insights:undefined})[4].value, '39골');
+  const missing = recapSlides({...report,role_leaders:[],goal_combo:null,insights:undefined,top_goal_types:[],results:[0,0,0]});
+  assert.equal(missing[0].value, '기록 없음');
+  assert.equal(missing[2].value, '기록 부족');
+  assert.equal(missing[3].value, '기록 없음');
+  assert.equal(missing[4].value, '기록 없음');
   assert.doesNotMatch(slides[0].note, /집계 중/);
   assert.equal(recapLabel({...report,period:{kind:'recent_30_days',start:'2026-11-30',end:'2026-12-29'}}), '최근 30일 · 11.30–12.29');
   assert.equal(recapLabel(report), '2026년 12월');

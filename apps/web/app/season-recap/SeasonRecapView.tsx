@@ -214,7 +214,7 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
               event.preventDefault();
               event.stopPropagation();
             }}>
-            <canvas ref={canvas} role="img" aria-label={[recapLabel(report), slide.name, slide.value, slide.note, slide.accessibility, ...slide.rows.flat()].filter(Boolean).join(" · ")} />
+            <canvas ref={canvas} role="img" aria-label={[recapLabel(report), slide.name, ...slide.title, slide.value, slide.note, slide.accessibility, ...slide.rows.flat()].filter(Boolean).join(" · ")} />
             <div key={report.season + ":" + index} className={styles.progress} data-paused={playPaused} aria-hidden="true"
               style={{ color: slide.accent }}>
               {slides.map((item, i) => <span key={item.id} data-step={i < index ? "done" : i === index ? "current" : "next"}>
