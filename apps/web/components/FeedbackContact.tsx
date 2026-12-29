@@ -8,7 +8,7 @@ export function FeedbackContact({ showAddress = false }: { showAddress?: boolean
         <rect x="3" y="5" width="18" height="14" rx="3" />
         <path d="m4 7 8 6 8-6" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
-      의견·건의 보내기
+      의견·건의사항 보내기
     </a>
     {showAddress && <span className={styles.address}>{SUPPORT_EMAIL}</span>}
   </span>;
