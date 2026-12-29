@@ -31,7 +31,16 @@ class RecapDispatchTest(unittest.TestCase):
                   patch('scripts.coach_feedback.uvicorn.run') as run):
                 main()
                 dispatcher.assert_called_once_with('https://api.fcoach.fun/internal/season-recap', root / 'ranker-publish-key')
-                self.assertIn(recap_dispatch.RECAP_REQUEST_PATH, [route.path for route in run.call_args.args[0].routes])
+                messages = []
+                async def receive():
+                    return {'type': 'http.request', 'body': b''}
+                async def send(message):
+                    messages.append(message)
+                scope = {'type': 'http', 'http_version': '1.1', 'method': 'POST', 'scheme': 'http',
+                         'path': recap_dispatch.RECAP_REQUEST_PATH, 'raw_path': recap_dispatch.RECAP_REQUEST_PATH.encode(),
+                         'root_path': '', 'query_string': b'', 'headers': [], 'server': ('test', 80), 'client': ('test', 1)}
+                asyncio.run(run.call_args.args[0](scope, receive, send))
+                self.assertEqual(messages[0]['status'], 401)
 
     def test_new_recap_schedules_notification_after_return_and_cached_reports_skip_it(self):
         from app.main import start_season_recap
