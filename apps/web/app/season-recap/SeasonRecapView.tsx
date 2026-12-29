@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { FCoachLogo } from "../../components/FCoachLogo";
+import { FeedbackContact } from "../../components/FeedbackContact";
 import { requestApi } from "../../lib/apiClient";
 import { drawRecapSlide, loadRecapArt, recapFollowLabels, recapSlides, recapLabel, type Recap, type RecapArt } from "../../lib/seasonRecapImage";
 import { SCREEN_PATHS, type ANALYSIS_SCREENS } from "../../lib/uiConstants";
@@ -244,6 +245,10 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
             disabled={needsArt && !artReady}>카드 이미지 저장</button>
         </div>
       </section>}
+      <aside className={styles.feedback}>
+        <p>불편한 점이나 추가로 보고 싶은 기록이 있나요?</p>
+        <FeedbackContact showAddress />
+      </aside>
     </div>
   </main>;
 }

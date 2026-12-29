@@ -1,0 +1,5 @@
+.contact { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; }
+.link { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; color: inherit; font-size: .85rem; font-weight: 650; text-decoration: underline; text-underline-offset: 4px; }
+.link svg { flex: none; }
+.link:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; border-radius: 3px; }
+.address { font-size: .8rem; opacity: .8; overflow-wrap: anywhere; }

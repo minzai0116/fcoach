@@ -1,4 +1,5 @@
 import { COACH_CHAT_NAME, COACH_QUESTION_SHARING } from "../../lib/uiConstants";
+import { SUPPORT_EMAIL } from "../../lib/serviceContact";
 
 export default function PrivacyPage() {
   return (
@@ -65,7 +66,7 @@ export default function PrivacyPage() {
 
       <section className="panel">
         <h2 className="section-title">6. 문의처</h2>
-        <p className="muted">개인정보 문의: abcda2@naver.com</p>
+        <p className="muted">개인정보 문의: <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a></p>
       </section>
     </main>
   );

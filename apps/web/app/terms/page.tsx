@@ -1,3 +1,5 @@
+import { SUPPORT_EMAIL } from "../../lib/serviceContact";
+
 export default function TermsPage() {
   return (
     <main className="container grid">
@@ -40,7 +42,7 @@ export default function TermsPage() {
 
       <section className="panel">
         <h2 className="section-title">5. 문의</h2>
-        <p className="muted">서비스 문의: abcda2@naver.com</p>
+        <p className="muted">서비스 문의: <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a></p>
       </section>
     </main>
   );

@@ -1,5 +1,7 @@
 "use client";
 
+import { FeedbackContact } from "./FeedbackContact";
+
 import { matchScoreText } from "../lib/footballDisplay";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1585,6 +1587,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
             <a href="/license" target="_blank" rel="noreferrer">
               라이선스 고지
             </a>
+            <FeedbackContact />
           </div>
         </div>
         <p className="muted compact">FC Online 데이터는 Nexon Open API 기반으로 수집·가공됩니다.</p>
