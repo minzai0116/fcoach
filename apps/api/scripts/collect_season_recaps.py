@@ -1,4 +1,4 @@
-"""Collect monthly records locally from the 28th through the following 2nd."""
+"""Collect the latest 30 days locally from the 28th through the following 2nd."""
 import argparse
 import logging
 import os

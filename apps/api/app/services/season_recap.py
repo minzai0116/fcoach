@@ -1,4 +1,4 @@
-"""Local calendar-month collection. Only daily aggregates are persisted."""
+"""Local recap collection. Only daily aggregates are persisted."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -15,7 +15,7 @@ from time import monotonic
 from uuid import uuid4
 
 from app.services.openapi_client import NexonOpenApiClient
-from app.services.recap_period import month_bounds, month_finished, recap_month
+from app.services.recap_period import month_bounds, month_finished, recap_month, recent_bounds, recent_period
 from app.services.season_recap_stats import KST, ROLE_LABELS, add_match, blank_summary, fold_days, match_participant, match_time
 from app.services.shot_types import shot_type_label
 import requests
@@ -24,6 +24,7 @@ _LOG = logging.getLogger(__name__)
 _MATCH_TYPE = 50
 _PAGE_SIZE = 32
 _STATS_VERSION = 4
+_RECENT_VERSION = 5
 _POLL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='season-recap')
 _JOBS: dict = {}
 _JOB_LOCK = Lock()
@@ -72,15 +73,15 @@ def enabled_accounts():
         return db.execute("SELECT ouid, nickname FROM accounts WHERE tracked=1 ORDER BY nickname").fetchall()
 
 
-def _days(ouid: str, season: str):
-    first, following = month_bounds(season)
+def _days(ouid: str, season: str, *, bounds=None):
+    first, following = bounds or month_bounds(season)
     with _db() as db:
         days = db.execute("SELECT day, payload FROM days WHERE ouid=? AND season=? AND day>=? AND day<? ORDER BY day",
                           (ouid, season, first.isoformat(), following.isoformat())).fetchall()
     return [(day, json.loads(payload)) for day, payload in days]
 
 
-def _store_days(ouid: str, season: str, days: dict, head: str | None):
+def _store_days(ouid: str, season: str, days: dict, head: str | None, *, checked_at=None, version=_STATS_VERSION):
     with _db() as db:
         for day, summary in days.items():
             stored = db.execute("SELECT payload FROM days WHERE ouid=? AND season=? AND day=?", (ouid, season, day)).fetchone()
@@ -90,7 +91,7 @@ def _store_days(ouid: str, season: str, days: dict, head: str | None):
                 INSERT INTO days VALUES (?, ?, ?, ?) ON CONFLICT (ouid, season, day)
                 DO UPDATE SET payload=excluded.payload
             """, (ouid, season, day, json.dumps(summary, separators=(',', ':'))))
-        checked_at = datetime.now(timezone.utc)
+        checked_at = checked_at or datetime.now(timezone.utc)
         checked = checked_at.isoformat()
         finished = month_finished(season, checked_at)
         db.execute("""
@@ -100,7 +101,7 @@ def _store_days(ouid: str, season: str, days: dict, head: str | None):
         db.execute("""
             INSERT INTO recap_source VALUES (?, ?, ?, ?) ON CONFLICT (ouid, season)
             DO UPDATE SET version=excluded.version, head=excluded.head
-        """, (ouid, season, _STATS_VERSION, head))
+        """, (ouid, season, version, head))
 
 
 def _roles_by_position():
@@ -109,15 +110,25 @@ def _roles_by_position():
 
 
 def collect_month(ouid: str, season: str, client: NexonOpenApiClient, *, progress=None):
-    first, following = month_bounds(season)
+    _collect_range(ouid, season, client, bounds=month_bounds(season), version=_STATS_VERSION, progress=progress)
+
+
+def collect_recent(ouid: str, season: str, client: NexonOpenApiClient, *, progress=None):
+    checked_at = datetime.now(timezone.utc)
+    _collect_range(ouid, season, client, bounds=recent_bounds(checked_at), version=_RECENT_VERSION,
+                   checked_at=checked_at, progress=progress)
+
+
+def _collect_range(ouid, season, client, *, bounds, version, checked_at=None, progress=None):
+    first, following = bounds
     with _db() as db:
         source = db.execute("SELECT version, head FROM recap_source WHERE ouid=? AND season=?", (ouid, season)).fetchone()
         last_day = db.execute("SELECT MAX(day) FROM days WHERE ouid=? AND season=?", (ouid, season)).fetchone()[0]
-    current_format = source is not None and source[0] == _STATS_VERSION
+    current_format = source is not None and source[0] == version
     ids = client.fetch_match_id_page(ouid, _MATCH_TYPE, limit=_PAGE_SIZE, offset=0)
     head = ids[0] if ids else None
     if current_format and source[1] == head:
-        _store_days(ouid, season, {}, head)
+        _store_days(ouid, season, {}, head, checked_at=checked_at, version=version)
         return
 
     # Replay the latest recorded day to include late-arriving matches and replace it atomically.
@@ -160,7 +171,7 @@ def collect_month(ouid: str, season: str, client: NexonOpenApiClient, *, progres
         for payload, participant in sorted(records, key=lambda row: match_time(row[0])):
             add_match(summary, payload, participant, roles)
         updates[day] = summary
-    _store_days(ouid, season, updates, head)
+    _store_days(ouid, season, updates, head, checked_at=checked_at, version=version)
 
 
 def sync_account(ouid: str, month: str, progress=None) -> None:
@@ -170,7 +181,7 @@ def sync_account(ouid: str, month: str, progress=None) -> None:
     with (root / f'{token}.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         client = NexonOpenApiClient(timeout_sec=10, retries=2)
-        collect_month(ouid, month, client, progress=progress)
+        collect_recent(ouid, month, client, progress=progress)
 
 
 def prune_old_seasons() -> None:
@@ -187,7 +198,8 @@ def reports_for(ouid: str, month: str) -> list[dict]:
 
     with _db() as db:
         entries = db.execute("""
-            SELECT season, checked, finished, first_checked FROM sync WHERE ouid=? AND season=?
+            SELECT sync.season, checked, finished, first_checked, recap_source.version
+            FROM sync LEFT JOIN recap_source USING (ouid, season) WHERE ouid=? AND season=?
             AND EXISTS (SELECT 1 FROM days WHERE days.ouid=sync.ouid AND days.season=sync.season)
         """, (ouid, month)).fetchall()
     if not entries:
@@ -205,8 +217,10 @@ def reports_for(ouid: str, month: str) -> list[dict]:
                 'season_image': meta.get('image', ''), 'grade': grade}
 
     reports = []
-    for season, checked, finished, first_checked in entries:
-        days = _days(ouid, season)
+    for season, checked, finished, first_checked, version in entries:
+        period = recent_period(datetime.fromisoformat(checked)) if version == _RECENT_VERSION else None
+        bounds = recent_bounds(datetime.fromisoformat(checked)) if period else month_bounds(season)
+        days = _days(ouid, season, bounds=bounds)
         summary = fold_days([row for _, row in days])
         minimum = min(5, max(1, ceil(summary['role_matches'] * .2)))
         leaders = {}
@@ -237,9 +251,11 @@ def reports_for(ouid: str, month: str) -> list[dict]:
             observations.append([last_at, observations[-1][1]])
         timeline = [{'at': at, 'rank': divisions[code], 'name': tiers[code]}
                     for at, code in observations if code in divisions]
+        # 기존 발행 주기 필드는 유지하고, 실제 기록 범위는 period로 전달한다.
         reports.append({
             **summary, 'season': season, 'checked': checked, 'finished': bool(finished), 'current': not bool(finished),
-            'partial_coverage': datetime.fromisoformat(first_checked).astimezone(KST).date() - timedelta(days=30) > month_bounds(season)[0],
+            **({'period': period} if period else {}),
+            'partial_coverage': datetime.fromisoformat(first_checked).astimezone(KST).date() - timedelta(days=30) > bounds[0],
             'best_tier': tiers.get(summary['best_tier']), 'last_tier': tiers.get(summary['last_tier']),
             'role_leaders': [leaders[role][1] for role in ROLE_LABELS if role in leaders], 'minimum_appearances': minimum,
             'goal_combo': next(iter(connections), None), 'goal_connections': connections,
@@ -279,7 +295,7 @@ def start_recap(ouid: str, nickname: str, preview: bool) -> str:
             if reports:
                 update(status='ready', nickname=nickname, reports=reports)
             else:
-                update(status='failed', message='이번 달 공식경기 1대1 기록이 없어요.')
+                update(status='failed', message='최근 30일의 공식경기 1대1 기록이 없어요.')
         except Exception as error:
             _LOG.warning('season recap failed: %s', type(error).__name__)
             update(status='failed', message='공식경기 기록을 불러오지 못했어요. 잠시 후 다시 시도해주세요.')

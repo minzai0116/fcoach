@@ -53,33 +53,33 @@ export function drawGoalNetwork(ctx: CanvasRenderingContext2D, report: Recap, ac
                                 badges: (card: NetworkCard, x: number, y: number) => void) {
   const { text, box, line } = ink(ctx, accent);
   const pairs = report.goal_connections!.slice(0, 3);
-  const max = Math.max(1, ...pairs.flatMap(pair => pair.directions));
   pairs.forEach((pair, index) => {
-    const y = 953 + index * 216;
-    box(72, y, 936, 196);
+    const y = 935 + index * 230;
+    const names = pair.cards.map(card => card.name.split(" ").at(-1) ?? card.name);
+    box(72, y, 936, 218);
     pair.cards.forEach((card, side) => {
-      const x = side ? 858 : 106;
+      const x = side ? 450 : 100;
       const image = art.get(card.sp_id)?.portrait;
-      box(x, y + 20, 114, 114, accent + "25", 57);
+      box(x, y + 14, 78, 78, accent + "25", 39);
       if (image) {
-        const scale = Math.min(108 / image.naturalWidth, 108 / image.naturalHeight);
-        ctx.drawImage(image, x + 57 - image.naturalWidth * scale / 2, y + 77 - image.naturalHeight * scale / 2,
+        const scale = Math.min(74 / image.naturalWidth, 74 / image.naturalHeight);
+        ctx.drawImage(image, x + 39 - image.naturalWidth * scale / 2, y + 53 - image.naturalHeight * scale / 2,
           image.naturalWidth * scale, image.naturalHeight * scale);
-      } else text(card.name.slice(0, 1), x + 57, y + 94, 48, accent, "center");
-      ctx.save(); ctx.translate(x + 13, y + 119); ctx.scale(.6, .6); badges(card, 0, 0); ctx.restore();
-      text(card.name.split(" ").at(-1) ?? card.name, x + 57, y + 180, 35, "#f2f7ff", "center", 245);
+      } else text(card.name.slice(0, 1), x + 39, y + 66, 36, accent, "center");
+      text(names[side], x + 94, y + 47, 38, "#f2f7ff", "left", side ? 255 : 210);
+      ctx.save(); ctx.translate(x + 94, y + 59); ctx.scale(.48, .48); badges(card, 0, 0); ctx.restore();
     });
+    text("×", 416, y + 64, 34, "#b8cde4", "center");
+    text("합작", 970, y + 34, 33, "#b8cde4", "right");
+    text(`${pair.goals}골`, 970, y + 86, 52, accent, "right", 150);
     pair.directions.forEach((count, direction) => {
-      if (!count) return;
-      const yLine = y + 56 + direction * 39;
-      const start = direction ? 844 : 234, end = direction ? 234 : 844;
-      line(start, yLine, end, yLine, accent, 3 + count / max * 10);
-      line(end, yLine, end + (direction ? 18 : -18), yLine - 13, accent, 4);
-      line(end, yLine, end + (direction ? 18 : -18), yLine + 13, accent, 4);
+      const baseline = y + 142 + direction * 55;
+      text(`${names[direction]} 도움`, 105, baseline, 38, "#c5d6e9", "left", 325);
+      text("→", 460, baseline, 38, accent, "center");
+      text(`${names[1 - direction]} 득점`, 497, baseline, 38, "#f2f7ff", "left", 300);
+      text(`${count}골`, 970, baseline, 45, accent, "right", 145);
     });
-    box(401, y + 15, 278, 112, "#112239f5", 18);
-    text(`${pair.goals}골 합작`, 540, y + 60, 42, accent, "center");
-    text(`→ ${pair.directions[0]}골  ·  ← ${pair.directions[1]}골`, 540, y + 103, 28, "#deebf8", "center");
+    line(102, y + 160, 978, y + 160, "#ffffff16", 1);
   });
 }
 

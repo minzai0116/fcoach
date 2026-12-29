@@ -8,7 +8,7 @@ from functools import lru_cache
 from uuid import uuid4
 
 from app.services.cache import CacheClient
-from app.services.recap_period import month_expiry, month_finished, recap_month
+from app.services.recap_period import month_expiry, month_finished, recap_month, recent_period
 
 _CACHE = CacheClient()
 _LEGACY_QUEUE = 'season-recap:v1:queue'
@@ -67,6 +67,11 @@ redis.call('ZREM', KEYS[3], ARGV[1])
 return 1
 """
 
+_REQUEST = """
+if redis.call('GET', KEYS[2]) == '[]' then redis.call('DEL', KEYS[2]) end
+return redis.call('ZADD', KEYS[1], 0, ARGV[1])
+"""
+
 
 def preview_enabled() -> bool:
     return not os.getenv('VERCEL') and os.getenv('HABIT_LAB_SEASON_RECAP_PREVIEW') == '1'
@@ -114,20 +119,26 @@ def available(ouid: str) -> bool:
     return recap_month() is not None and _OUID.fullmatch(ouid) is not None
 
 
+def _recent_reports(stored: list | None, month: str) -> list[dict]:
+    return [report for report in stored or [] if report.get('season') == month
+            and report.get('period', {}).get('kind') == 'recent_30_days']
+
+
 def reports(ouid: str) -> list[dict]:
     month = recap_month()
     if month is None or not _OUID.fullmatch(ouid):
         return []
-    return [report for report in (_CACHE.get_json(_report_key(ouid), local_ttl_sec=5) or []) if report.get('season') == month]
+    return _recent_reports(_CACHE.get_json(_report_key(ouid), local_ttl_sec=5), month)
 
 
 def request_report(ouid: str, nickname: str) -> str:
     month = recap_month()
     if month is None or not _OUID.fullmatch(ouid):
         raise ValueError('Monthly recap is closed')
-    queued = _CACHE.run_script("return redis.call('ZADD', KEYS[1], 0, ARGV[1])", [_QUEUE], ouid)
+    queued = _CACHE.run_script(_REQUEST, [_QUEUE, _report_key(ouid)], ouid)
     if queued is None:
         raise RuntimeError('Monthly recap queue unavailable')
+    _CACHE.invalidate_json(_report_key(ouid))
     key = uuid4().hex
     value = {'ouid': ouid, 'nickname': nickname, 'month': month, 'created': time.time()}
     _CACHE.set_json(f'monthly-recap:v1:job:{key}', value, ttl_sec=1800)
@@ -139,11 +150,11 @@ def report_job(key: str) -> dict | None:
     if not state or state.get('month') != recap_month() or time.time() - state['created'] >= 1800:
         return None
     stored = _CACHE.get_json(_report_key(state['ouid']), local_ttl_sec=5)
-    visible = [report for report in stored or [] if report.get('season') == state['month']]
+    visible = _recent_reports(stored, state['month'])
     if visible:
         return {'status': 'ready', 'collected': visible[0]['matches'], 'nickname': state['nickname'], 'reports': visible}
-    if stored == []:
-        return {'status': 'failed', 'message': '이번 달 공식경기 1대1 기록이 없어요.'}
+    if stored == [] and _CACHE.get_json(_report_key(state['ouid'])) == []:
+        return {'status': 'failed', 'message': '최근 30일의 공식경기 1대1 기록이 없어요.'}
     if time.time() - state['created'] > 600:
         return {'status': 'failed', 'message': '결산 준비에 시간이 걸리고 있어요. 잠시 후 다시 열어주세요.'}
     return {'status': 'collecting', 'collected': 0}
@@ -171,6 +182,8 @@ def publish(payload: dict) -> None:
         checked_at = datetime.fromisoformat(checked)
         if checked_at.tzinfo is None or checked_at.timestamp() > now + 60 or report['finished'] != month_finished(active, checked_at):
             raise ValueError('Invalid monthly report timestamp')
+        if 'period' in report and report['period'] != recent_period(checked_at):
+            raise ValueError('Invalid recent recap period')
         visible.append(report)
     value = json.dumps(visible, ensure_ascii=False, separators=(',', ':'))
     answer = _CACHE.run_script(_PUBLISH, [_QUEUE, _report_key(ouid), _LEASES, _ROLLOVER],

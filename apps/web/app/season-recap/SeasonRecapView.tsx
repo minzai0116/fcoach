@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { FCoachLogo } from "../../components/FCoachLogo";
 import { requestApi } from "../../lib/apiClient";
-import { drawRecapSlide, loadRecapArt, recapFollowLabels, recapSlides, monthLabel, type Recap, type RecapArt } from "../../lib/seasonRecapImage";
+import { drawRecapSlide, loadRecapArt, recapFollowLabels, recapSlides, recapLabel, type Recap, type RecapArt } from "../../lib/seasonRecapImage";
 import { SCREEN_PATHS, type ANALYSIS_SCREENS } from "../../lib/uiConstants";
 import styles from "./SeasonRecap.module.css";
 
@@ -157,7 +157,7 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
     drawRecapSlide(ready, slide, report, displayName, index, slides.length, images ?? new Map(), true);
     const anchor = document.createElement("a");
     anchor.href = ready.toDataURL("image/png");
-    anchor.download = "fcoach-" + report.season + "-" + String(index + 1).padStart(2, "0") + "-" + slide.id + ".png";
+    anchor.download = "fcoach-" + (report.period?.end ?? report.season) + "-" + String(index + 1).padStart(2, "0") + "-" + slide.id + ".png";
     anchor.click();
   }
 
@@ -192,11 +192,11 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
         <h1>{club} 월말 결산</h1>
         <p className={styles.status}><span aria-hidden="true" />공식경기 기록 확인 중{progress > 0 && " · " + progress.toLocaleString("ko-KR") + "경기"}</p>
       </section>}
-      {report?.partial_coverage && <p role="status">늦게 조회해 월초 일부 기록이 빠졌을 수 있어요.</p>}
+      {report?.partial_coverage && <p role="status">조회 가능한 경기 기록 일부가 빠졌을 수 있어요.</p>}
       {report && slide && <section className={styles.deck} aria-label="월말 결산 결과">
         {(result?.reports?.length ?? 0) > 1 && <label className={styles.seasonSelect}>월
           <select value={season} onChange={event => { setSeason(Number(event.target.value)); setEnded(false); setIndex(0); }}>
-            {result?.reports?.map((item, i) => <option key={item.season} value={i}>{monthLabel(item.season)}</option>)}
+            {result?.reports?.map((item, i) => <option key={item.season} value={i}>{recapLabel(item)}</option>)}
           </select>
         </label>}
         <nav className={styles.tabs} aria-label="결산 부문">
@@ -214,7 +214,7 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
               event.preventDefault();
               event.stopPropagation();
             }}>
-            <canvas ref={canvas} role="img" aria-label={[slide.name, slide.value, slide.note, slide.accessibility, ...slide.rows.flat()].filter(Boolean).join(" · ")} />
+            <canvas ref={canvas} role="img" aria-label={[recapLabel(report), slide.name, slide.value, slide.note, slide.accessibility, ...slide.rows.flat()].filter(Boolean).join(" · ")} />
             <div key={report.season + ":" + index} className={styles.progress} data-paused={playPaused} aria-hidden="true"
               style={{ color: slide.accent }}>
               {slides.map((item, i) => <span key={item.id} data-step={i < index ? "done" : i === index ? "current" : "next"}>

@@ -12,6 +12,17 @@ def month_bounds(month: str) -> tuple[date, date]:
     return first, following
 
 
+def recent_bounds(checked: datetime) -> tuple[date, date]:
+    today = checked.astimezone(KST).date()
+    return today - timedelta(days=29), today + timedelta(days=1)
+
+
+def recent_period(checked: datetime) -> dict:
+    first, following = recent_bounds(checked)
+    return {'kind': 'recent_30_days', 'start': first.isoformat(),
+            'end': (following - timedelta(days=1)).isoformat()}
+
+
 def recap_month(now: datetime | None = None, *, preview: bool = False) -> str | None:
     today = (now or datetime.now(KST)).astimezone(KST).date()
     if today.day <= 2:

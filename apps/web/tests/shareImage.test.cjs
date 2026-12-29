@@ -15,7 +15,7 @@ const { shareComparisonMetrics } = load('shareComparison');
 const { allowedShareAsset } = load('shareAssetPolicy');
 const { shareSquadLayout } = load('shareSquadLayout');
 const { compareTrendEndpoints, trendEndpointIndices, trendEndpointLabels } = load('trendPeriods');
-const { recapSlides } = load('seasonRecapImage');
+const { recapSlides, recapLabel } = load('seasonRecapImage');
 
 test('월말 결산은 기록된 슈팅의 전환율과 검증된 역전승을 사용한다', () => {
   const report = { season: '2026-12', finished: false, matches: 48, results: [25, 8, 15],
@@ -28,6 +28,9 @@ test('월말 결산은 기록된 슈팅의 전환율과 검증된 역전승을 �
   assert.equal(slides[4].value, '42.3%');
   assert.match(slides[1].note, /역전승 7회/);
   assert.equal(recapSlides({...report,insights:undefined})[4].value, '감아차기');
+  assert.doesNotMatch(slides[0].note, /집계 중/);
+  assert.equal(recapLabel({...report,period:{kind:'recent_30_days',start:'2026-11-30',end:'2026-12-29'}}), '최근 30일 · 11.30–12.29');
+  assert.equal(recapLabel(report), '2026년 12월');
 });
 const metric = (id, unit, before, after, factor = 1) => ({ id, label: id, unit, direction: 'higher', history: [...before, ...after].map(value => ({
   value: null, observed_matches: 1, match: unit === 'rate' ? { success: value, trials: 10, observed: 1, total: 0 } : { success: 0, trials: 0, observed: 1, total: value * factor },

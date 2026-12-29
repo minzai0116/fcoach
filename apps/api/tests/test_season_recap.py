@@ -169,7 +169,8 @@ class SeasonRecapTest(unittest.TestCase):
 
     def test_polling_returns_ready_empty_and_closed_states_without_resolving_user_again(self):
         state = {'ouid': 'test-ouid', 'nickname': '테스트구단', 'month': '2026-12', 'created': 100}
-        report = {'season': '2026-12', 'matches': 3}
+        report = {'season': '2026-12', 'matches': 3,
+                  'period': {'kind': 'recent_30_days', 'start': '2026-11-30', 'end': '2026-12-29'}}
         with (patch.object(season_recap_store, 'recap_month', return_value='2026-12'),
               patch.object(season_recap_store.time, 'time', return_value=101),
               patch.object(season_recap_store._CACHE, 'get_json') as cache):

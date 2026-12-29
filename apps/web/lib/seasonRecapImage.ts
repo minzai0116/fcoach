@@ -6,6 +6,7 @@ type RoleLeader = PlayerCard & { role: string; matches: number; rating: number; 
 type TierPoint = { at: string; rank: number; name: string };
 export type Recap = {
   season: string; finished: boolean; current: boolean; partial_coverage?: boolean; matches: number; results: [number, number, number];
+  period?: { kind: "recent_30_days"; start: string; end: string };
   best_tier: string | null; last_tier: string | null; goals: [number, number]; score_matches: number;
   longest_win_streak: number; biggest_win: { at: string; for: number; against: number } | null;
   role_leaders: RoleLeader[]; minimum_appearances: number; tier_timeline: TierPoint[];
@@ -41,6 +42,12 @@ export function monthLabel(id: string) {
   return id.slice(0, 4) + "년 " + Number(id.slice(5)) + "월";
 }
 
+export function recapLabel(report: Recap) {
+  if (!report.period) return monthLabel(report.season);
+  const date = (value: string) => value.slice(5).replace("-", ".");
+  return `최근 30일 · ${date(report.period.start)}–${date(report.period.end)}`;
+}
+
 function describeCard(card: PlayerCard) {
   return [card.name, card.class.split(" (")[0], card.grade && card.grade + "강"].filter(Boolean).join(" · ");
 }
@@ -54,26 +61,27 @@ export function recapSlides(report: Recap): RecapSlide[] {
   const timeline = report.tier_timeline;
   const comeback = report.insights?.biggest_comeback;
   return [
-    { id: "scope", name: "이달의 전적", title: ["나의", "월말 결산"], value: number.format(report.matches) + "경기",
-      note: "공식경기 1대1" + (report.finished ? "" : " · 이번 달 집계 중"), rows: [["전적", wins + "승 " + draws + "무 " + losses + "패"], ["승률", total ? (100 * wins / total).toFixed(1) + "%" : "확인 안 됨"]],
+    { id: "scope", name: "전적", title: ["나의", "월말 결산"], value: number.format(report.matches) + "경기",
+      note: "공식경기 1대1", rows: [["전적", wins + "승 " + draws + "무 " + losses + "패"], ["승률", total ? (100 * wins / total).toFixed(1) + "%" : "확인 안 됨"]],
       accessibility: timeline.length ? "티어 흐름 " + timeline[0].name + "에서 " + timeline.at(-1)?.name : "티어 기록 없음",
       accent: "#68f0bc", shade: "#124c50" },
-    { id: "run", name: "하이라이트", title: ["가장 뜨거웠던", "이달의 순간"], value: report.longest_win_streak + "연승",
+    { id: "run", name: "하이라이트", title: ["가장 뜨거웠던", "나의 순간"], value: report.longest_win_streak + "연승",
       note: comeback ? "최장 연승 · 역전승 " + report.insights!.comeback_wins + "회" : "최장 연승", rows: [["최고 티어", report.best_tier ?? "확인 안 됨"], ["마지막 티어", report.last_tier ?? "확인 안 됨"],
         ["최대 점수 차 승리", biggest ? biggest.for + " : " + biggest.against : "기록 없음", biggest ? matchDate.format(new Date(biggest.at)) : undefined]],
       accent: "#f6cb88", shade: "#604736" },
-    { id: "players", name: "베스트 3", title: ["포지션별", "이달의 베스트"],
+    { id: "players", name: "베스트 3", title: ["포지션별", "나의 베스트"],
       note: report.minimum_appearances + "경기 이상 출전 · 평균 평점 기준", rows: [],
       accessibility: report.role_leaders.map(player => player.role + " " + describeCard(player) + " 평점 " + player.rating.toFixed(2)).join(" · "),
       accent: "#bbaaff", shade: "#48457e", focus: "players" },
-    { id: "combo", name: "골콤비", title: ["우리 팀의", "골 연결망"], value: combo ? combo.goals + "골 합작" : "기록 없음",
-      note: combo ? undefined : "확인된 도움과 득점 연결이 없어요.",
-      accessibility: combo?.cards.map(describeCard).join(" × "),
+    { id: "combo", name: "골콤비", title: ["우리 팀의", "골콤비"], value: combo ? combo.goals + "골 합작" : "기록 없음",
+      note: combo ? "최다 합작 · 도움 → 득점" : "확인된 도움과 득점 연결이 없어요.",
+      accessibility: (report.goal_connections ?? (combo ? [combo] : [])).map(pair =>
+        `${pair.cards.map(describeCard).join(" × ")} · ${pair.goals}골 합작 · ${pair.cards[0].name} 도움 ${pair.directions[0]}골 · ${pair.cards[1].name} 도움 ${pair.directions[1]}골`).join(" · "),
       rows: combo ? [[combo.cards[0].name + " 도움 → " + combo.cards[1].name + " 골", combo.directions[0] + "골"],
         [combo.cards[1].name + " 도움 → " + combo.cards[0].name + " 골", combo.directions[1] + "골"]] : [],
       accent: "#81b7ff", shade: "#234d85", focus: "combo" },
     { id: "goals", name: "득점 지도", title: ["골이 터진", "나만의 자리"], value: report.insights?.shots ? (100 * report.insights.goals / report.insights.shots).toFixed(1) + "%" : topGoal?.name ?? "기록 없음",
-      note: report.insights?.shots ? "슈팅 " + report.insights.shots + "회 중 " + report.insights.goals + "골 · 득점 전환율" : topGoal ? "이달의 최다 득점 유형 · " + topGoal.count + "골" : undefined,
+      note: report.insights?.shots ? "슈팅 " + report.insights.shots + "회 중 " + report.insights.goals + "골 · 득점 전환율" : topGoal ? "최다 득점 유형 · " + topGoal.count + "골" : undefined,
       rows: report.top_goal_types.map(item => [item.name, item.count + "골"]),
       accessibility: report.score_matches ? "득점 " + report.goals[0] + "골 · 실점 " + report.goals[1] + "골" : undefined,
       accent: "#ffab9f", shade: "#714452", focus: "goals" },
@@ -179,7 +187,7 @@ export function drawRecapSlide(canvas: HTMLCanvasElement, slide: RecapSlide, rep
   box(72, 70, 66, 66, 18, accent);
   text("F", 92, 117, 43, 900, "#101b2c");
   text("FCOACH", 158, 118, 39, 850, "#ffffff");
-  text(monthLabel(report.season), 72, 232, 43, 650, accent);
+  text(recapLabel(report), 72, 232, 43, 650, accent);
   if (staticProgress) {
     const step = (936 - 14 * (total - 1)) / total;
     for (let i = 0; i < total; i++) box(72 + i * (step + 14), 174, step, 7, 3, i <= index ? accent : "#ffffff35");
@@ -204,7 +212,7 @@ export function drawRecapSlide(canvas: HTMLCanvasElement, slide: RecapSlide, rep
       text(value, x + 24, 975, 54, 820, "#ffffff", 415);
     });
     box(72, 1040, 936, 586, 28, "#07122488");
-    text("이달의 티어 변화", 103, 1114, 48, 800, "#ffffff");
+    text("나의 티어 변화", 103, 1114, 48, 800, "#ffffff");
     const timeline = report.tier_timeline;
     if (!timeline.length) {
       text("확인된 티어 기록이 없어요.", 104, 1300, 40, 550, "#d6e4ee");

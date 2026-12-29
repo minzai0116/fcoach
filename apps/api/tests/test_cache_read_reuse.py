@@ -74,7 +74,8 @@ class CacheReadReuseTest(unittest.TestCase):
                 now.return_value = 100 + step * 3
                 self.assertEqual(recap.report_job('job')['status'], 'collecting')
             self.assertEqual(cache._redis.get.call_count, 6)
-            report = [{'season': '2026-12', 'matches': 48}]
+            report = [{'season': '2026-12', 'matches': 48,
+                       'period': {'kind': 'recent_30_days', 'start': '2026-11-30', 'end': '2026-12-29'}}]
             now.return_value = 130
             self.assertEqual(recap.report_job('job')['collected'], 48)
             self.assertEqual(cache._redis.get.call_count, 7)
