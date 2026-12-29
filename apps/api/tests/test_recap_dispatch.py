@@ -18,6 +18,21 @@ class RecapDispatchTest(unittest.TestCase):
         self.key = 'a' * 64
         self.job = RecapRequest(ouid='test-ouid', active='2026-12')
 
+    def test_receiver_entrypoint_wires_immediate_collection_and_private_state(self):
+        from scripts.coach_feedback import main
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = root / 'feedback'; state.mkdir()
+            (state / 'receiver.key').write_text(self.key)
+            (root / 'ranker-publish-key').write_text('b' * 64)
+            with (patch('sys.argv', ['coach_feedback.py', '--state-dir', str(state), 'serve']),
+                  patch.dict('os.environ'), patch('scripts.coach_feedback.logging.basicConfig'),
+                  patch('scripts.recap_receiver.RecapDispatcher') as dispatcher,
+                  patch('scripts.coach_feedback.uvicorn.run') as run):
+                main()
+                dispatcher.assert_called_once_with('https://api.fcoach.fun/internal/season-recap', root / 'ranker-publish-key')
+                self.assertIn(recap_dispatch.RECAP_REQUEST_PATH, [route.path for route in run.call_args.args[0].routes])
+
     def test_new_recap_schedules_notification_after_return_and_cached_reports_skip_it(self):
         from app.main import start_season_recap
         from app.models import UserSearchResponse
