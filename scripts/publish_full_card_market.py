@@ -11,6 +11,7 @@ from time import perf_counter, sleep, time
 import requests
 
 from app.services import full_card_market as market
+from app.services.attack_market import PRICE_TTL
 from app.services.player_datacenter import DatacenterError, affiliation_colors
 from app.services.squad_evidence import current_evidence, refresh_evidence
 from prefetch_market_index import _DETAIL_MAX_AGE, candidate_quotes, refresh_index
@@ -85,7 +86,7 @@ def _recent_collection(path: Path) -> bool:
         return False
     with closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True)) as db:
         generation, scope = db.execute('SELECT started_at, scope FROM run').fetchone()
-    return scope == '[]' and 0 <= time() - generation < 1800
+    return scope == '[]' and 0 <= time() - generation < PRICE_TTL
 
 
 def main() -> int:

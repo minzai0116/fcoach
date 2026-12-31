@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { FCoachLogo } from "../../components/FCoachLogo";
-import { FeedbackContact } from "../../components/FeedbackContact";
 import { requestApi } from "../../lib/apiClient";
 import { drawRecapSlide, loadRecapArt, recapFollowLabels, recapSlides, recapLabel, type Recap, type RecapArt } from "../../lib/seasonRecapImage";
 import { SCREEN_PATHS, type ANALYSIS_SCREENS } from "../../lib/uiConstants";
@@ -238,6 +237,8 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
                 <i onAnimationEnd={i === index ? endSlide : undefined} />
               </span>)}
             </div>
+            <button type="button" className={styles.tapZone} data-direction="previous" aria-label="왼쪽 영역: 이전 카드"
+              aria-disabled={!index} onClick={() => advance(-1)} />
             <button type="button" className={styles.playback} aria-label={playbackLabel} title={playbackLabel} onClick={togglePlayback}
               onKeyDown={event => {
                 if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -245,8 +246,10 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
                   advance(event.key === "ArrowLeft" ? -1 : 1);
                 }
               }}>
-              {(paused || ended) && <span className={styles.playIcon} aria-hidden="true">▶</span>}
             </button>
+            <button type="button" className={styles.tapZone} data-direction="next" aria-label="오른쪽 영역: 다음 카드"
+              aria-disabled={index === slides.length - 1} onClick={() => advance(1)} />
+            {(paused || ended) && <span className={styles.playIcon} aria-hidden="true">▶</span>}
             {slide.focus && <a className={styles.follow} style={{ color: slide.accent }} href={(slide.focus === "goals" ? "/diagnosis" : "/players") + "?" +
               new URLSearchParams({ club, recap: slide.focus })}>
               <span>{recapFollowLabels[slide.focus]}</span><b aria-hidden="true">→</b>
@@ -261,10 +264,6 @@ export function SeasonRecapView({ club, returnScreen }: { club: string; returnSc
             disabled={needsArt && !artReady}>카드 이미지 저장</button>
         </div>
       </section>}
-      <aside className={styles.feedback}>
-        <p>불편한 점이나 추가로 보고 싶은 기록이 있나요?</p>
-        <FeedbackContact showAddress />
-      </aside>
     </div>
   </main>;
 }

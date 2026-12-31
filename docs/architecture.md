@@ -24,9 +24,9 @@
 ## 공격진 추천
 
 - [조합 계산](../apps/api/app/services/attack_scout.py)이 예산과 포메이션, 강화 범위, 특성, 팀컬러 조건을 적용합니다. 추천과 카드 상세의 시세는 관측된 기준가입니다.
-- 넓은 범위의 검색은 [작업 상태](../apps/api/app/services/attack_search.py)를 통해 진행률과 결과를 조회합니다. 맥미니는 최근 많이 조회한 조건의 [시세 스냅샷](../apps/api/app/services/attack_market.py)을 미리 발행합니다. 운영 API는 최대 2시간 동안 이 시세를 활용해 같은 범위에서 조합을 계산하며, 답변에 한국시간으로 시세 확인 시각을 표시합니다. 새 시세를 발행하면 해당 조건의 기존 추천 결과도 다시 계산합니다.
+- 넓은 범위의 검색은 [작업 상태](../apps/api/app/services/attack_search.py)를 통해 진행률과 결과를 조회합니다. 맥미니는 최근 많이 조회한 조건의 [시세 스냅샷](../apps/api/app/services/attack_market.py)을 미리 발행합니다. 운영 API는 최대 12시간 동안 이 시세를 활용해 같은 범위에서 조합을 계산하며, 답변에 한국시간으로 시세 확인 시각을 표시합니다. 새 시세를 발행하면 해당 조건의 기존 추천 결과도 다시 계산합니다.
 - 카드 기본 능력치와 고유 특성은 [1강 기준](../apps/api/app/services/card_catalog.py)으로 저장합니다. 강화 등급별 능력치는 넥슨의 누적 상승 수치를 적용합니다. 적응도나 팀컬러 보너스가 지정된 카드 조회에는 해당 조건을 그대로 사용합니다. [넥슨 강화 등급별 상승 OVR](https://fconline.nexon.com/news/notice/view?n4ArticleSN=5106)
-- 맥미니는 [전체 클래스 시세를 두 시간마다 수집](../scripts/refresh_full_card_market.py)합니다. 카드별로 8~11강 기준가를 담고, 현재 추천 기준을 충족할 수 있는 카드에는 소속 팀컬러와 고유 특성을 결합합니다. [운영 데이터 발행 작업](../scripts/publish_full_card_market.py)이 수집과 검증을 마치면 Redis에 새 버전을 한 번에 반영합니다. [추천 API](../apps/api/app/services/full_card_market.py)는 이 버전에서 질문의 포지션과 특성에 맞는 후보를 꺼냅니다. 전체 시세가 비어 있거나 유효기간이 지나면 기존 조건별 조회로 돌아갑니다.
+- 맥미니는 [전체 클래스 시세를 12시간마다 수집](../scripts/refresh_full_card_market.py)합니다. 카드별로 8~11강 기준가를 담고, 현재 추천 기준을 충족할 수 있는 카드에는 소속 팀컬러와 고유 특성을 결합합니다. [운영 데이터 발행 작업](../scripts/publish_full_card_market.py)이 수집과 검증을 마치면 Redis에 새 버전을 한 번에 반영합니다. [추천 API](../apps/api/app/services/full_card_market.py)는 이 버전에서 질문의 포지션과 특성에 맞는 후보를 꺼냅니다. 전체 시세가 비어 있거나 유효기간이 지나면 기존 조건별 조회로 돌아갑니다.
 
 ### 운영 첫 조회 실측
 

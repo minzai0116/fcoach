@@ -30,7 +30,7 @@ class AttackMarketTest(unittest.TestCase):
             claim = market.claim_refresh()
         self.assertEqual(claim['profile'], '4-2-2-2:8:55,63')
         keys = cache.run_script.call_args_list[0].args[1]
-        self.assertIn(market._bucket((7201 - market.PRICE_TTL) // market._BUCKET_SECONDS), keys)
+        self.assertIn(market._bucket((7201 - market._INTEREST_TTL) // market._BUCKET_SECONDS), keys)
         self.assertIn(market._DAILY_LIMIT, cache.run_script.call_args.args)
 
     def test_hourly_claim_prefers_a_missing_hot_formation_and_skips_fresh_snapshots(self):
@@ -62,12 +62,12 @@ class AttackMarketTest(unittest.TestCase):
         with (patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=1110),
               patch.object(player_datacenter, '_fetch_attack_cards') as fetch):
             prepared, expires = market.read_snapshot(profile, team_ids)
-            self.assertEqual(expires, 8200)
+            self.assertEqual(expires, 1000 + market.PRICE_TTL)
             with player_datacenter.attack_card_batch([], prepared=prepared):
                 self.assertEqual(player_datacenter.attack_cards(*query), page(*query))
             fetch.assert_not_called()
             self.assertIsNone(market.read_snapshot(profile, [2]))
-        with patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=8190):
+        with patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=1000 + market.PRICE_TTL - 10):
             self.assertIsNone(market.read_snapshot(profile, team_ids))
 
     def test_result_cache_cannot_outlive_the_market_snapshot(self):
@@ -112,7 +112,7 @@ class AttackMarketTest(unittest.TestCase):
               patch.object(attack_search, 'recommend_attack', return_value=result),
               patch.object(cache, 'set_json', wraps=cache.set_json) as write):
             attack_search.start_search(budget=100)
-            self.assertEqual(write.call_args.kwargs['ttl_sec'], 7100)
+            self.assertEqual(write.call_args.kwargs['ttl_sec'], market.PRICE_TTL - 100)
             result['checked'].append({'status': 'unavailable'})
             attack_search.start_search(budget=200)
             self.assertEqual(write.call_args.kwargs['ttl_sec'], 300)

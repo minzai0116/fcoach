@@ -103,7 +103,7 @@ def _active_manifest(cache, window: int) -> dict | None:
 def manifest() -> dict | None:
     if not _cache.redis_enabled:
         return None
-    # Card-by-card price checks share this pointer; the underlying snapshot still expires after two hours.
+    # Card-by-card price checks share this pointer without extending the published snapshot's lifetime.
     active = _active_manifest(_cache, int(time() // 30))
     return active if isinstance(active, dict) and active['expires_at'] - time() >= 15 else None
 

@@ -13,11 +13,12 @@
 .frame { position: relative; }
 .card { position: relative; border-radius: 16px; overflow: hidden; aspect-ratio: 9/16; border: 1px solid #ffffff38; background: #17243b; touch-action: pan-y pinch-zoom; box-shadow: 0 18px 44px #0006; }
 .card canvas { width: 100%; height: 100%; display: block; }
-.playback {
+.playback, .tapZone {
   position: absolute;
   z-index: 1;
-  inset: 0;
-  width: 100%;
+  top: 0;
+  bottom: 0;
+  width: calc(100% / 3);
   border: 0;
   border-radius: inherit;
   padding: 0;
@@ -25,11 +26,17 @@
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.playback:focus-visible { outline: 2px solid #dafff2; outline-offset: -4px; }
+.playback { left: calc(100% / 3); }
+.tapZone[data-direction="previous"] { left: 0; }
+.tapZone[data-direction="next"] { right: 0; }
+.playback:focus-visible, .tapZone:focus-visible { outline: 2px solid #dafff2; outline-offset: -4px; }
 .playIcon {
   position: absolute;
-  top: 10.8%;
-  right: 6.67%;
+  z-index: 2;
+  pointer-events: none;
+  top: 3%;
+  left: 50%;
+  transform: translateX(-50%);
   display: grid;
   place-items: center;
   width: 30px;
@@ -70,8 +77,6 @@
 .progress[data-paused="true"] i { animation-play-state: paused; }
 @keyframes fillCard { to { transform: scaleX(1); } }
 .save { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 9px; }
-.feedback { width: min(470px, 100%); margin: 20px auto 0; padding: 14px 16px; border: 1px solid #446071; border-radius: 12px; background: #15273a; color: #dceaf5; }
-.feedback p { margin: 0 0 6px; font-size: .83rem; line-height: 1.6; }
 .check { display: flex; align-items: center; gap: 7px; color: #d5e2ef; font-size: .82rem; }
 .check input { accent-color: #7bebc4; width: 15px; height: 15px; }
 .primary { display: inline-flex; align-items: center; min-height: 42px; border-radius: 9px; padding: 8px 13px; background: #7bebc4; color: #102638; border: 1px solid transparent; cursor: pointer; font: inherit; font-size: .88rem; font-weight: 750; text-decoration: none; }

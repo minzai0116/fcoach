@@ -18,7 +18,7 @@ from app.services.player_datacenter import DatacenterError, _attack_card_key, _f
 
 MAX_PUBLICATION_BYTES = 3_500_000
 _MAX_DECOMPRESSED = 32_000_000
-PRICE_TTL = 2 * 3600
+PRICE_TTL = 12 * 3600
 PRICE_WORKERS = 32
 _MIN_LIFE = 15
 # Leave time for the Mac to collect and publish a snapshot.
@@ -27,7 +27,8 @@ _DAILY_LIMIT = 16
 _DAILY_READ_BYTES = 80_000_000
 _BUCKET_SECONDS = 300
 _POLL_SECONDS = 3600
-_HISTORY_BUCKETS = PRICE_TTL // _BUCKET_SECONDS + 1
+_INTEREST_TTL = 2 * 3600
+_HISTORY_BUCKETS = _INTEREST_TTL // _BUCKET_SECONDS + 1
 _MIN_INTEREST = 2
 _PREFIX = 'attack-market:v1:'
 _PENDING = _PREFIX + 'pending'
