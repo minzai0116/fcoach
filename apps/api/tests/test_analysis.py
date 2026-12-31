@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from app.services.analysis import (
     MatchStats,
@@ -41,6 +42,10 @@ def _sample_match(result: str, goals_for: float, goals_against: float, late_conc
 
 
 class AnalysisTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('app.services.analysis._position_name_map',
+                                return_value={6: 'LCB', 18: 'CAM', 21: 'CF', 25: 'ST'}))
+
     def test_final_score_and_shooting_goals_have_separate_denominators(self):
         row = _sample_match('승', 1, 0, 0, 5, 3)
         row.coaching_data = {'shoot': {'goalTotalDisplay': 2}, 'opponent_shoot': {'goalTotalDisplay': 1}}

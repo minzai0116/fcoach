@@ -1,6 +1,9 @@
-"""Read PC-only package terms published in Nexon's monthly sales notice."""
+"""Resolve PC-only package terms from official notices and verified in-game observations."""
 
 from datetime import datetime
+from functools import lru_cache
+import json
+from pathlib import Path
 import re
 
 from app.services.cache import CacheClient
@@ -9,7 +12,7 @@ from app.services.scout_shop_sources import _RESTRICTED_NAME, _SALE, _period, it
 
 
 _CACHE = CacheClient()
-_KEY = 'scout-shop:official-pc-notice:v1'
+_KEY = 'scout-shop:official-pc-notice:v2'
 _PRICE = re.compile(r'([\d,]+)\s*(?:넥슨\s*캐시|캐시|CASH)', re.I)
 _LIMIT = re.compile(r'(?:계정\s*(?:당)?\s*)?(\d+)\s*회')
 _COMPONENT = re.compile(r'(.+?)\s*(?:[×xX]\s*(\d+)|(\d+)\s*(?:개|장))')
@@ -75,19 +78,57 @@ def _catalog_from_notice(page, article_url: str) -> dict:
             'pending': [name for key, name in packages.items() if key not in terms]}
 
 
-def ingame_catalog(now: datetime) -> dict:
+def _notice_catalog(now: datetime) -> dict:
     key = f'{_KEY}:{now:%Y-%m}'
     if (cached := _CACHE.get_json(key)) is not None:
         return cached
-    notices = _notice_list('유료화 상품 판매 안내')
-    notice = next((item for item in notices if re.search(rf'(?<!\d){now.month}월\s+유료화 상품 판매 안내', item['title'])), None)
-    if not notice:
+    notices = [(item, match) for item in _notice_list('유료화 상품 판매 안내')
+               if (match := re.search(r'(?<!\d)(\d{1,2})월\s+유료화 상품 판매 안내', item['title']))]
+    latest = max(notices, key=lambda row: row[0]['article_id'], default=None)
+    previous_month = now.month - 1 if now.month > 1 else 12
+    if not latest or int(latest[1][1]) not in (now.month, previous_month):
         _CACHE.set_json(key, {}, ttl_sec=60)
         return {}
+    notice, month = latest[0], int(latest[1][1])
     page = _official_page(notice['url'])
     result = _catalog_from_notice(page, notice['url']) if page else {}
+    if result and month != now.month:
+        # 이전 달 공지는 판매 기간이 확인된 상품만 이어 쓰고, 조건 미확인 상품은 이월하지 않는다.
+        result['pending'] = []
     _CACHE.set_json(key, result, ttl_sec=600 if page else 60)
     return result
+
+
+@lru_cache(maxsize=1)
+def _verified_products() -> list[dict]:
+    path = Path(__file__).resolve().parents[1] / 'data' / 'ingame-packages.json'
+    return json.loads(path.read_text(encoding='utf-8'))['products']
+
+
+def _same_package(left: dict, right: dict) -> bool:
+    if left.get('id') == right['id'] or item_key(left['name']) == item_key(right['name']):
+        return True
+    return (all(left.get(key) == right[key] for key in ('price', 'currency', 'end'))
+            and sorted((item_key(name), count) for name, count in left.get('components', []))
+            == sorted((item_key(name), count) for name, count in right['components']))
+
+
+def catalog_with_verified_products(catalog: dict, now: datetime) -> dict:
+    products = list(catalog.get('products', []))
+    for verified in _verified_products():
+        if not datetime.fromisoformat(verified['start']) <= now < datetime.fromisoformat(verified['end']):
+            continue
+        match = next((i for i, product in enumerate(products) if _same_package(product, verified)), None)
+        if match is None:
+            products.append(verified)
+        else:
+            # 공지의 확인된 조건을 우선하고, 이전 대화의 구매 이력 ID는 유지한다.
+            products[match] = {**products[match], 'id': verified['id']}
+    return {**catalog, 'products': products} if products else catalog
+
+
+def ingame_catalog(now: datetime) -> dict:
+    return catalog_with_verified_products(_notice_catalog(now), now)
 
 
 def active_ingame_products(catalog: dict, now: datetime) -> list[dict]:

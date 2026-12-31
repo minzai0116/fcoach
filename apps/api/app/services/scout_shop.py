@@ -25,7 +25,7 @@ from app.services.player_names import player_name_catalog
 from app.services.scout_coupon_events import CACHE_KEY as COUPON_CACHE_KEY, TTL as COUPON_TTL, refresh_coupon_events, valid_routes
 from app.services.scout_currency import CURRENCY_ALIASES, PERIOD_GUIDE
 from app.services import scout_shop_black_festa as black_festa
-from app.services.scout_shop_ingame import active_ingame_products, ingame_catalog
+from app.services.scout_shop_ingame import active_ingame_products, catalog_with_verified_products, ingame_catalog
 from app.services.scout_shop_market import RankedMarket
 from app.services import scout_shop_reinvestment as reinvestment
 from app.services.scout_price import format_bp
@@ -56,7 +56,7 @@ _SHOP_UNIT = '|'.join(_SHOP_ALIASES)
 _SHOP_AMOUNT = r'\d+(?:\.\d+)?(?:\s*(?:만(?:\s*\d+\s*천)?|천))?'
 _BALANCE = re.compile(rf'(?<![\d.])({_SHOP_AMOUNT})\s*({_SHOP_UNIT})(?![a-z])|(?<![a-z])({_SHOP_UNIT})\s*({_SHOP_AMOUNT})(?![\d.])', re.I)
 _SPENDING = re.compile(r'현질|현금\s*(?:충전|결제)|(?:패키지|웹\s*샵|유료\s*상품)\s*(?:효율|추천|비교)|유료\s*아이템|열쇠\s*상점|빠칭코')
-_IN_GAME_SHOP = re.compile(r'(?:인\s*게임|게임\s*내).{0,16}(?:상점|샵|전용|상품|캐시\s*템)')
+_IN_GAME_SHOP = re.compile(r'(?:인\s*게임|게임\s*내).{0,16}(?:상점|샵|전용|상품|패키지|캐시\s*템)')
 _KEY_TARGET = re.compile(r'열쇠\s*(?:상자|상점|교환)|드로우\s*상자|열쇠\s*\d+\s*개')
 _RUDOLPH = re.compile(r'루돌프(?:의)?\s*(?:비밀\s*(?:상점|샵)|빠칭코|상자)|(?:황금|은빛)\s*리본\s*상자')
 _COIN_TARGET = re.compile(r'빠칭코|프리미엄\s*코인|붕어빵\s*상자')
@@ -671,12 +671,15 @@ def _published_sources() -> dict:
     return _decode_shop_snapshot(encoded)
 
 
-def _reward_catalog(published: dict, now: datetime, *, load_index: bool) -> tuple[Rewards, bool]:
+def _reward_catalog(published: dict, now: datetime, *, load_index: bool,
+                    required_names: set[str] | frozenset[str] = frozenset()) -> tuple[Rewards, bool]:
     missing = False
-    try:
-        index = published.get('index') or (probability_index() if load_index else {})
-    except ShopSourceError:
-        index, missing = {}, True
+    index = published.get('index') or {}
+    if load_index and (not index or any(item_key(name) not in index for name in required_names)):
+        try:
+            index = {**index, **probability_index()}
+        except ShopSourceError:
+            missing = True
     market_values = published.get('market_values') if published.get('market_day') == _market_day(now) else None
     return Rewards(index, published.get('tables'), market_values), missing
 
@@ -923,7 +926,7 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
                 reply['shop_context'] = {**previous, 'black_festa_progress': reported_progress}
             return reply
         if in_game and not (_WON.search(question) or _BALANCE.search(question)):
-            catalog = _published_sources().get('ingame') or ingame_catalog(now)
+            catalog = catalog_with_verified_products(_published_sources().get('ingame') or ingame_catalog(now), now)
             if url := catalog.get('notice_url'):
                 sources.append({'title': '넥슨 유료화 상품 판매 공지', 'url': url})
             pc_products = active_ingame_products(catalog, now)
@@ -990,7 +993,8 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         return {**session, 'answer': str(error), 'sources': sources, 'shop_comparison': {**result, 'status': 'unavailable'}}
 
     published = _published_sources()
-    pc_catalog = (published.get('ingame') or ingame_catalog(now)) if charged and not target_shops else {}
+    pc_catalog = (catalog_with_verified_products(published.get('ingame') or ingame_catalog(now), now)
+                  if charged and not target_shops else {})
     pc_products = active_ingame_products(pc_catalog, now)
     if url := pc_catalog.get('notice_url'):
         sources.append({'title': '넥슨 유료화 상품 판매 공지', 'url': url})
@@ -1071,7 +1075,10 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
         result['pachinko_settings'] = {'reset': RUDOLPH_RESET, 'reset_label': RUDOLPH_RESET_LABEL,
                                        'festa': pachinko_festa is not None,
                                        'festa_available': festa_active, 'progress': prior_festa}
-    rewards, missing_odds = _reward_catalog(published, now, load_index=bool(candidates or pc_candidates or any(event[3] for event in events)))
+    rewards, missing_odds = _reward_catalog(
+        published, now, load_index=bool(candidates or pc_candidates or any(event[3] for event in events)),
+        required_names={name for product in pc_candidates if product.get('terms_source') == 'user_ingame_screenshot'
+                        for name, _ in product['components']})
     partial = partial or missing_odds
     if exchange_cost:
         rewards.prepare({item['name'] for kind, _, _, state, _ in events if kind == 'pachinko' and state
@@ -1157,6 +1164,7 @@ def shop_answer(message: str, *, previous: dict | None = None) -> dict:
             reward = pc_valuations.get(product['id'])
             pc_items.append({**{key: product[key] for key in ('name', 'price', 'limit', 'end', 'components', 'url')},
                              'reference_url': product.get('reference_url'), 'within_budget': product['price'] <= budget,
+                             'terms_source': product.get('terms_source'), 'price_source': product.get('price_source'),
                              'expected_bp': str(int(reward.expected)) if reward and reward.expected is not None else None,
                              'incomplete': reward.partial if reward else False})
         result['ingame'] = {'notice_url': pc_catalog.get('notice_url'),

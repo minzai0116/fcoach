@@ -245,7 +245,7 @@ def _find_ids(text: str, catalog: dict[int, str], *, allow_surname: bool = True)
                 compact = compact[:start] + ' ' + compact[start + len(token):]
         elif name not in selected and token in folded and re.search(
                 r'(?<![A-Za-z가-힣])' + re.escape(token)
-                + r'(?=$|[^A-Za-z가-힣]|(?:를|이|가|은|는|을|도|랑|와|과|보다)(?:\s|$))', text, re.I):
+                + r'(?=$|[^A-Za-z가-힣]|(?:를|이|가|은|는|을|도|랑|와|과|보다|으로|로)(?:\s|$))', text, re.I):
             selected.add(name)
     if not selected and allow_surname:
         selected = {name for name in known_names

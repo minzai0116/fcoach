@@ -53,7 +53,8 @@ type Special = {
 type ItemEstimate = { name: string; url: string; price?: number; price_fc?: number; expected_bp: string; estimated: boolean; incomplete: boolean };
 type InGame = { notice_url?: string; pending: string[]; expected: Plan | null; guaranteed: Plan | null;
   items: { name: string; price: number; limit: number; end: string; components: [string, number][];
-    expected_bp: string | null; incomplete: boolean; reference_url?: string | null; within_budget?: boolean }[] };
+    expected_bp: string | null; incomplete: boolean; reference_url?: string | null; within_budget?: boolean;
+    terms_source?: string | null; price_source?: string | null }[] };
 type ShopTarget = {
   target_bp: string; search_limit_won: number; festa_progress?: number | null;
   reinvestment?: CheckoutPlan[];
@@ -355,7 +356,10 @@ function InGameProducts({ data }: { data: InGame }) {
       {item.within_budget === false ? <p>현재 예산 초과</p> : item.limit > 0 &&
         <p>상품당 {expectedText({ ...item, estimated: true })}{item.incomplete && " · 확인된 보상 기준"}</p>}
       <ShopItems items={item.components.map(([name, quantity]) => ({ name, quantity }))} />
-      {item.reference_url && <a href={item.reference_url} target="_blank" rel="noreferrer">구성과 기간 참고 · FCGG ↗</a>}
+      {item.terms_source === "user_ingame_screenshot" && <p>가격은 사용자 제보, 구성·구매 한도·종료일은 인게임 화면 확인 기준</p>}
+      {item.reference_url && <a href={item.reference_url} target="_blank" rel="noreferrer">
+        {item.terms_source === "user_ingame_screenshot" ? "인게임 상품 안내 ↗" : "구성과 기간 참고 · FCGG ↗"}
+      </a>}
     </div>)}
     {data.pending.map(name => <div className={styles.shopInGameItem} key={name}>
       <strong>{name}</strong><p>공식 공지에서 PC 전용 판매를 확인했어요. 가격·구매 한도·구성품·판매 기간이 확인되면 예산 비교에 포함돼요.</p>

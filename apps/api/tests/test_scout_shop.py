@@ -97,6 +97,7 @@ class ScoutShopTest(TestCase):
 
     def setUp(self):
         self.pc_catalog = self.enterContext(patch.object(shop, 'ingame_catalog', return_value={}))
+        self.enterContext(patch.object(ingame, '_verified_products', return_value=[]))
 
     def test_pc_notice_only_enables_official_packages_with_complete_terms(self):
         url = 'https://fconline.nexon.com/news/notice/view?n4ArticleSN=6403'

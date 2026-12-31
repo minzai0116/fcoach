@@ -1,0 +1,108 @@
+{
+  "[선수운] 2027 신년 운세 상자": {
+    "url": "https://iteminfo.nexon.com/probability/fco?sn=26060",
+    "groups": [
+      [
+        {
+          "name": "[천운] ICON TM, DR, 26KB Top Price 160 (11강, 119+)",
+          "rating": "",
+          "quantity": 1,
+          "probability": "0.0010000000000000"
+        },
+        {
+          "name": "[대길] 26KB 포함 Top Price 290 (11강, 117+)",
+          "rating": "",
+          "quantity": 1,
+          "probability": "0.1000000000000000"
+        },
+        {
+          "name": "[길] ICON TM 포함 Top Price 610 (9~10강, 112+)",
+          "rating": "",
+          "quantity": 1,
+          "probability": "0.8990000000000000"
+        }
+      ]
+    ]
+  },
+  "[재물운] 2027 신년 운세 상자": {
+    "url": "https://iteminfo.nexon.com/probability/fco?sn=26059",
+    "groups": [
+      [
+        {
+          "name": "[천운] BP 카드 50억",
+          "rating": "",
+          "quantity": 1,
+          "probability": "0.0010000000000000"
+        },
+        {
+          "name": "[대길] BP 카드 20억",
+          "rating": "",
+          "quantity": 1,
+          "probability": "0.1000000000000000"
+        },
+        {
+          "name": "[길] BP 카드 5억",
+          "rating": "",
+          "quantity": 1,
+          "probability": "0.8990000000000000"
+        }
+      ]
+    ]
+  },
+  "[11강 20%] 2027 신년 금고": {
+    "url": "https://iteminfo.nexon.com/probability/fco?sn=26061",
+    "groups": [
+      [
+        {
+          "name": "DR, 26KB Top Price 80 (11강, 118+)",
+          "rating": "",
+          "quantity": 1,
+          "probability": "0.0186000000000000"
+        },
+        {
+          "name": "26UP, UC 포함 Top Price 190 (11강, 118+)",
+          "rating": "",
+          "quantity": 1,
+          "probability": "0.0670000000000000"
+        },
+        {
+          "name": "SPT 포함 Top Price 240 (11강, 118+)",
+          "rating": "",
+          "quantity": 1,
+          "probability": "0.1144000000000000"
+        },
+        {
+          "name": "행운의 BP 카드 (3000만~5000만)",
+          "rating": "",
+          "quantity": 30,
+          "probability": "0.8000000000000000"
+        }
+      ]
+    ]
+  },
+  "행운의 BP 카드 (3000만~5000만)": {
+    "url": "https://iteminfo.nexon.com/probability/fco?sn=26046",
+    "groups": [
+      [
+        {
+          "name": "50000000",
+          "rating": "BP",
+          "quantity": 1,
+          "probability": "0.1500000000000000"
+        },
+        {
+          "name": "40000000",
+          "rating": "BP",
+          "quantity": 1,
+          "probability": "0.4500000000000000"
+        },
+        {
+          "name": "30000000",
+          "rating": "BP",
+          "quantity": 1,
+          "probability": "0.4000000000000000"
+        }
+      ]
+    ]
+  }
+}

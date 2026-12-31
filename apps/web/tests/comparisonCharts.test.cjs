@@ -7,7 +7,7 @@ const ts = require('typescript');
 const render = (type, props) => typeof type === 'function' ? type(props) : ({ type, props });
 let detailTab = 'record';
 function load(file, parent = `${__dirname}/../components/coaching`) {
-  if (file.endsWith('.css')) return {};
+  if (file.endsWith('.css')) return { default: new Proxy({}, { get: (_, name) => name }) };
   if (!file.startsWith('.') && file.includes('/')) return require(file);
   if (file === 'react-dom') return require(file);
   const base = path.resolve(parent, file);
@@ -20,6 +20,19 @@ function load(file, parent = `${__dirname}/../components/coaching`) {
   return output.exports;
 }
 const chart = load('MetricComparisonCards');
+test('신년 캐시 패키지는 가격과 구매 조건의 확인 경로를 구분해 표시한다', () => {
+  const {ScoutShopComparison} = load('ScoutShopComparison');
+  const item = {name:'[FCO 전용] 신년 패키지',price:99000,limit:1,end:'2027-01-15T08:00:00+09:00',
+    components:[['[선수운] 2027 신년 운세 상자',1]],expected_bp:'2905615899',incomplete:false,
+    terms_source:'user_ingame_screenshot',price_source:'user_report',
+    reference_url:'https://shop.fconline.nexon.com/shop/PaidItemPolicy'};
+  const data = {status:'ready',budget_unit:'KRW',budget_amount:99000,spend_unit:'FC',checked_at:'2027-01-01T00:30:00+09:00',
+    spend_budget:0,unpriced_count:0,candidate_count:0,special:[],guaranteed:null,expected:null,
+    ingame:{pending:[],items:[item],guaranteed:null,expected:null}};
+  const tree = JSON.stringify(ScoutShopComparison({data}));
+  for(const text of ['99,000','신년 패키지','가격은 사용자 제보','인게임 화면 확인','인게임 상품 안내']) assert.ok(tree.includes(text),text);
+  assert.ok(!tree.includes('FCGG'));
+});
 test('상대 점수 미제공은 0점으로 바꾸지 않고 실제 0점과 구분한다', () => {
   const {matchScoreText} = load('../../lib/footballDisplay');
   assert.equal(matchScoreText({score_for:2,score_against:null}), '2:–');

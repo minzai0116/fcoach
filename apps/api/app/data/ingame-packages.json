@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "products": [
+    {
+      "id": "pc:2027-new-year-fortune-safe",
+      "name": "[FCO 전용] 2027 신년 운세 패키지 + 2027 신년 금고",
+      "price": 99000,
+      "currency": "CASH",
+      "limit": 1,
+      "start": "2027-01-01T00:21:03+09:00",
+      "end": "2027-01-15T08:00:00+09:00",
+      "url": "https://shop.fconline.nexon.com/shop/PaidItemPolicy",
+      "reference_url": "https://shop.fconline.nexon.com/shop/PaidItemPolicy",
+      "terms_source": "user_ingame_screenshot",
+      "price_source": "user_report",
+      "observed_at": "2027-01-01T00:21:03+09:00",
+      "sale_start_confirmed": false,
+      "components": [
+        ["[선수운] 2027 신년 운세 상자", 1],
+        ["[재물운] 2027 신년 운세 상자", 1],
+        ["[11강 20%] 2027 신년 금고", 1]
+      ]
+    }
+  ]
+}

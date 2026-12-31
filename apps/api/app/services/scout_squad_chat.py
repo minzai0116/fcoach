@@ -17,6 +17,7 @@ from app.services.scout_squad import (FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, O
                                      build_squad, lineup_player, recommend_team_squad, squad_slot_options, squad_trait_summary)
 from app.services.scout_team_names import is_common_team_name, mentions_common_team, team_mentions
 from app.services.scout_squad_history import historical_roster, historical_pins
+from app.services.scout_squad_selections import player_selections, selection_request
 from app.services.squad_evidence import LINEUP_SOURCE, MARKET_SOURCE, MOMENT_SOURCE, RANKER_SOURCE, TRAIT_SOURCE
 
 
@@ -30,9 +31,6 @@ _STYLES = {
 }
 _SALARY = re.compile(r'(?:총\s*)?급여\s*(?:합계?|한도|상한)?\s*([1-9]\d{0,2})(?!\d)', re.I)
 _SLOT_LOCK = re.compile(r'\s*([A-Z]{2,3})\s+고정\s*(해제)?[.!]?\s*', re.I)
-_POSITION_PIN = re.compile(r'(?<![a-z])([a-z]{2,3})(?:자리)?(?:에|로)\s*(?![a-z])', re.I)
-_PIN = re.compile(r'(?:고정\s*(?:해제|취소)|고정|그대로\s*(?:써|두|유지)|꼭\s*(?:써|넣))')
-_PIN_LIST = re.compile(r'[,+·;]|(?:이랑|랑|하고|와|과)\s+')
 _NO_COLOR = re.compile(r'팀컬러(?:는|도)?(?:상관없|자유|무관)|소속상관없')
 _AUTO_COLOR = re.compile(r'팀컬러(?:는|를)?(?:너가|네가|알아서)?추천|(?:추천|아무)팀(?:으로)?')
 _NARROW = re.compile(r'공격진|전방|공격수\s*추천|전술|걸리는|훈련코치|보강|업글|시세|패치|비교|\bvs\b', re.I)
@@ -55,39 +53,6 @@ def _formation(message: str) -> str | None:
 def _pinned_lineup_option(player: dict, by_slot: bool) -> dict:
     return {'name': player['name'], 'player': player['sp_id'] % 1_000_000, 'sp_id': player['sp_id'],
             'grade': player['grade'], **({'slot': player['position']} if by_slot else {})}
-
-
-def _pin_changes(message: str, pins: list[dict], board: dict | None) -> tuple[list[dict], str | None]:
-    active = {pin['player']: pin for pin in pins}
-    start = 0
-    catalog, seasons = player_name_catalog.get(), _season_codes()
-    for match in _PIN.finditer(message):
-        clause = re.split(r'[.!?]|(?:해줘|하고|하고는|한\s*뒤)\s+', message[start:match.start()])[-1]
-        removed = bool(re.search(r'해제|취소', match[0]))
-        specs = [(spec, pos[1].upper() if (pos := _POSITION_PIN.search(piece)) else None)
-                 for piece in _PIN_LIST.split(clause) for spec in _names(piece, catalog, seasons)]
-        if not specs:
-            names = ', '.join(pin['name'] for pin in active.values())
-            return pins, '고정할 선수 이름을 알려주세요.' if not names else f'어느 선수의 고정을 바꿀까요? 현재 고정 선수는 {names}예요.'
-        for spec, slot in specs:
-            player = spec.ids[0] % 1_000_000
-            if removed:
-                active.pop(player, None)
-                continue
-            levels = spec.grade
-            if levels is not None and not 8 <= levels <= 11:
-                return pins, '현재 스쿼드 시세는 8~11강을 지원해요. 이 범위에서 고정할 강화를 알려주세요.'
-            classes = sorted({sp_id // 1_000_000 for sp_id in spec.ids}) if spec.explicit else []
-            on_board = next((card for row in (board or {}).get('rows', []) for card in row
-                             if card.get('sp_id') and card['sp_id'] % 1_000_000 == player and (not classes or card['sp_id'] // 1_000_000 in classes)
-                             and (not levels or levels == card['grade'])), None)
-            exact = spec.ids[0] if spec.explicit and len(spec.ids) == 1 else None
-            active[player] = (_pinned_lineup_option(on_board, False) if on_board else
-                              {'name': spec.name, 'player': player, 'sp_id': exact, 'grade': levels, 'classes': classes})
-            if slot:
-                active[player]['slot'] = slot
-        start = match.end()
-    return list(active.values()), None
 
 
 def _toggle_slot(previous: dict, slot: str, unlock: bool) -> tuple[dict, dict | None, str]:
@@ -203,14 +168,14 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
     style = 'balanced' if len(styles) > 1 else next(iter(styles), None)
     requested = field_traits(message)
     salary = _SALARY.search(message)
-    pinned = _PIN.search(message)
+    player_choice = selection_request(message)
     grade_range, all_grade = _GRADE_RANGE.search(message), _ALL_GRADE.search(message)
     team_choice = re.sub(r'^(?:그럼|그러면|음)?(?:일단)?', '', text)
     team_choice = re.sub(r'(?:이라고|라고|잖아|자나|(?:으)?로할까|할까|할가)?[.!?]*$', '', team_choice)
     team_only = known_team and is_common_team_name(team_choice)
     retry = previous and re.fullmatch(r'(?:다시|없어|추천해줘|다시추천해줘|다시한번)[.!?]*', text)
     if not full and not bare_squad and not (known_team and budget and (formation or re.search(r'짜\s*줘|맞춰\s*줘', message))) and not (
-            previous and (pinned or salary or team_only or retry or _AUTO_COLOR.search(text) or _NO_COLOR.search(text) or _PERSONAL.search(text) or
+            previous and (player_choice or salary or team_only or retry or _AUTO_COLOR.search(text) or _NO_COLOR.search(text) or _PERSONAL.search(text) or
                           grade_range or all_grade or
                           re.fullmatch(r'(?:총|예산)?\d+(?:\.\d+)?(?:억|조)(?:이하|미만)?(?:으로|로)?[.!?]*', text) or
                           _EDIT.search(text) and (formation or budget or style or known_team or requested or '같은조건' in text) or
@@ -271,16 +236,13 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
             settings.pop('auto_team', None)
     if re.search(r'현역|특성팀컬러', text):
         return reply('전체 스쿼드는 클럽·국가 소속 팀컬러의 선수 자격을 기준으로 구성해요. 현역 특성 팀컬러가 중요하면 원하는 소속 팀컬러를 먼저 알려주세요.')
-    if pinned:
-        pins, error = _pin_changes(message, settings['pins'], old_board)
+    if player_choice:
+        pins, excluded, error = player_selections(message, settings['pins'], settings.get('excluded_players', []), old_board,
+                                                 player_name_catalog.get(), _season_codes())
         if error:
             return reply(error)
         settings['pins'] = pins
-    elif previous and re.search(r'쓰는중|쓰고있|사용중', text):
-        pins, error = _pin_changes(message + ' 고정', settings['pins'], old_board)
-        if error:
-            return reply(error)
-        settings['pins'] = pins
+        settings['excluded_players'] = excluded
     if grade_range or all_grade:
         if grade_range:
             low, high = map(int, grade_range.groups())
@@ -327,12 +289,17 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
     settings.update(team=board['team'], color_id=board['color_id'])
     settings.pop('auto_team', None)
     pinned_cards = {card['sp_id'] % 1_000_000: card for row in board['rows'] for card in row if card['locked']}
-    settings['pins'] = [{**pin, 'sp_id': pinned_cards[pin['player']]['sp_id'], 'grade': pinned_cards[pin['player']]['grade']}
+    settings['pins'] = [pin if pin.get('flexible_card') else
+                        {**pin, 'sp_id': pinned_cards[pin['player']]['sp_id'], 'grade': pinned_cards[pin['player']]['grade']}
                         for pin in settings['pins']]
     sources = [SALARY_NOTICE, TRAIT_SOURCE, MARKET_SOURCE, MOMENT_SOURCE]
     if board.get('ranker_date'):
         sources.append(RANKER_SOURCE)
     if board.get('ranker_lineups') or board.get('ranker_budget_lineups'):
         sources.append(LINEUP_SOURCE)
-    note = '포메이션은 4-2-2-2로 잡았어요. 원하면 같은 조건에서 포메이션을 바꿔 다시 짤 수 있어요.' if assumed_formation else ''
-    return {'answer': note, 'sources': sources, 'squad': board}, {'settings': settings, 'board': board}, 'answered'
+    notes = ['포메이션은 4-2-2-2로 잡았어요. 같은 조건에서 포메이션을 바꿀 수 있어요.'] if assumed_formation else []
+    if settings['pins']:
+        notes.append('포함: ' + ' · '.join(pin['name'] for pin in settings['pins']))
+    if settings.get('excluded_players'):
+        notes.append('제외: ' + ' · '.join(item['name'] for item in settings['excluded_players']))
+    return {'answer': '\n'.join(notes), 'sources': sources, 'squad': board}, {'settings': settings, 'board': board}, 'answered'
