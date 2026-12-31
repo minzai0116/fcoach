@@ -15,7 +15,6 @@ from app.services.attack_market import PRICE_TTL
 from app.services.player_datacenter import DatacenterError, affiliation_colors
 from app.services.squad_evidence import current_evidence, refresh_evidence
 from prefetch_market_index import _DETAIL_MAX_AGE, candidate_quotes, refresh_index
-from refresh_full_card_market import refresh_locked
 
 
 def build_snapshot(price_path: Path, index_path: Path) -> tuple[dict, dict]:
@@ -101,10 +100,12 @@ def main() -> int:
     started = perf_counter()
     try:
         collect = not args.publish_only and not _recent_collection(args.db)
-        if collect and not refresh_locked(args.db, (), 1800, 3):
-            sleep(10)
-            if not refresh_locked(args.db, (), 600, 3):
-                return 1
+        if collect:
+            from refresh_full_card_market import refresh_locked
+            if not refresh_locked(args.db, (), 1800, 3):
+                sleep(10)
+                if not refresh_locked(args.db, (), 600, 3):
+                    return 1
         print(json.dumps(refresh_index(args.db, index_path, args.db.parent / 'card-catalog.sqlite3', 600)), flush=True)
         snapshot, counts = build_snapshot(args.db, index_path)
         evidence = refresh_evidence(args.db.parent / 'squad-evidence.json')
