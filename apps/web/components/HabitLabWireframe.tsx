@@ -679,19 +679,6 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
   const feedContext = analysis?.coaching?.squad_feed;
   const scoutEnabled = process.env.NEXT_PUBLIC_ENABLE_SQUAD_SCOUT === "1";
   const screenFlow = scoutEnabled ? [...SCREEN_FLOW, { key: "coach" as const, label: SCREEN_LABELS.coach }] : SCREEN_FLOW;
-  const lastScoutWarmup = useRef(0);
-  const warmAttackScout = useCallback(() => {
-    if (!scoutEnabled || Date.now() - lastScoutWarmup.current < 120_000) return;
-    lastScoutWarmup.current = Date.now();
-    void requestApi("/attack-scout/warmup", { method: "POST" }, { timeoutMs: 90_000 })
-      .catch(() => { lastScoutWarmup.current = 0; });
-  }, [scoutEnabled]);
-  const shouldWarmScout = Boolean(analysis) || (screen === "coach" && coachView === "attack");
-  useEffect(() => {
-    if (!shouldWarmScout) return;
-    const timer = window.setTimeout(warmAttackScout, 600);
-    return () => window.clearTimeout(timer);
-  }, [shouldWarmScout, warmAttackScout]);
   const coachAnalysisKey = analysis?.scout_coach_analysis;
   const coachFeedId = feedContext?.status === "available" ? feedContext.snapshot.feed_id : undefined;
   const coachScope = coachAnalysisKey ?? coachFeedId ?? "standalone";

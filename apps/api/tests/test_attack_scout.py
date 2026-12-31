@@ -236,21 +236,14 @@ class AttackScoutTest(unittest.TestCase):
         self.assertEqual([(trait['code'], trait['is_gold'], trait['label']) for trait in traits],
                          [(65, True, '트릭스터'), (13, False, '예리한 감아차기')])
 
-    def test_analysis_warmup_reuses_base_lists_for_all_colors(self):
-        teams = [{'id': 2002}, {'id': 40399}]
-
-        def fetch(color, grade, positions, trait):
-            if color == 40399 and trait is None:
-                raise DatacenterError('unavailable')
-            return {'cards': []}
-
-        with (patch.object(scout, 'affiliation_colors', return_value=teams),
-              patch.object(scout, 'attack_cards', side_effect=fetch) as load):
-            result = scout.warm_default_attack_cards()
-        self.assertEqual(result, {'team_colors': 2, 'failed_lists': 1})
-        self.assertEqual({(call.args[0], call.args[1], call.args[3]) for call in load.call_args_list},
-                         {(2002, 8, None), (2002, 8, scout.SPEED), (2002, 8, scout.HEARTS), (40399, 8, None)})
-        self.assertTrue(all({'ST', 'LW', 'RW'}.issubset(call.args[2]) for call in load.call_args_list))
+    def test_old_warmup_requests_never_prepare_or_fetch_candidate_lists(self):
+        from app.main import attack_scout_warmup
+        with (patch('app.main._enable_squad_scout'), patch.object(scout.full_card_market, 'manifest') as manifest,
+              patch.object(scout, 'attack_cards', side_effect=AssertionError('Unrequested player lookup'))):
+            manifest.return_value = {'colors': list(range(303))}
+            self.assertEqual(attack_scout_warmup(None)['team_colors'], 303)
+            manifest.return_value = None
+            self.assertEqual(attack_scout_warmup(None)['source'], 'on-demand')
 
     def test_card_batch_reads_cached_pages_and_flushes_only_successful_misses(self):
         cache = attack_search.CacheClient()

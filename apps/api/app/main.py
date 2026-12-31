@@ -28,7 +28,7 @@ from app.db import (
     save_user_lookup,
     upsert_matches,
 )
-from app.models import AnalysisRunRequest, BeforeAfterRequest, EventTrackRequest, ExperimentCreateRequest, ScoutCoachRequest, ScoutSquadEditRequest, UserSearchResponse
+from app.models import AnalysisRunRequest, BeforeAfterRequest, EventBatchRequest, EventTrackRequest, ExperimentCreateRequest, ScoutCoachRequest, ScoutSquadEditRequest, UserSearchResponse
 from app.analytics_schema import PRODUCTION_HOSTS
 from app.services.analysis import (
     create_experiment,
@@ -42,7 +42,7 @@ from app.services.analysis import (
 from app.services.match_review import get_match_review
 from app.services.before_after import run_before_after
 from app.services.cache import CacheClient, shared_coach_state_required
-from app.services.analytics_store import get_analytics_summary, record_analytics_event
+from app.services.analytics_store import get_analytics_summary, record_analytics_event, record_analytics_events
 from app.services.analysis_utils import normalize_nickname
 from app.services.analysis_errors import AnalysisRequestError
 from app.services.openapi_client import NexonOpenApiClient, OpenApiRateLimitError, UserNotFoundError
@@ -56,7 +56,7 @@ from app.services.scout_feedback import Observation, feedback_destination
 from app.services.recap_dispatch import notify_recap
 from app.services.scout_notices import MAX_PUBLICATION_BYTES as MAX_PATCH_PUBLICATION_BYTES, publish_updates
 from app.services.scout_shop import MAX_PUBLISHED_BYTES, ShopSourceError, accept_shop_publication
-from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack, warm_default_attack_cards
+from app.services.attack_scout import attack_trait_catalog, comparison_colors, recommend_attack
 from app.services.attack_search import AttackSearchBusy, get_search, get_tracked_search, start_search
 from app.services import attack_market, card_catalog, full_card_market, season_recap_store
 from app.services.ranker_source import ensure_official_rankers, fetch_official_rankers, list_official_rankers
@@ -563,25 +563,11 @@ def attack_scout_traits(request: Request) -> dict:
 @app.post('/attack-scout/warmup')
 def attack_scout_warmup(request: Request) -> dict:
     _enable_squad_scout(request, 'attack_scout_warmup')
-    key = 'attack-scout:warmup:default:v1'
-    if (cached := cache.get_json(key)) is not None:
-        return {**cached, 'cached': True}
-    lock_key = f'{key}:lock'
-    token = cache.acquire_lock(lock_key, ttl_sec=180, shared_only=shared_coach_state_required())
-    if token is None:
-        return {'status': 'running'}
-    try:
-        if (cached := cache.get_json(key)) is not None:
-            return {**cached, 'cached': True}
-        result = warm_default_attack_cards()
-        failed = result['failed_lists']
-        payload = {'status': 'partial' if failed else 'ready', **result}
-        cache.set_json(key, payload, ttl_sec=30 if failed else 150)
-        return payload
-    except DatacenterError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    finally:
-        cache.release_lock(lock_key, token)
+    # Older tabs still call this route; actual searches already load the published catalog on demand.
+    active = full_card_market.manifest()
+    return {'status': 'ready' if active else 'deferred', 'cached': bool(active),
+            'source': 'full-card-market' if active else 'on-demand',
+            'team_colors': len(active['colors']) if active else 0, 'failed_lists': 0}
 
 
 @app.get('/attack-scout/recommend')
@@ -776,6 +762,19 @@ async def publish_recap_progress(request: Request, authorization: str | None = H
         raise HTTPException(status_code=400, detail='Invalid recap progress.') from None
     except RuntimeError:
         raise HTTPException(status_code=503, detail='Recap progress unavailable.') from None
+    return Response(status_code=204)
+
+
+@app.post('/internal/season-recap/snapshots', include_in_schema=False, status_code=204)
+async def publish_season_recaps(request: Request, authorization: str | None = Header(default=None)) -> Response:
+    body = await _publication_body(request, authorization, 'HABIT_LAB_RANKER_PUBLISH_KEY',
+                                   4_000_000)
+    try:
+        await run_in_threadpool(season_recap_store.publish_many, json.loads(body))
+    except ValueError:
+        raise HTTPException(400, 'Invalid season recap batch.') from None
+    except RuntimeError:
+        raise HTTPException(503, 'Season recap publication unavailable.') from None
     return Response(status_code=204)
 
 
@@ -1074,26 +1073,58 @@ def experiments_evaluation(
     return payload
 
 
-@app.post("/events/track")
-def events_track(request: Request, req: EventTrackRequest) -> dict[str, Any]:
-    _enforce_rate_limit(request, scope="events_track", max_requests=120, window_sec=60)
-    event_name = req.event_name.strip()
-    if not event_name:
-        raise HTTPException(status_code=400, detail="event_name is required")
+def _clean_analytics(request: Request, events: list[EventTrackRequest]) -> list[EventTrackRequest]:
     try:
         origin = urlsplit(request.headers.get("origin", ""))
     except ValueError:
-        return {"ok": True, "recorded": False}
+        return []
     if origin.scheme != "https" or origin.hostname not in PRODUCTION_HOSTS:
+        return []
+    cleaned = []
+    for event in events:
+        if not event.event_name.strip():
+            raise HTTPException(status_code=400, detail="event_name is required")
+        properties = {key: value for key, value in event.properties.items()
+                      if key not in {"nickname", "ouid", "ouid_masked", "feed_id", "match_id", "error_message"}}
+        properties.update(hostname=origin.hostname, environment="production")
+        cleaned.append(event.model_copy(update={"properties": properties, 'event_name': event.event_name.strip()}))
+    return cleaned
+
+
+@app.post('/events/batch')
+async def events_batch(request: Request) -> dict:
+    from pydantic import ValidationError
+    _enforce_rate_limit(request, scope='events_batch', max_requests=40, window_sec=60)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 64_000:
+            raise HTTPException(413, 'Events too large')
+        body.extend(chunk)
+    try:
+        batch = EventBatchRequest.model_validate_json(body)
+    except ValidationError:
+        raise HTTPException(400, 'Invalid event batch') from None
+    events = _clean_analytics(request, batch.events)
+    if events:
+        await run_in_threadpool(_save_analytics_batch, events)
+    return {'ok': True, 'recorded': len(events)}
+
+
+def _save_analytics_batch(events: list[EventTrackRequest]) -> None:
+    record_analytics_events([event.model_dump() for event in events])
+    for event in events:
+        _forward_event_to_posthog(event)
+
+
+@app.post("/events/track")
+def events_track(request: Request, req: EventTrackRequest) -> dict[str, Any]:
+    _enforce_rate_limit(request, scope="events_track", max_requests=120, window_sec=60)
+    events = _clean_analytics(request, [req])
+    if not events:
         return {"ok": True, "recorded": False}
-    properties = {
-        key: value for key, value in req.properties.items()
-        if key not in {"nickname", "ouid", "ouid_masked", "feed_id", "match_id", "error_message"}
-    }
-    properties.update(hostname=origin.hostname, environment="production")
-    req = req.model_copy(update={"properties": properties})
+    req, = events
     record_analytics_event(
-        event_name=event_name,
+        event_name=req.event_name,
         distinct_id=req.distinct_id,
         session_id=req.session_id,
         path=req.path,

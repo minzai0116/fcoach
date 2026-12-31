@@ -3,7 +3,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache
 from uuid import uuid4
 
@@ -53,18 +53,26 @@ return claimed
 """
 
 _PUBLISH = """
-if redis.call('HGET', KEYS[4], 'active') ~= ARGV[2] or not redis.call('ZSCORE', KEYS[1], ARGV[1]) then
-  return 0
+for i = 1, #ARGV, 5 do
+  if redis.call('HGET', KEYS[3], 'active') ~= ARGV[i+1] or not redis.call('ZSCORE', KEYS[1], ARGV[i]) then
+    return 0
+  end
 end
-local ttl = tonumber(ARGV[4])
-if ttl > 0 then
-  redis.call('SET', KEYS[2], ARGV[5], 'EX', ttl)
-else
-  redis.call('DEL', KEYS[2])
+for n = 1, #ARGV / 5 do
+  local i = 5 * (n-1) + 1
+  local report = KEYS[2*n+2]
+  local ttl = tonumber(ARGV[i+3])
+  local value = ARGV[i+4]
+  local prior = redis.call('GET', report)
+  local incoming = cjson.decode(value)[1]
+  local previous = prior and cjson.decode(prior)[1]
+  if not incoming or not previous or not previous.checked or previous.checked <= incoming.checked then
+    if ttl > 0 then redis.call('SET', report, value, 'EX', ttl) else redis.call('DEL', report) end
+  end
+  redis.call('ZADD', KEYS[1], ARGV[i+2], ARGV[i])
+  redis.call('ZREM', KEYS[2], ARGV[i])
+  redis.call('DEL', KEYS[2*n+3])
 end
-redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
-redis.call('ZREM', KEYS[3], ARGV[1])
-redis.call('DEL', KEYS[5])
 return 1
 """
 
@@ -197,7 +205,7 @@ def publish_progress(payload: dict) -> None:
     _CACHE.invalidate_json(key)
 
 
-def publish(payload: dict) -> None:
+def _publication(payload: dict) -> tuple:
     if not isinstance(payload, dict):
         raise ValueError('Invalid recap publication')
     ouid, active, summary = (payload.get(key) for key in ('ouid', 'active', 'reports'))
@@ -221,10 +229,26 @@ def publish(payload: dict) -> None:
             raise ValueError('Invalid monthly report timestamp')
         if 'period' in report and report['period'] != recent_period(checked_at):
             raise ValueError('Invalid recent recap period')
-        visible.append(report)
-    value = json.dumps(visible, ensure_ascii=False, separators=(',', ':'))
-    answer = _CACHE.run_script(_PUBLISH, [_QUEUE, _report_key(ouid), _LEASES, _ROLLOVER, _progress_key(ouid)],
-                               ouid, active, now, expires - now, value)
-    if answer != 1:
+        visible.append({**report, 'checked': checked_at.astimezone(timezone.utc).isoformat()})
+    value = json.dumps(visible, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    if len(value.encode()) > MAX_PUBLICATION_BYTES:
+        raise ValueError('Recap report too large')
+    return ouid, active, now, expires - now, value
+
+
+def publish_many(payloads: list[dict]) -> None:
+    if not isinstance(payloads, list) or not 1 <= len(payloads) <= 12:
+        raise ValueError('Invalid recap batch')
+    publications = [_publication(payload) for payload in payloads]
+    if len({row[0] for row in publications}) != len(publications):
+        raise ValueError('Duplicate recap account')
+    keys = [_QUEUE, _LEASES, _ROLLOVER]
+    for ouid, *_ in publications:
+        keys.extend((_report_key(ouid), _progress_key(ouid)))
+    if _CACHE.run_script(_PUBLISH, keys, *(value for row in publications for value in row)) != 1:
         raise RuntimeError('Season recap publication unavailable')
-    _CACHE.invalidate_json(_report_key(ouid), _progress_key(ouid))
+    _CACHE.invalidate_json(*keys[3:])
+
+
+def publish(payload: dict) -> None:
+    publish_many([payload])

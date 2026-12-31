@@ -95,3 +95,7 @@ class EventTrackRequest(BaseModel):
     screen: str | None = Field(default=None, max_length=120)
     referrer: str | None = Field(default=None, max_length=255)
     properties: dict[str, Any] = Field(default_factory=dict)
+
+
+class EventBatchRequest(BaseModel):
+    events: list[EventTrackRequest] = Field(min_length=1, max_length=12)

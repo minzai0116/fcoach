@@ -86,25 +86,6 @@ def attack_trait_catalog() -> list[dict]:
             for code in sorted(ATTACK_TRAITS, key=lambda code: (code not in GOLD_TRAIT_CODES, names[str(code)]))]
 
 
-def warm_default_attack_cards() -> dict:
-    order = {color_id: index for index, color_id in enumerate(DEFAULT_COLORS)}
-    colors = sorted(affiliation_colors(), key=lambda color: order.get(color['id'], len(order)))
-    positions = tuple(dict.fromkeys(chain.from_iterable(FORMATIONS[DEFAULT_FORMATION].values())))
-    # Base pages are shared by every trait combination. Warm filtered pages only for the default teams.
-    queries = [(color['id'], 8, positions, trait) for color in colors
-               for trait in ((None, *DEFAULT_TRAITS) if color['id'] in order else (None,))]
-    failures = 0
-    with attack_card_batch(queries):
-        for offset in range(0, len(queries), 6):
-            pending = [submit_profiled(_card_pool, attack_cards, *query) for query in queries[offset:offset + 6]]
-            for future in as_completed(pending):
-                try:
-                    future.result()
-                except DatacenterError:
-                    failures += 1
-    return {'team_colors': len(colors), 'failed_lists': failures}
-
-
 def _registered_role(slot: str, position: str) -> bool:
     return (slot == position or slot in ('LS', 'RS') and position == 'ST'
             or slot in ('LCB', 'RCB') and position == 'CB')
@@ -677,7 +658,8 @@ def recommend_attack(budget: int | None, grade: int, focus: str, color_ids: list
                                           -order[entry[1]['id']]), reverse=True)
     elif wing_dual_traits:
         rankings.sort(key=lambda entry: (entry[1]['registered_slots'], entry[1]['lowest_overall'], entry[0][4],
-                                          -int(entry[1]['total_bp']), -entry[1]['total_salary']), reverse=True)
+                                          -int(entry[1]['total_bp']), -entry[1]['total_salary'],
+                                          -order[entry[1]['id']]), reverse=True)
     elif traits:
         rankings.sort(key=lambda entry: ((entry[0][2], entry[0][1], entry[0][0]) if exact_pair else entry[0][:3],
                                           not entry[1]['uses_gold_fallback'] or bool(entry[1].get('budget_upgrade')),
@@ -685,7 +667,8 @@ def recommend_attack(budget: int | None, grade: int, focus: str, color_ids: list
                                           -order[entry[1]['id']]), reverse=True)
     else:
         rankings.sort(key=lambda entry: (entry[1]['registered_slots'], entry[1]['lowest_overall'], entry[0][4],
-                                          -int(entry[1]['total_bp']), -entry[1]['total_salary']), reverse=True)
+                                          -int(entry[1]['total_bp']), -entry[1]['total_salary'],
+                                          -order[entry[1]['id']]), reverse=True)
     lineups = [result for _, result in (rankings[:8] if wide else rankings)]
     value_lineups = []
     if not cost_first and wide and rankings:

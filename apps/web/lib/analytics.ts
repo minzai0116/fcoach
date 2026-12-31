@@ -11,6 +11,10 @@ const LAST_SEEN_AT_KEY = "fcoach_last_seen_at";
 const LAST_VISITOR_EVENT_DATE_KEY = "fcoach_last_visitor_event_date";
 let lastPagePath: string | null = null;
 let lastVercelPath: string | null = null;
+const eventQueue: string[] = [];
+let queuedBytes = 0;
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
+let lifecycleBound = false;
 
 type EventPayload = {
   screen?: string;
@@ -66,10 +70,43 @@ function post(url: string, body: unknown): void {
   } catch { /* 수집 실패가 경기 분석을 중단하지 않도록 한다. */ }
 }
 
+export function flushAnalytics(): void {
+  if (flushTimer !== undefined) clearTimeout(flushTimer);
+  flushTimer = undefined;
+  if (!eventQueue.length) return;
+  const events = eventQueue.splice(0);
+  queuedBytes = 0;
+  try {
+    void fetch(`${API_BASE_URL}/events/batch`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: '{"events":[' + events.join(",") + ']}', keepalive: true,
+    }).then(response => {
+      // Keep older API deployments compatible without retrying ambiguous network failures.
+      if (response.status === 404) for (const event of events) post(`${API_BASE_URL}/events/track`, JSON.parse(event));
+    }).catch(() => undefined);
+  } catch { /* 페이지 이탈 시에도 수집 실패는 화면 동작에 영향을 주지 않는다. */ }
+}
+
+function queueEvent(event: unknown): void {
+  const serialized = JSON.stringify(event);
+  const bytes = new TextEncoder().encode(serialized).byteLength + 1;
+  if (bytes > 48_000) return;
+  if (queuedBytes + bytes > 48_000) flushAnalytics();
+  eventQueue.push(serialized);
+  queuedBytes += bytes;
+  if (!lifecycleBound) {
+    window.addEventListener("pagehide", flushAnalytics);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushAnalytics(); });
+    lifecycleBound = true;
+  }
+  if (eventQueue.length >= 12 || document.visibilityState === "hidden") flushAnalytics();
+  else flushTimer ??= setTimeout(flushAnalytics, 3000);
+}
+
 export function trackEvent(eventName: string, payload: EventPayload = {}): void {
   if (!analyticsEnabled()) return;
   try {
-    post(`${API_BASE_URL}/events/track`, {
+    queueEvent({
       event_name: eventName,
       distinct_id: ensureStorageId(window.localStorage, DISTINCT_ID_KEY),
       session_id: ensureStorageId(window.sessionStorage, SESSION_ID_KEY),

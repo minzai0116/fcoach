@@ -164,7 +164,9 @@ class SeasonRecapTest(unittest.TestCase):
                     season_recap_store.publish({**payload, 'reports': [{**report, **invalid}]})
             redis.assert_not_called()
             season_recap_store.publish(payload)
-            self.assertEqual(json.loads(redis.call_args.args[-1]), [report])
+            stored, = json.loads(redis.call_args.args[-1])
+            self.assertEqual(datetime.fromisoformat(stored['checked']), at)
+            self.assertEqual({**stored, 'checked': report['checked']}, report)
             self.assertEqual(redis.call_args.args[-2], int(month_expiry('2026-12').timestamp() - at.timestamp()))
 
     def test_polling_returns_ready_empty_and_closed_states_without_resolving_user_again(self):

@@ -10,6 +10,8 @@ from typing import Any
 from app.analytics_schema import EVENT_USER_NAMES, FAILURE_EVENTS, measurement_metadata, usage_summary
 from app.db import get_analytics_summary as get_sqlite_analytics_summary
 from app.db import insert_analytics_event as insert_sqlite_analytics_event
+from app.db import insert_analytics_events as insert_sqlite_analytics_events
+from app.services.cache import _connection
 
 
 _PREFIX = "fcoach:analytics:v1"
@@ -62,10 +64,7 @@ class RedisAnalyticsStore:
         if not redis_url:
             return
         try:
-            import redis
-
-            self._redis = redis.Redis.from_url(redis_url, decode_responses=True)
-            self._redis.ping()
+            self._redis = _connection(redis_url)
         except Exception:
             self._redis = None
 
@@ -84,49 +83,63 @@ class RedisAnalyticsStore:
         referrer: str | None = None,
         properties: dict[str, Any] | None = None,
     ) -> bool:
+        return self.record_many([{'event_name': event_name, 'distinct_id': distinct_id, 'session_id': session_id,
+                                 'path': path, 'screen': screen, 'referrer': referrer, 'properties': properties}])
+
+    def record_many(self, events: list[dict]) -> bool:
         if self._redis is None:
             return False
         now = datetime.now(timezone.utc)
         bucket = _bucket_key(now)
+        try:
+            pipe = self._redis.pipeline(transaction=False)
+            expiry = set()
+            memberships = set()
+            for event in events:
+                self._append_event(pipe, event, now, bucket, expiry, memberships)
+            ttl = _ttl_sec()
+            for key in expiry:
+                pipe.expire(key, ttl)
+            pipe.execute()
+            return True
+        except Exception:
+            self._redis = None
+            return False
+
+    def _append_event(self, pipe, event, now, bucket, expiry, memberships):
+        event_name, distinct_id, session_id, path, screen, referrer, properties = (
+            event.get(key) for key in ('event_name', 'distinct_id', 'session_id', 'path', 'screen', 'referrer', 'properties'))
         event_key = f"{_PREFIX}:events:{bucket}"
         users_key = f"{_PREFIX}:users:{bucket}"
         event_users_key = f"{_PREFIX}:event_users:{event_name}:{bucket}"
         paths_key = f"{_PREFIX}:paths:{bucket}"
         hosts_key = f"{_PREFIX}:page_hosts:{bucket}"
         failures_key = f"{_PREFIX}:failures:{bucket}"
-        ttl = _ttl_sec()
-        try:
-            pipe = self._redis.pipeline(transaction=False)
-            pipe.hincrby(event_key, event_name, 1)
-            pipe.expire(event_key, ttl)
-            user_key = (distinct_id or session_id or "").strip()
-            if user_key:
-                pipe.sadd(users_key, user_key[:160])
-                pipe.expire(users_key, ttl)
-                pipe.sadd(event_users_key, _user_fingerprint(user_key))
-                pipe.expire(event_users_key, ttl)
-            if event_name == "page_view":
-                pipe.hincrby(paths_key, (path or "/")[:255], 1)
-                pipe.expire(paths_key, ttl)
-                pipe.hincrby(hosts_key, str((properties or {}).get("hostname") or "unknown")[:255], 1)
-                pipe.expire(hosts_key, ttl)
-            if event_name in _FAILURE_EVENTS:
-                payload = {
-                    "event_name": event_name,
-                    "path": path or "/",
-                    "screen": screen or "",
-                    "created_at": now.isoformat(),
-                    "properties": properties or {},
-                    "referrer": referrer or "",
-                }
-                pipe.lpush(failures_key, json.dumps(payload, ensure_ascii=False, default=str))
-                pipe.ltrim(failures_key, 0, 99)
-                pipe.expire(failures_key, ttl)
-            pipe.execute()
-            return True
-        except Exception:
-            self._redis = None
-            return False
+        pipe.hincrby(event_key, event_name, 1)
+        expiry.add(event_key)
+        user_key = (distinct_id or session_id or "").strip()
+        if user_key:
+            for key, member in ((users_key, user_key[:160]), (event_users_key, _user_fingerprint(user_key))):
+                if (key, member) not in memberships:
+                    pipe.sadd(key, member)
+                    memberships.add((key, member))
+                    expiry.add(key)
+        if event_name == "page_view":
+            pipe.hincrby(paths_key, (path or "/")[:255], 1)
+            pipe.hincrby(hosts_key, str((properties or {}).get("hostname") or "unknown")[:255], 1)
+            expiry.update((paths_key, hosts_key))
+        if event_name in _FAILURE_EVENTS:
+            payload = {
+                "event_name": event_name,
+                "path": path or "/",
+                "screen": screen or "",
+                "created_at": now.isoformat(),
+                "properties": properties or {},
+                "referrer": referrer or "",
+            }
+            pipe.lpush(failures_key, json.dumps(payload, ensure_ascii=False, default=str))
+            pipe.ltrim(failures_key, 0, 99)
+            expiry.add(failures_key)
 
     def summary(self, *, hours: int = 24, limit: int = 20) -> dict[str, Any]:
         if self._redis is None:
@@ -267,6 +280,15 @@ def record_analytics_event(
         return
     try:
         insert_sqlite_analytics_event(**event)
+    except Exception:
+        pass
+
+
+def record_analytics_events(events: list[dict]) -> None:
+    if _STORE.record_many(events):
+        return
+    try:
+        insert_sqlite_analytics_events(events)
     except Exception:
         pass
 

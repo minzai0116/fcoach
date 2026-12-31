@@ -373,24 +373,28 @@ def insert_analytics_event(
     referrer: str | None = None,
     properties: dict[str, Any] | None = None,
 ) -> None:
-    payload = properties or {}
+    insert_analytics_events([dict(event_name=event_name, distinct_id=distinct_id, session_id=session_id,
+                                 path=path, screen=screen, referrer=referrer, properties=properties)])
+
+
+def insert_analytics_events(events: list[dict]) -> None:
     with db_cursor() as cur:
-        cur.execute(
+        cur.executemany(
             """
             INSERT INTO analytics_events (
                 event_name, distinct_id, session_id, path, screen, referrer, properties_json, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (
-                event_name.strip()[:120],
-                (distinct_id or "").strip()[:120] or None,
-                (session_id or "").strip()[:120] or None,
-                (path or "").strip()[:255] or None,
-                (screen or "").strip()[:120] or None,
-                (referrer or "").strip()[:255] or None,
-                json.dumps(payload, ensure_ascii=True),
+            [(
+                event['event_name'].strip()[:120],
+                (event.get('distinct_id') or "").strip()[:120] or None,
+                (event.get('session_id') or "").strip()[:120] or None,
+                (event.get('path') or "").strip()[:255] or None,
+                (event.get('screen') or "").strip()[:120] or None,
+                (event.get('referrer') or "").strip()[:255] or None,
+                json.dumps(event.get('properties') or {}, ensure_ascii=True),
                 utc_now_iso(),
-            ),
+            ) for event in events],
         )
 
 

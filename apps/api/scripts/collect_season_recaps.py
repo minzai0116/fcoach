@@ -42,18 +42,28 @@ def _refresh_production(url: str, key_file: Path) -> int:
         work = reply.json()
         accounts = work['accounts']
         failures = 0
+        pending = []
         for ouid in accounts:
             try:
                 sync_account(ouid, season)
                 reports = [report for report in reports_for(ouid, season) if report['matches']]
-                reply = session.post(f'{url}/snapshot', json={'ouid': ouid, 'active': season, 'reports': reports},
-                                     timeout=(4, 20), allow_redirects=False)
-                reply.raise_for_status()
+                pending.append({'ouid': ouid, 'active': season, 'reports': reports})
             except Exception as error:
                 logging.warning('Month %s refresh/publication failed: %s', season, type(error).__name__)
                 if isinstance(error, requests.HTTPError) and error.response is not None and error.response.status_code in (429, 503):
                     raise
                 failures += 1
+        if pending:
+            reply = session.post(f'{url}/snapshots', json=pending, timeout=(4, 20), allow_redirects=False)
+            if reply.status_code in (400, 404):
+                # Single publication remains available for rollback and isolates a malformed account.
+                for payload in pending:
+                    individual = session.post(f'{url}/snapshot', json=payload, timeout=(4, 20), allow_redirects=False)
+                    if individual.status_code in (429, 503):
+                        individual.raise_for_status()
+                    failures += int(not individual.ok)
+            else:
+                reply.raise_for_status()
     prune_old_seasons()
     logging.info('Month %s refreshed %s/%s production accounts', season, len(accounts) - failures, len(accounts))
     return int(failures > 0)
