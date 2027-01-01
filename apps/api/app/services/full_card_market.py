@@ -95,9 +95,13 @@ def publish(snapshot: dict, price_ttl: int) -> bool | None:
     if evidence:
         payloads.append(json.dumps(evidence, separators=(',', ':')))
     # 시세 확인 시각은 유지하고 수정된 자료에는 독립된 키를 부여한다.
-    revision = sha256(json.dumps([colors, expected, payloads], separators=(',', ':')).encode()).hexdigest()
+    if 'feature_memberships' in snapshot and type(snapshot['feature_memberships']) is not bool:
+        raise ValueError('Invalid feature membership scope')
+    revision = sha256(json.dumps([colors, expected, payloads, snapshot.get('feature_memberships', False)], separators=(',', ':')).encode()).hexdigest()
     manifest = {'generation': generation, 'revision': revision, 'expires_at': expires,
                 'colors': colors, 'cards': expected}
+    if snapshot.get('feature_memberships'):
+        manifest['feature_memberships'] = True
     keys = [_MANIFEST, _scout_key(generation, revision),
             *(_price_key(generation, i, revision) for i in range(PRICE_SHARDS))]
     if evidence:

@@ -19,6 +19,9 @@ import type { MembershipTier, ShopComparison } from "../../lib/shopComparison";
 import { ScoutQuestionExamples } from "./ScoutQuestionExamples";
 import { ScoutSquadPitch, type ScoutSquad } from "./ScoutSquadPitch";
 import type { SquadEdit } from "./SquadCardPicker";
+import { documentFromReply, type SquadDocument, type SquadDraft } from "../../lib/squadStorage";
+import { priceText } from "../../lib/formatScoutPrice";
+import workspaceStyles from "./SquadWorkspace.module.css";
 import styles from "./SquadScoutPanel.module.css";
 
 type Source = { url: string; title: string; date?: string; trait?: string };
@@ -32,8 +35,8 @@ type Reply = { answer: string; sources: Source[]; recommendation?: Recommendatio
   coach_tactics?: CoachPlan;
   card_comparison?: CardComparisonResult; review?: CoachingReview | null; trait_usage?: TraitUsage | null; insight?: CoachInsight | null;
   group_comparison?: GroupComparisonResult;
-  shop_comparison?: ShopComparison; attacker_recommendation?: AttackerRecommendation; game_guide?: boolean; squad?: ScoutSquad };
-type Turn = { question: string; reply: Reply };
+  shop_comparison?: ShopComparison; attacker_recommendation?: AttackerRecommendation; game_guide?: boolean; squad?: ScoutSquad; squad_draft?: SquadDraft };
+type Turn = { question: string; reply: Reply; squadDocument?: SquadDocument };
 type AnswerUpdate = { index: number; tier?: MembershipTier; error?: string };
 type CoachRequest = CoachingPrompt & { update?: Omit<AnswerUpdate, "error">; squadEdit?: SquadEdit };
 type CoachInsight = { kind: "trend" | "ranker"; title: string; scope: string; mine_label: string; reference_label: string;
@@ -79,17 +82,25 @@ function Insight({ data }: { data: CoachInsight }) {
   </section>;
 }
 
-export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, entry }: {
+export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, entry, onSquadReady,
+  sharedConversation, onConversationChange, externalBusy = false, onBusyChange }: {
   feedId?: string;
   analysis?: string;
   prompt?: CoachingPrompt;
   active: boolean;
   entry: number;
   selection?: { context: string };
+  onSquadReady?: (document: SquadDocument) => void;
+  sharedConversation?: string | null;
+  onConversationChange?: (key: string | null) => void;
+  externalBusy?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const [draft, setDraft] = useState<CoachingPrompt>({ message: "" });
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [waiting, setBusy] = useState(false);
+  const busy = waiting || externalBusy;
+  useEffect(() => { onBusyChange?.(waiting); }, [waiting, onBusyChange]);
   const [pendingQuestion, setPendingQuestion] = useState("");
   const [error, setError] = useState("");
   const [answerUpdate, setAnswerUpdate] = useState<AnswerUpdate>();
@@ -136,11 +147,12 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         method: "POST",
         body: JSON.stringify(squadEdit ? { ...squadEdit, conversation: original?.reply.conversation }
           : { context: request?.context ?? (update ? undefined : draft.context ?? activeContext), feed_id: feedId,
-          conversation: update ? original?.reply.conversation ?? undefined : conversation, analysis, message,
+          conversation: update ? original?.reply.conversation ?? undefined : sharedConversation !== undefined ? sharedConversation ?? undefined : conversation, analysis, message,
           option_update: Boolean(update), share_question: COACH_QUESTION_SHARING && !update, tracking_id: trackingId,
           supports_unbudgeted_attack: true }),
       }, { timeoutMs: 115_000 });
       tracker.abort();
+      const squadDocument = documentFromReply(reply, message);
       if (original) {
         const valid = original.reply.shop_comparison ? reply.shop_comparison?.status === "ready" :
           original.reply.squad ? Boolean(reply.squad) : Boolean(reply.recommendation);
@@ -149,12 +161,15 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
           ? { ...turn, reply: squadEdit ? { ...turn.reply, ...reply } : reply } : turn));
         setAnswerUpdate(undefined);
       } else {
-        setTurns(previous => [...previous, { question: message, reply }]);
+        setTurns(previous => [...previous, { question: message, reply, squadDocument }]);
         setPendingQuestion("");
         if (!request) setDraft(current => current === draft ? { message: "" } : current);
       }
       if (!original || original === newest) {
-        if (reply.conversation !== undefined) setConversation(reply.conversation ?? undefined);
+        if (reply.conversation !== undefined) {
+          setConversation(reply.conversation ?? undefined);
+          onConversationChange?.(reply.conversation ?? null);
+        }
         const context = reply.recommendation?.coach_context ?? reply.candidate_context;
         if (context || reply.conversation !== undefined) {
           setReplacement(current => current === replacement ? { initial: selection?.context, context } : current);
@@ -164,6 +179,9 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
         const attack = await waitForAttackSearch(reply.attack_search, setAttackProgress);
         setTurns(previous => previous.map(turn => turn.reply === reply
           ? { ...turn, reply: { ...reply, answer: "", attack, attack_search: undefined } } : turn));
+      }
+      if (!update && reply.squad?.rows.flat().filter(card => card.sp_id).length === 11) {
+        if (squadDocument) onSquadReady?.(squadDocument);
       }
       return true;
     } catch (failure) {
@@ -244,7 +262,16 @@ export function ScoutCoachChat({ feedId, selection, analysis, prompt, active, en
               {turn.reply.coach_tactics && <FormationTactics plan={turn.reply.coach_tactics} />}
               {turn.reply.card_comparison && <ScoutCardComparison result={turn.reply.card_comparison} />}
               {turn.reply.group_comparison && <ScoutGroupComparison result={turn.reply.group_comparison} />}
-              {turn.reply.squad && <ScoutSquadPitch squad={turn.reply.squad} busy={busy} conversation={turn.reply.conversation}
+              {turn.reply.squad && onSquadReady && turn.reply.squad_draft ? <section className={workspaceStyles.chatSquad} aria-label="추천 스쿼드 연결">
+                <span className={workspaceStyles.chatSquadIcon} aria-hidden="true">XI</span>
+                <div><strong>{turn.reply.squad.team} {turn.reply.squad.formation}</strong>
+                  <p>선발 {turn.reply.squad.rows.flat().filter(card => card.sp_id).length}명 · {priceText(turn.reply.squad.total_bp)} · 급여 {turn.reply.squad.total_salary}</p>
+                  <small>스쿼드 추천에서 선수 수정과 저장을 이어갈 수 있어요.</small></div>
+                <button type="button" disabled={busy} onClick={() => {
+                  const document = turn.squadDocument ?? documentFromReply(turn.reply, turn.question);
+                  if (document) onSquadReady(document);
+                }}>스쿼드 열기 ↗</button>
+              </section> : turn.reply.squad && <ScoutSquadPitch squad={turn.reply.squad} busy={busy} conversation={turn.reply.conversation}
                 editError={update?.error} onEdit={turn.reply.conversation
                   ? squadEdit => ask({ message: "선발 편집", squadEdit, update: { index } }) : undefined}
                 onPin={turn.reply.conversation

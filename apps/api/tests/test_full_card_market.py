@@ -27,6 +27,22 @@ class PublishedCache:
 
 
 class FullCardMarketTest(unittest.TestCase):
+    def test_feature_scope_changes_revision_and_legacy_scope_stays_unavailable(self):
+        cache = PublishedCache()
+        with patch.object(market, '_cache', cache), patch.object(market, 'time', return_value=1000):
+            snapshot = self.snapshot(1000)
+            market.publish(snapshot, 43200)
+            old = market.manifest()
+            snapshot['feature_memberships'] = True
+            market.publish(snapshot, 43200)
+            current = market.manifest()
+            self.assertNotEqual(old['revision'], current['revision'])
+            self.assertNotIn('feature_memberships', old)
+            self.assertTrue(current['feature_memberships'])
+            snapshot['feature_memberships'] = 'yes'
+            with self.assertRaises(ValueError):
+                market.publish(snapshot, 43200)
+
     def setUp(self):
         for cache in (market._rows, market._price_rows, market._active_manifest):
             cache.cache_clear()

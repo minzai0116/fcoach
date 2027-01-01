@@ -12,7 +12,7 @@ export const scoutFocusStats = {
   keeper: ["GK 반응속도", "GK 다이빙", "GK 위치 선정", "GK 핸들링"],
 };
 
-const groups: Record<string, string[]> = {
+export const scoutAttributeGroups: Record<string, string[]> = {
   스피드: ["속력", "가속력"],
   슛: ["골 결정력", "슛 파워", "중거리 슛", "위치 선정", "발리슛", "페널티 킥"],
   패스: ["짧은 패스", "시야", "크로스", "긴 패스", "프리킥", "커브"],
@@ -25,6 +25,7 @@ const groups: Record<string, string[]> = {
   반응속도: ["GK 반응속도"],
   위치선정: ["GK 위치 선정"],
 };
+const groups = scoutAttributeGroups;
 
 const tiers = [170, 160, 150, 140, 130, 120, 110, 100, 90, 80, 70, 60];
 

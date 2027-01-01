@@ -41,9 +41,9 @@ export function GuideScreen({ hasAnalysis, onStartSearch, onOpenPlayers, onOpenA
           <button type="button" className="btn secondary" onClick={() => scout.onAskExample(COMPARISON_EXAMPLE)}>선수 비교 질문 써보기</button>
         </section>
         <section>
-          <h4>공격진 추천</h4>
-          <p>포메이션, 공격진 전체 예산, 강화 범위, 특성을 고르세요. 비주류 조합도 보려면 ‘전체 소속 팀컬러’를 선택하세요. 카드에서 주발·약발과 고유·장착 특성을 확인할 수 있어요.</p>
-          <button type="button" className="btn secondary" onClick={scout.onOpenAttack}>공격진 추천 열기</button>
+          <h4>스쿼드 추천</h4>
+          <p>팀컬러·전체 예산·급여·플레이스타일에 맞춰 선발 11명을 구성하고, 선수를 교체해 브라우저에 저장하세요. 공격진만 비교하고 싶다면 COACH톡에 물어볼 수 있어요.</p>
+          <button type="button" className="btn secondary" onClick={scout.onOpenAttack}>스쿼드 추천 열기</button>
         </section>
         <section>
           <h4>스쿼드 보강</h4>

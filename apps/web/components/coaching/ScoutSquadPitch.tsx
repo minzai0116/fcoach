@@ -4,14 +4,19 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { priceText } from "../../lib/formatScoutPrice";
 import { PlayerPortrait } from "../player/PlayerPortrait";
 import { SQUAD_GRADES, SquadCardMarks, SquadCardPicker, type SquadEdit } from "./SquadCardPicker";
+import { squadCardCost, squadCoreStats } from "../../lib/squadPresentation";
+import { SquadPlayerAttributes } from "./SquadPlayerAttributes";
+import { SquadSalaryBadge, SquadTraitMarks } from "./SquadPlayerMarks";
 import styles from "./ScoutSquadPitch.module.css";
 
 export type SquadPlayer = {
   position: string; sp_id: number; name: string; season: string; grade: number;
   bp: string; salary: number; ovr: number; locked: boolean;
-  ranker_share?: number | null; ranker_lineup_uses?: number;
-  new_traits?: { intrinsic: string[]; additional: string | null };
+  ranker_share?: number | null; ranker_card_share?: number | null; ranker_lineup_uses?: number;
+  new_traits?: { intrinsic: string[]; additional: string | null;
+    icons?: { code: number; label: string; icon_url?: string | null; source: "intrinsic" | "additional" }[] };
   style_stats: Array<{ label: string; value: number }>;
+  attributes?: Record<string, number>;
 };
 type Slot = SquadPlayer | { position: string; sp_id?: never };
 const hasPlayer = (slot: Slot): slot is SquadPlayer => Boolean(slot.sp_id);
@@ -87,9 +92,11 @@ export function ScoutSquadPitch({ squad, busy, conversation, editError, onPin, o
   const [picker, setPicker] = useState(false);
   const [portraits, setPortraits] = useState<Record<string, string> | null>(null);
   const [portraitError, setPortraitError] = useState("");
+  const [statsOpen, setStatsOpen] = useState(false);
   const selected = slots.find(item => item.position === position) ?? slots[0];
   const player = hasPlayer(selected) ? selected : null;
   const mode = player ? portraits?.[player.sp_id] : undefined;
+  useEffect(() => { setStatsOpen(false); }, [player?.sp_id, player?.grade]);
 
   useEffect(() => {
     try { setPortraits(JSON.parse(window.localStorage.getItem(portraitStorage) ?? "{}") ?? {}); }
@@ -201,6 +208,8 @@ export function ScoutSquadPitch({ squad, busy, conversation, editError, onPin, o
                 </span>}</span>
               <span className={styles.playerName} title={card.name}>{card.name}</span>
               <SquadCardMarks season={card.season} grade={card.grade} />
+              <SquadTraitMarks player={card} />
+              <span className={styles.pitchCost}>{squadCardCost(card.bp)} <SquadSalaryBadge value={card.salary} /></span>
             </> : <><span className={styles.emptyIcon} aria-hidden="true">+</span><span className={styles.playerName}>선수 추가</span></>}
           </button>)}
         </div>)}
@@ -217,14 +226,16 @@ export function ScoutSquadPitch({ squad, busy, conversation, editError, onPin, o
           </div>
           <dl className={styles.cardData}>
             <div><dt>기준가</dt><dd>{priceText(player.bp)}</dd></div>
-            <div><dt>급여</dt><dd>{player.salary}</dd></div>
+            <div><dt>급여</dt><dd><SquadSalaryBadge value={player.salary} /></dd></div>
             <div><dt>OVR</dt><dd>{player.ovr}</dd></div>
           </dl>
+          <dl className={styles.coreStats} aria-label="포지션 핵심 능력치">{squadCoreStats(player).map(stat =>
+            <div key={stat.label}><dt>{stat.label}</dt><dd>{stat.value}</dd></div>)}</dl>
           {player.new_traits && (player.new_traits.intrinsic.length > 0 || player.new_traits.additional) && <div className={styles.traits}>
             <h5>신규 특성</h5>
             <dl>
-              {player.new_traits.intrinsic.length > 0 && <div><dt>고유</dt><dd>{player.new_traits.intrinsic.join(" · ")}</dd></div>}
-              {player.new_traits.additional && <div><dt>장착 추천</dt><dd>{player.new_traits.additional}</dd></div>}
+              {player.new_traits.intrinsic.length > 0 && <div><dt>고유</dt><dd><SquadTraitMarks player={player} source="고유" /></dd></div>}
+              {player.new_traits.additional && <div><dt>장착 추천</dt><dd><SquadTraitMarks player={player} source="장착 추천" /></dd></div>}
             </dl>
           </div>}
           {onEdit && <div className={styles.actions}>
@@ -256,12 +267,12 @@ export function ScoutSquadPitch({ squad, busy, conversation, editError, onPin, o
             {portraitError && <p role="alert">{portraitError}</p>}
             <p>이 브라우저에 저장돼요.</p>
           </details>
-          <details className={styles.extra}>
-            <summary>능력치와 랭커 기록</summary>
-            {player.style_stats.length > 0 && <dl className={styles.extraStats}>
-              {player.style_stats.map(stat => <div key={stat.label}><dt>{stat.label}</dt><dd>{stat.value}</dd></div>)}
-            </dl>}
+          <details className={styles.extra} key={`stats-${player.sp_id}-${player.grade}`}
+            onToggle={event => setStatsOpen(event.currentTarget.open)}>
+            <summary>전체 능력치 · 랭커 기록</summary>
+            {statsOpen && <SquadPlayerAttributes key={`${player.sp_id}-${player.grade}`} player={player} />}
             {player.ranker_share != null && <p>상위 1,000위 포지션별 사용 {player.ranker_share}%</p>}
+            {player.ranker_share == null && player.ranker_card_share != null && <p>같은 클래스의 포지션별 사용 {player.ranker_card_share}% · 강화 전체 합산</p>}
             {!!player.ranker_lineup_uses && <p>랭커 {squad.ranker_lineups}팀 중 {player.ranker_lineup_uses}팀이 같은 시즌·강화 사용</p>}
             <a href={`https://fconline.nexon.com/DataCenter/PlayerInfo?n1Strong=${player.grade}&spid=${player.sp_id}`}
               target="_blank" rel="noreferrer">넥슨 데이터센터 ↗</a>

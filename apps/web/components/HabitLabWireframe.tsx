@@ -62,8 +62,8 @@ import { PrescriptionPanel } from "./coaching/PrescriptionPanel";
 import { MatchReviewPanel } from "./coaching/MatchReviewPanel";
 import { MatchSearchOverview, type MatchSearchResult } from "./coaching/MatchSearchOverview";
 import { PositionCoachingPanel } from "./coaching/PositionCoachingPanel";
-import { ScoutCoachChat, type CoachingPrompt } from "./coaching/ScoutCoachChat";
-import { AttackLineupScout } from "./coaching/AttackLineupScout";
+import type { CoachingPrompt } from "./coaching/ScoutCoachChat";
+import { CoachWorkspace } from "./coaching/CoachWorkspace";
 import { MatchTrendPanel } from "./coaching/MatchTrendPanel";
 import { PlayerAnalysisLayout } from "./coaching/PlayerAnalysisLayout";
 import { RankerComparisonPanel } from "./coaching/RankerComparisonPanel";
@@ -174,8 +174,8 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
     return () => { active = false; };
   }, [recapEnabled, recapOuid]);
   const [coachingPrompt, setCoachingPrompt] = useState<CoachingPrompt & { scope: string }>();
-  const [coachView, setCoachView] = useState<"chat" | "attack">("chat");
   const [coachEntry, setCoachEntry] = useState(0);
+  const [coachEntryView, setCoachEntryView] = useState<"chat" | "squad">("chat");
   const [scoutSelection, setScoutSelection] = useState<{ feedId: string; context: string; analysisKey?: string }>();
   const [actions, setActions] = useState<ActionCard[]>([]);
 
@@ -208,7 +208,7 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
   const coachSelection = scoutSelection?.feedId === coachFeedId && scoutSelection?.analysisKey === coachAnalysisKey
     ? scoutSelection : undefined;
   const openCoachChat = () => {
-    setCoachView("chat");
+    setCoachEntryView("chat");
     setCoachEntry(entry => entry + 1);
     goToScreen("coach");
   };
@@ -529,20 +529,10 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
       </section>
 
       {scoutEnabled && <div className="coach-workspace" hidden={screen !== "coach"}>
-        <nav className="analysis-section-nav scout-coach-nav" aria-label={`${SCREEN_LABELS.coach} 메뉴`}>
-          <button type="button" aria-pressed={coachView === "chat"} onClick={openCoachChat}>질문하기</button>
-          <button type="button" aria-pressed={coachView === "attack"} onClick={() => setCoachView("attack")}>공격진 추천</button>
-        </nav>
-        <div hidden={coachView !== "chat"}>
-          {coachAnalysisKey && resolvedUser && <p className="coach-match-context">
-            <strong>{resolvedUser.nickname}</strong> · {MATCH_LABELS[analysisMatchType]} {analysisSampleCount}경기 연결
-          </p>}
-          <ScoutCoachChat key={coachScope} feedId={coachFeedId} selection={coachSelection}
-            active={screen === "coach" && coachView === "chat"} entry={coachEntry}
-            analysis={coachAnalysisKey}
-            prompt={coachingPrompt?.scope === coachScope ? coachingPrompt : undefined} />
-        </div>
-        <div hidden={coachView !== "attack"}><AttackLineupScout active={screen === "coach" && coachView === "attack"} /></div>
+        <CoachWorkspace key={coachScope} feedId={coachFeedId} selection={coachSelection}
+          active={screen === "coach"} entry={coachEntry} entryView={coachEntryView} analysis={coachAnalysisKey}
+          contextLabel={coachAnalysisKey && resolvedUser ? `${resolvedUser.nickname} · ${MATCH_LABELS[analysisMatchType]} ${analysisSampleCount}경기 연결` : undefined}
+          prompt={coachingPrompt?.scope === coachScope ? coachingPrompt : undefined} />
       </div>}
       {screen !== "search" && loading && analysisProgress && <div ref={analysisProgressTarget}><AnalysisProgressPanel progress={analysisProgress} startedAt={analysisStartedAt} /></div>}
       {screen === "search" && (
@@ -1072,7 +1062,8 @@ export function HabitLabWireframe({ initialScreen = "guide", recapEnabled, recap
             hasFeed: Boolean(coachFeedId),
             onAskExample: prepareCoachQuestion,
             onOpenAttack: () => {
-              setCoachView("attack");
+              setCoachEntryView("squad");
+              setCoachEntry(value => value + 1);
               goToScreen("coach");
             },
           } : undefined}

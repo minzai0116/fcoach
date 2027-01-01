@@ -40,6 +40,8 @@ from app.services.scout_review import build_review, review_choices, topic_review
 from app.services.scout_shop import shop_answer, shop_best_followup, shop_budget_followup, shop_question, shop_target_followup
 from app.services.scout_shop_purchases import reports_purchase
 from app.services.scout_squad_chat import edit_squad, squad_reply
+from app.squad_models import ScoutSquadRestoreRequest
+from app.services.scout_squad_saved import restore_squad, squad_draft
 from app.services.scout_price import format_bp
 from app.services.scout_traits import (advise_trait, defensive_trait_advice, trait_question_answer)
 from app.services.scout_tactics import (
@@ -97,7 +99,14 @@ def edit_lineup(request: ScoutSquadEditRequest) -> dict:
     result, updated = edit_squad(state, request)
     if updated:
         result['conversation'] = _store({'squad_builder': updated})
+        result['squad_draft'] = squad_draft(updated)
     return result
+
+
+def restore_lineup(request: ScoutSquadRestoreRequest) -> dict:
+    state = restore_squad(request)
+    return {'answer': '', 'squad': state['board'], 'squad_draft': squad_draft(state),
+            'conversation': _store({'squad_builder': state})}
 
 
 def remember_analysis(payload: dict) -> str | None:
@@ -393,7 +402,8 @@ def answer(feed_id: str | None, context_key: str | None, message: str, conversat
     if selection := squad_reply(message, session.get('squad_builder'), squad_profile):
         result, state, outcome = selection
         observation.intent, observation.outcome = 'squad_builder', outcome
-        return {**base, **result, 'conversation': _store({'squad_builder': state})}
+        return {**base, **result, **({'squad_draft': squad_draft(state)} if result.get('squad') else {}),
+                'conversation': _store({'squad_builder': state})}
     if not uses_versus(message) and (settings := ovr_request(message, session.get('ovr_request'))):
         observation.intent = 'attacker'
         feed = get_public_feed(feed_id) if feed_id and settings.get('scope') == 'feed' and not settings.get('error') else None

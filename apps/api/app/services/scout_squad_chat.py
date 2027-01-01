@@ -7,14 +7,14 @@ from heapq import nsmallest
 from app.models import ScoutSquadEditRequest
 from app.services.feed_features import labels
 from app.services.full_card_market import lineup_catalog, lineup_evidence
-from app.services.player_datacenter import DatacenterError, affiliation_colors, is_bound_moment
+from app.services.player_datacenter import DatacenterError, affiliation_colors, feature_colors, is_bound_moment
 from app.services.player_names import player_name_catalog
 from app.services.scout_attack_chat import field_traits, parse_budget, position_trait_rules, team_color_question
 from app.services.scout_card_compare import _PLAYER_ALIASES, _card_grade, _season_codes
 from app.services.scout_group_compare import _names
 from app.services.scout_notices import normalized
-from app.services.scout_squad import (FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, Option, _REGISTERED, _style_evidence,
-                                     build_squad, lineup_player, recommend_team_squad, squad_slot_options, squad_trait_summary)
+from app.services.scout_squad import (FORMATIONS, SALARY_LIMIT, SALARY_NOTICE, Option, _style_evidence,
+                                     build_squad, lineup_player, recommend_team_squad, registered_roles, squad_slot_options, squad_trait_summary)
 from app.services.scout_team_names import is_common_team_name, mentions_common_team, team_mentions
 from app.services.scout_squad_history import historical_roster, historical_pins
 from app.services.scout_squad_selections import player_selections, selection_request
@@ -40,6 +40,23 @@ _GRADE_RANGE = re.compile(r'(?<!\d)(\d{1,2})\s*(?:강|카)?\s*[~～∼–-]\s*(\
 _ALL_GRADE = re.compile(r'(?:전원|모두|전체|선발)\s*(\d{1,2}\s*(?:강|카)|백금|금카)|'
                         r'(?<!\d)(\d{1,2}\s*(?:강|카)|백금|금카)\s*(?:팀|스쿼드|으로만|로만|통일)')
 _MATCH_STYLE = {'tiki': 'possession', 'control': 'possession', 'second': 'possession', 'left': 'cross', 'right': 'cross'}
+
+
+def new_squad_request(message: str) -> bool:
+    text = normalized(message)
+    if re.search(r'같은조건|그대로|유지|앞에서|이어서|고정한|기존|이팀|그팀', text):
+        return False
+    if re.search(r'(?:새로운?스쿼드|새스쿼드|스쿼드새로|새팀).*(?:짜|맞춰|추천|구성|시작)', text):
+        return True
+    if (not re.search(r'스쿼드.{0,8}(?:짜|맞춰|추천|구성)|(?:짜|맞춰).{0,5}(?:줘|주|달)', message)
+            or parse_budget(message) is None or '다시' in text):
+        return False
+    if mentions_common_team(message):
+        return True
+    try:
+        return bool(team_mentions(message, affiliation_colors()))
+    except DatacenterError:
+        return False
 
 
 def _formation(message: str) -> str | None:
@@ -83,6 +100,12 @@ def edit_squad(previous: dict, request: ScoutSquadEditRequest) -> tuple[dict, di
         if not (catalog := lineup_catalog()):
             raise DatacenterError('시세 데이터가 갱신 중이에요. 잠시 뒤 다시 시도해 주세요.')
         active, market = catalog
+        if request.feature_color_id:
+            if not active.get('feature_memberships'):
+                raise ValueError('특성 팀컬러 자격 자료가 아직 갱신되지 않았어요. 소속 팀컬러로 먼저 찾아주세요.')
+            market = [card for card in market if request.feature_color_id in card[7]]
+        if request.color_id:
+            market = [card for card in market if request.color_id in card[7]]
         if request.sp_id:
             market = [card for card in market if card[0] == request.sp_id]
         elif terms := tuple(filter(None, (normalized(_PLAYER_ALIASES.get(word.casefold(), word))
@@ -102,9 +125,22 @@ def edit_squad(previous: dict, request: ScoutSquadEditRequest) -> tuple[dict, di
             return ''
 
         if request.action == 'search':
-            ranked = nsmallest(18, options, key=lambda card: (bool(limit_error(card)), not card.requested_traits_met, -card.fit, card.bp))
+            ranked = nsmallest(request.offset + 18, options, key=lambda card: (bool(limit_error(card)), not card.requested_traits_met, -card.fit, card.bp))[request.offset:]
+            filters = {}
+            if request.include_filters:
+                try:
+                    colors = affiliation_colors()
+                except DatacenterError:
+                    colors = [{'id': settings['color_id'], 'name': settings['team']}] if settings['color_id'] else []
+                try:
+                    features = [color for color in feature_colors() if not settings['color_id'] or normalized(settings['team']) in normalized(color['name'])] if active.get('feature_memberships') else []
+                except DatacenterError:
+                    features = []
+                filters = {'filters': {'colors': colors, 'features': features, 'selected_color_id': settings['color_id'],
+                                       'feature_available': bool(active.get('feature_memberships') and features)}}
             return {'candidates': [{**lineup_player(option, traits), 'disabled_reason': limit_error(option)}
-                                   for option in ranked]}, None
+                                   for option in ranked], 'total': len(options),
+                    'has_more': request.offset + len(ranked) < len(options), **filters}, None
         if not options:
             raise ValueError('팀컬러·포지션·2신특 조건을 충족하고 시세가 있는 카드만 넣을 수 있어요.')
         option = options[0]
@@ -135,6 +171,8 @@ def edit_squad(previous: dict, request: ScoutSquadEditRequest) -> tuple[dict, di
 
 
 def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dict, dict, str] | None:
+    if previous and new_squad_request(message):
+        previous = None
     if previous and previous['settings'].get('historical_season') and re.fullmatch(r'[가-힣 ]{2,20}', message):
         specs = _names(message, player_name_catalog.get(), _season_codes())
         if len(specs) == 1:
@@ -261,7 +299,7 @@ def squad_reply(message: str, previous: dict | None, profile: dict) -> tuple[dic
         return reply(f"선발 11명을 구성하려면 {'과 '.join(fields) if len(fields) == 2 else ', '.join(fields)}만 알려주세요. 앞에서 정한 조건은 그대로 쓸게요.")
     supported_slots = {slot for row in FORMATIONS[settings['formation']] for slot in row} | {'GK'}
     if requested:
-        roles = {slot: _REGISTERED.get(slot, (slot,)) for slot in supported_slots if slot != 'GK'}
+        roles = {slot: registered_roles(slot, settings['formation']) for slot in supported_slots if slot != 'GK'}
         rules, error = position_trait_rules(message, roles)
         if error:
             return reply(error)

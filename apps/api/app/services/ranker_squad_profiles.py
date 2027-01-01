@@ -12,7 +12,7 @@ _MIDFIELD = frozenset('CM LCM RCM CDM LDM RDM'.split())
 _FULL_BACK = frozenset('LB RB LWB RWB'.split())
 _GROUPS = (ATTACK, CENTER_BACK, _MIDFIELD, _FULL_BACK, {'GK'})
 POSITION_GROUP = {slot: group for group, slots in enumerate(_GROUPS) for slot in slots}
-_PER_POSITION_WEIGHTS = (16, 7, 6, 4, 1)
+_PER_POSITION_WEIGHTS = (18, 12, 5, 2.5, .6)
 _MIN_ALLOCATION_SAMPLES = 4
 _POSITION_FAMILY = {
     slot: role for role, slots in enumerate((
@@ -67,7 +67,8 @@ class RankerProfile:
 
     def allocation_cost(self, group: int, bp: int) -> float:
         low, high = self.bounds[group]
-        return (1.1 * max(0, low - bp) + 2 * max(0, bp - high)) * 100 / self.budget
+        underweight = 1.7 if group == 1 else 1.1
+        return (underweight * max(0, low - bp) + 2 * max(0, bp - high)) * 100 / self.budget
 
 
 def _shares(weights: list[float]) -> list[float]:
@@ -122,7 +123,7 @@ def summarize_lineups(snapshot: dict, formation: str, slots: tuple[str, ...], te
     bounds = []
     for group, shares in enumerate(zip(*(allocations or [defaults]))):
         mid = median(shares)
-        minimum_slack = (.08 if basis == 'default' else .05) if group < 4 else (.01 if basis == 'default' else .005)
+        minimum_slack = (.07, .04, .035, .025, .005)[group] if basis == 'default' else (.05 if group < 4 else .005)
         slack = max(median(abs(share - mid) for share in shares), minimum_slack)
         bounds.append((int(max(0, mid - slack) * budget * .9), int((mid + slack) * budget)))
     return RankerProfile(len(relevant), len(allocations), exact, players, tuple(bounds), budget, basis)

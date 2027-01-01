@@ -9,7 +9,7 @@ from math import sqrt
 
 from app.services.attack_scout import DEFENCE_SLOTS, SLOTS
 from app.services.card_catalog import GRADE_OVR, published_attributes
-from app.services.feed_features import GOLD_TRAIT_CODES, labels
+from app.services.feed_features import GOLD_TRAIT_CODES, feature, labels
 from app.services.full_card_market import lineup_catalog, lineup_evidence
 from app.services.player_datacenter import is_recruitable_card
 from app.services.ranker_squad_profiles import POSITION_GROUP, RankerProfile, summarize_lineups
@@ -91,6 +91,8 @@ _WIDTH = 100
 _TARGET_PERCENT = 90
 _MAX_TARGET_SCORE_LOSS = 8
 _LOW_BUDGET = 10_000_000_000
+_ROLE_FIT_WEIGHTS = (1.4, 1.35, 1.0, .75, .45)
+_ATTACK_MOBILITY = frozenset((52, 63, 65))
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +117,8 @@ class Option:
     evidence: tuple[tuple[str, int], ...] = ()
     requested_traits_met: bool = False
     ranker_player_share: float | None = None
+    attributes: tuple[tuple[str, int], ...] = ()
+    ranker_card_share: float | None = None
 
     @property
     def player(self) -> int:
@@ -137,6 +141,12 @@ def _role(slot: str) -> int:
     return 0 if slot in _STRIKER else 1 if slot in _FLANK else 2
 
 
+def registered_roles(slot: str, formation: str) -> tuple[str, ...]:
+    roles = _REGISTERED.get(slot, (slot,))
+    # The two wide attacking midfielders in 4-2-2-2 may use registered CAM cards.
+    return (*roles, 'CAM') if formation == '4-2-2-2' and slot in ('LM', 'RM') and 'CAM' not in roles else roles
+
+
 def _trait_setup(traits: set[int], slot: str, style: str, rule: dict) -> tuple[tuple[int, ...], int | None, bool]:
     if slot == 'GK':
         return tuple(sorted(traits & {57, 60, 68})), None, False
@@ -147,7 +157,10 @@ def _trait_setup(traits: set[int], slot: str, style: str, rule: dict) -> tuple[t
     wants_any = rule.get('match') == 'any'
     missing = () if wants_any and requested.intersection(traits) else tuple(code for code in rule.get('codes', ()) if code not in traits)
     preference = (*typical, 55, 63, 59, 67)
-    choices = (*missing, *preference) if len(inherent) < 2 else missing
+    if slot in _ATTACK_SLOTS:
+        preference = (*[code for code in typical if code in _ATTACK_MOBILITY], 63, 52, 65, *preference)
+    needs_mobility = slot in _ATTACK_SLOTS and not _ATTACK_MOBILITY.intersection(inherent)
+    choices = (*missing, *preference) if len(inherent) < 2 or needs_mobility else missing
     add = next((code for code in choices if code in _OUTFIELD_NEW_TRAITS and code not in available), None)
     active = traits if add is None else traits | {add}
     matched = bool(requested and (requested.intersection(active) if wants_any else requested.issubset(active)))
@@ -180,8 +193,6 @@ def squad_trait_summary(settings: dict, rows: list) -> dict | None:
 
 
 def _slot_price_guides(slots: tuple[str, ...], profile: RankerProfile) -> dict[str, int]:
-    if profile.budget > _LOW_BUDGET:
-        return {}
     groups = {slot: POSITION_GROUP[slot] for slot in slots}
     counts = Counter(groups.values())
     return {slot: profile.bounds[group][1] * 7 // (5 * counts[group]) for slot, group in groups.items()}
@@ -195,11 +206,17 @@ def _option_pools(rows: list, slots: tuple[str, ...], settings: dict, evidence: 
     fixed_slots = {pin['slot']: pin['player'] for pin in settings['pins'] if pin.get('slot')}
     trades = set(evidence.get('trades', {}).get('cards', ()))
     position_usage = evidence.get('ranker', {}).get('positions', {})
+    card_usage = evidence.get('ranker', {}).get('cards', {})
     player_usage = {}
     for role, usages in position_usage.items():
         shares = player_usage[role] = {}
         for key, share in usages.items():
             player = int(key.split(':', 1)[0]) % 1_000_000
+            shares[player] = max(shares.get(player, 0), share)
+    for role, usages in card_usage.items():
+        shares = player_usage.setdefault(role, {})
+        for key, share in usages.items():
+            player = int(key) % 1_000_000
             shares[player] = max(shares.get(player, 0), share)
     excluded = {item['player'] for item in settings.get('excluded_players', [])}
     rules = _trait_rules(settings, slots)
@@ -221,7 +238,7 @@ def _option_pools(rows: list, slots: tuple[str, ...], settings: dict, evidence: 
         for slot in slots:
             if (slot in fixed_slots and fixed_slots[slot] != player or pin.get('slot') and pin['slot'] != slot):
                 continue
-            roles = _REGISTERED.get(slot, (slot,))
+            roles = registered_roles(slot, settings.get('formation', ''))
             base = max((positions[role] for role in roles if role in positions), default=0)
             if not base:
                 continue
@@ -229,6 +246,8 @@ def _option_pools(rows: list, slots: tuple[str, ...], settings: dict, evidence: 
                     and min(feet.get('left_foot') or 0, feet.get('right_foot') or 0) < 5):
                 continue
             intrinsic, additional, matched = _trait_setup(known_traits, slot, style, rules.get(slot, {}))
+            if slot in _ATTACK_SLOTS and not _ATTACK_MOBILITY.intersection((*intrinsic, additional)):
+                continue
             dual = len(intrinsic) + int(additional is not None) >= 2
             if slot in _REQUIRED_DUAL and not dual:
                 continue
@@ -238,6 +257,7 @@ def _option_pools(rows: list, slots: tuple[str, ...], settings: dict, evidence: 
             guide = price_guides.get(slot)
             player_share = max((player_usage.get(role, {}).get(player, 0) for role in roles), default=0) or None
             player_bonus = 2 + min(4, sqrt(player_share)) if player_share is not None else 0
+            card_share = max((card_usage.get(role, {}).get(str(sp_id), 0) for role in roles), default=0) or None
             if style == 'cross' and slot in _FLANK:
                 side = 'left_foot' if slot.startswith('L') else 'right_foot'
                 bonus += .5 * max(0, (feet.get(side) or 0) - 3)
@@ -254,14 +274,24 @@ def _option_pools(rows: list, slots: tuple[str, ...], settings: dict, evidence: 
                 ovr = base + GRADE_OVR[grade] - GRADE_OVR[8]
                 fit = ovr + min(5, bonus) + (1.5 if dual and slot not in _REQUIRED_DUAL else 0)
                 if rank_share is not None:
-                    fit += 4 + min(4, sqrt(rank_share))
+                    fit += 12 + min(8, 2 * sqrt(rank_share))
+                elif card_share is not None:
+                    fit += 9 + min(6, 2 * sqrt(card_share))
                 elif player_share is not None:
                     fit += player_bonus
                 elif season.endswith('PLA') and slot != 'GK':
                     fit -= 11
                 fit += min(7, 2 * exact_use + .6 * player_use)
+                if (position_usage and season == 'ICONTM' and rank_share is None and card_share is None
+                        and not exact_use and not pin.get('sp_id')):
+                    fit -= 10
+                group = POSITION_GROUP[slot]
+                fit *= _ROLE_FIT_WEIGHTS[group]
                 if guide and not pin.get('sp_id'):
                     fit -= 105 * max(0, bp - guide) / settings['budget']
+                    if group < 2 and settings['budget'] > _LOW_BUDGET:
+                        floor = guide * .24
+                        fit -= 30 * max(0, floor - bp) / max(1, floor)
                 if slot == 'GK':
                     fit -= .5 * max(0, salary - 16) + 70 * max(0, bp / settings['budget'] - .025)
                     if season == 'ICONTM':
@@ -269,7 +299,12 @@ def _option_pools(rows: list, slots: tuple[str, ...], settings: dict, evidence: 
                 pools[slot].append(Option(sp_id, name, season, grade, salary, bp, ovr, slot, fit,
                                           related, checked_at, 1 << index if index >= 0 else 0, trade_seen, rank_share,
                                           intrinsic, additional, exact_use, requested_traits_met=matched,
-                                          ranker_player_share=player_share))
+                                          ranker_player_share=player_share, ranker_card_share=card_share))
+    if price_guides and (keepers := pools.get('GK')):
+        affordable = [card.ovr for card in keepers if card.bp <= settings['budget'] * .025 and card.salary <= 25]
+        if affordable:
+            floor = max(affordable) - 5
+            pools['GK'] = [card for card in keepers if card.ovr >= floor or card.pin]
     return pools
 
 
@@ -335,7 +370,8 @@ def _style_evidence(pools: dict[str, list[Option]], style: str, price_guides: di
                 # Use the card's positional OVR as the baseline so incomplete detail data has no default penalty.
                 difference = sum(value - option.ovr for _, value in evidence) / len(evidence)
                 fit += max(-5, min(5, difference / 3))
-            adjusted.append(replace(option, fit=fit, evidence=evidence))
+            adjusted.append(replace(option, fit=fit, evidence=evidence,
+                                    attributes=tuple((key, value + boost) for key, value in attributes.items())))
         pools[slot] = adjusted
     return pools
 
@@ -445,17 +481,31 @@ def _improve(chosen: Selection, pools: dict[str, list[Option]], budget: int, cap
 
 
 def lineup_player(option: Option, traits: dict) -> dict:
+    icons = [{**feature(code, traits[str(code)], 'traits'), 'source': 'intrinsic'} for code in option.intrinsic_new_traits]
+    if option.extra_new_trait:
+        icons.append({**feature(option.extra_new_trait, traits[str(option.extra_new_trait)], 'traits'), 'source': 'additional'})
     return {'position': option.position, 'sp_id': option.sp_id, 'name': option.name, 'season': option.season,
             'grade': option.grade, 'salary': option.salary, 'bp': str(option.bp), 'ovr': option.ovr,
             'locked': bool(option.pin), 'checked_at': datetime.fromtimestamp(option.checked_at, timezone.utc).isoformat(),
             'trade_status': 'trade_seen' if option.trade_seen else 'unverified', 'ranker_share': option.rank_share,
             'ranker_lineup_uses': option.ranker_lineup_uses,
             'ranker_player_share': option.ranker_player_share,
+            'ranker_card_share': option.ranker_card_share,
             'requested_traits_met': option.requested_traits_met,
             'new_traits': {'intrinsic': [traits[str(code)] for code in option.intrinsic_new_traits],
-                           'additional': traits[str(option.extra_new_trait)] if option.extra_new_trait else None},
+                           'additional': traits[str(option.extra_new_trait)] if option.extra_new_trait else None,
+                           'icons': icons},
             'style_traits': [traits[str(code)] for code in option.trait_codes if str(code) in traits],
-            'style_stats': [{'label': label, 'value': value} for label, value in option.evidence]}
+            'style_stats': [{'label': label, 'value': value} for label, value in option.evidence],
+            'attributes': dict(option.attributes)}
+
+
+def selected_attributes(options: tuple[Option, ...]) -> tuple[Option, ...]:
+    missing = {option.sp_id for option in options if not option.attributes}
+    bases = published_attributes(missing) if missing else {}
+    return tuple(replace(option, attributes=tuple((key, value + GRADE_OVR[option.grade])
+                                                for key, value in bases[option.sp_id].items()))
+                 if option.sp_id in bases and not option.attributes else option for option in options)
 
 
 def squad_slot_options(settings: dict, slot: str, grade: int, rows, evidence: dict, already_used: set[int]) -> list[Option]:
@@ -514,7 +564,7 @@ def build_squad(settings: dict, *, catalog: tuple | None = None) -> tuple[dict |
             row = refs.get(pin.get('sp_id'))
             if row and not _OUTFIELD_NEW_TRAITS.intersection(row[8]):
                 relevant = [slot for slot in slots if (not pin.get('slot') or pin['slot'] == slot)
-                            and set(_REGISTERED.get(slot, (slot,))) & row[5].keys()]
+                            and set(registered_roles(slot, settings['formation'])) & row[5].keys()]
                 if relevant and all(slot in _REQUIRED_DUAL for slot in relevant):
                     return None, (f"{row[2]} {pin['name']} 카드에 고유 신규 특성이 없어 해당 자리의 2신특 조건을 충족할 수 없어요. "
                                   '고유 신규 특성이 있는 시즌을 지정해 주세요.')
@@ -562,7 +612,7 @@ def build_squad(settings: dict, *, catalog: tuple | None = None) -> tuple[dict |
     if may_spend:
         chosen = max(may_spend, key=lambda choice: (choice.score, -choice.bp, -choice.salary))
     traits = labels()['traits']
-    players = {option.position: lineup_player(option, traits) for option in chosen.options}
+    players = {option.position: lineup_player(option, traits) for option in selected_attributes(chosen.options)}
     lineup = [[players[slot] for slot in row] for row in rows]
     return {
         'formation': settings['formation'], 'team': settings['team'], 'color_id': settings['color_id'],
@@ -603,7 +653,7 @@ def recommend_team_squad(settings: dict, teams: list[dict]) -> tuple[dict | None
                 if (settings.get('two_foot_strikers') and slot in ('ST', 'LS', 'RS', 'CF')
                         and min(row[4].get('left_foot') or 0, row[4].get('right_foot') or 0) < 5):
                     continue
-                ovr = max((row[5].get(role, 0) for role in _REGISTERED.get(slot, (slot,))), default=0)
+                ovr = max((row[5].get(role, 0) for role in registered_roles(slot, settings['formation'])), default=0)
                 if ovr and (slot not in _REQUIRED_DUAL or _OUTFIELD_NEW_TRAITS.intersection(row[8])):
                     player = row[0] % 1_000_000
                     old = candidates[slot].get(player, (0, settings['budget']))

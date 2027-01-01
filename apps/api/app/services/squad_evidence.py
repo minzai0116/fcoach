@@ -22,6 +22,7 @@ MOMENT_SOURCE = {'title': '넥슨 ICON TM 11~13강 기준가 산정 안내', 'ur
 _KST = ZoneInfo('Asia/Seoul')
 _RANK_FIELDS = ('ST', 'CF', 'LW', 'RW', 'LM', 'RM', 'CAM', 'CM', 'CDM', 'LB', 'RB', 'CB', 'GK', 'LWB', 'RWB')
 _CARD_KEY = re.compile(r'[1-9]\d{8}:(?:[1-9]|1[0-3])')
+_CARD_ID = re.compile(r'[1-9]\d{8}')
 
 
 def current_evidence(snapshot: object, today: date | None = None) -> dict:
@@ -52,6 +53,13 @@ def current_evidence(snapshot: object, today: date | None = None) -> dict:
                                                for key, value in picks.items())}
         if choices:
             result[field] = {'date': day.isoformat(), 'rank_to': 1000, 'positions': choices}
+            grouped = item.get('cards', {})
+            if isinstance(grouped, dict):
+                cards = {pos: picks for pos, picks in grouped.items() if pos in _RANK_FIELDS and isinstance(picks, dict)
+                         and len(picks) <= 48 and all(isinstance(key, str) and _CARD_ID.fullmatch(key) and type(value) in (int, float) and 0 <= value <= 100
+                                                     for key, value in picks.items())}
+                if cards:
+                    result[field]['cards'] = cards
     if lineups := current_lineups(snapshot.get('lineups'), today):
         result['lineups'] = lineups
     return result
@@ -64,12 +72,16 @@ def _ranker_snapshot() -> dict:
     if not day or not day.get('value') or not mode or mode.get('value') != '50':
         return {}
     filters = {'strDate': day['value'], 'n1Type': '50', 'n4StartRanking': '1', 'n4EndRanking': '1000'}
+    queries = [(position, group) for position in _RANK_FIELDS for group in (False, True)]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        charts = pool.map(lambda position: _position_pick_chart(filters, position, False), _RANK_FIELDS)
-        picks = {position: {key: value['percent'] for key, value in chart.items()} for position, chart in zip(_RANK_FIELDS, charts) if chart}
+        charts = dict(zip(queries, pool.map(lambda query: _position_pick_chart(filters, *query), queries)))
+    picks = {position: {key: value['percent'] for key, value in chart.items()}
+             for (position, group), chart in charts.items() if chart and not group}
     if not picks:
         return {}
-    return {'date': day['value'].replace('.', '-'), 'rank_to': 1000, 'positions': picks}
+    cards = {position: {key: value['percent'] for key, value in chart.items()}
+             for (position, group), chart in charts.items() if chart and group}
+    return {'date': day['value'].replace('.', '-'), 'rank_to': 1000, 'positions': picks, 'cards': cards}
 
 
 def _trade_snapshot() -> dict:

@@ -53,6 +53,10 @@ class ScoutSquadEditRequest(BaseModel):
     query: str = Field(default='', max_length=64)
     sp_id: int | None = Field(default=None, ge=100_000_000, le=999_999_999)
     dual_traits: bool = False
+    color_id: int | None = Field(default=None, ge=1, le=100_000)
+    feature_color_id: int | None = Field(default=None, ge=1, le=100_000)
+    offset: int = Field(default=0, ge=0, le=5000)
+    include_filters: bool = False
 
     @model_validator(mode='after')
     def replace_requires_card(self):

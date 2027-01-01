@@ -35,7 +35,6 @@ def build_snapshot(price_path: Path, index_path: Path) -> tuple[dict, dict]:
         missing = []
         rows = []
         colors = sorted({row['id'] for row in affiliation_colors()})
-        color_ids = set(colors)
         for sp_id, checked_at, card in candidate_quotes(price_path):
             expected += 1
             if sp_id not in details:
@@ -43,12 +42,12 @@ def build_snapshot(price_path: Path, index_path: Path) -> tuple[dict, dict]:
                 continue
             memberships, traits = details[sp_id]
             rows.append([sp_id, card['name'], card['season_code'], card['salary'], card['feet'], card['positions'],
-                         card['grade_prices'], sorted(color_ids.intersection(memberships)), traits, checked_at])
+                         card['grade_prices'], sorted(set(memberships)), traits, checked_at])
     if missing:
         raise ValueError(f'추천 후보 {expected}장 중 팀컬러·특성 확인이 필요한 카드가 {len(missing)}장 남았습니다.')
     counts = {'generation': generation, 'team_colors': len(colors), 'indexed_cards': len(rows),
               'listed_cards': sum(map(len, shards)), 'priced_cards': priced}
-    return ({'generation': generation, 'colors': colors, 'expected': expected, 'scout': market.pack(rows),
+    return ({'generation': generation, 'colors': colors, 'feature_memberships': True, 'expected': expected, 'scout': market.pack(rows),
              'prices': [market.pack(shard) for shard in shards]}, counts)
 
 

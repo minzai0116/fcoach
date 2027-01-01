@@ -72,7 +72,7 @@
   isolation: isolate;
   position: relative;
   display: grid;
-  gap: clamp(4px, .45vw, 8px);
+  gap: clamp(9px, 1vw, 16px);
   padding: 15px clamp(3px, 2vw, 22px) 12px;
   overflow: hidden;
   border: 1px solid #226361;
@@ -102,7 +102,7 @@
   grid-template-columns: repeat(var(--positions), minmax(0, 1fr));
   justify-self: center;
   gap: clamp(2px, 1vw, 9px);
-  width: min(100%, calc(var(--positions) * 142px));
+  width: min(100%, calc(var(--positions) * 150px));
 }
 .line[data-pair="wide"] { width: min(99%, 540px); }
 .line[data-pair="central"] { width: min(68%, 288px); }
@@ -113,7 +113,7 @@
   align-content: start;
   gap: 2px;
   min-width: 0;
-  width: min(100%, 136px);
+  width: min(100%, 144px);
   justify-self: center;
   min-height: 44px;
   padding: 3px 2px 4px;
@@ -142,6 +142,38 @@
   font-variant-numeric: tabular-nums;
 }
 .playerTop b { color: #fff; letter-spacing: .025em; }
+.playerTop > span { color: #a5ffe0; font-size: .9rem; font-weight: 850; }
+.pitchTraits { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px; margin-top: 3px; }
+.traitLogo { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; min-height: 26px; border: 1px solid transparent; border-radius: 5px; }
+.traitLogo img { display: block; width: 24px; height: 24px; object-fit: contain; }
+.traitLogo[data-added="true"] { border-color: #91b8dd; background: #dcecff21; }
+.traitLogo > span { padding: 2px 4px; font-size: .65rem; }
+.pitchCost { display: inline-flex; align-items: center; justify-content: center; gap: 7px; color: #e5f4ef; font-size: .75rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.salaryBadge { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; color: #fff; flex-shrink: 0; vertical-align: middle; }
+.salaryBadge svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.salaryBadge path { fill: #183f60; stroke: #d9eaf6; stroke-width: 1.6; }
+.salaryBadge b { position: relative; font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
+.pitchCost .salaryBadge { width: 23px; height: 23px; }
+.pitchCost .salaryBadge path { fill: #0f4445; stroke: #e0f5f0; }
+.pitchCost .salaryBadge b { font-size: 11px; }
+.candidateMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.coreStats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 10px 0 15px; }
+.coreStats > div { padding: 8px 4px; border-radius: 8px; background: #f5f8fc; text-align: center; }
+.coreStats dt { color: #4c6680; font-size: .72rem; }
+.coreStats dd { margin: 4px 0 0; color: #1b557e; font-size: 1.15rem; font-weight: 850; }
+.abilityBasis { color: #536d83; font-size: .72rem; }
+.fullAttributes section { margin-block: 12px; }
+.fullAttributes h5 { margin: 0 0 6px; color: #234e75; font-size: .82rem; }
+.fullAttributes dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 12px; margin: 0; }
+.fullAttributes dl > div { display: flex; align-items: center; justify-content: space-between; gap: 5px; padding-block: 4px; border-bottom: 1px solid #edf2f8; }
+.fullAttributes dt { font-size: .72rem; }
+.fullAttributes dd { margin: 0; }
+.poolFilters { display: grid; gap: 7px; margin: 9px 0; }
+.poolFilters label { display: grid; gap: 4px; color: #45617d; font-size: .75rem; }
+.poolFilters select { width: 100%; min-width: 0; min-height: 38px; padding: 5px; border: 1px solid #c5d7e9; border-radius: 7px; color: #183b5b; background: #fff; font: inherit; }
+.poolFilters small { color: #5d7187; line-height: 1.4; }
+.poolCount { color: #3e5b75; font-size: .77rem; }
+.poolPages { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 7px; }
 .avatar { position: relative; display: grid; place-items: end center; }
 .photo {
   height: clamp(33px, 5.2vw, 57px);
@@ -233,11 +265,10 @@
 .searchForm input { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid #b9cce3;
   border-radius: 8px; font-size: 1rem; color: #173959; background: #fff; }
 .searchFilters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 6px; }
-.searchFilters label { display: inline-flex; gap: 4px; align-items: center; min-height: 40px; }
-.searchFilters select { min-height: 32px; }
+.searchFilters label { display: inline-flex; gap: 4px; align-items: center; min-height: 40px; width: auto; white-space: nowrap; }
+.searchFilters select { min-height: 32px; width: auto; }
 .candidates { list-style: none; display: grid; gap: 6px; max-height: 360px; overflow: auto; padding: 1px 3px 3px 1px; margin: 0; }
 .candidates li { display: grid; gap: 5px; padding: 7px; border: 1px solid #d7e4f0; border-radius: 8px; background: #f7faff; }
 .candidates li > button { justify-self: start; min-height: 36px; }
-.candidateTitle, .candidateTraits { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.candidateTitle { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .candidateTitle strong { color: #193853; font-size: .89rem; }
-.candidateTraits span { padding: 2px 5px; background: #e6eff9; color: #304f70; border-radius: 4px; }

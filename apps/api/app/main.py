@@ -29,6 +29,7 @@ from app.db import (
     upsert_matches,
 )
 from app.models import AnalysisRunRequest, BeforeAfterRequest, EventBatchRequest, EventTrackRequest, ExperimentCreateRequest, ScoutCoachRequest, ScoutSquadEditRequest, UserSearchResponse
+from app.squad_models import ScoutSquadRestoreRequest
 from app.analytics_schema import PRODUCTION_HOSTS
 from app.services.analysis import (
     create_experiment,
@@ -705,6 +706,20 @@ def scout_squad_edit(request: Request, response: Response, req: ScoutSquadEditRe
     response.headers['Cache-Control'] = 'no-store'
     try:
         return scout_coach.edit_lineup(req)
+    except DatacenterError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post('/scout-coach/squad-restore')
+def scout_squad_restore(request: Request, response: Response, req: ScoutSquadRestoreRequest) -> dict:
+    _enable_squad_scout(request, 'scout_squad_restore', max_requests=12)
+    if not scout_coach.enabled():
+        raise HTTPException(status_code=404, detail='스쿼드 코치를 사용할 수 없습니다.')
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        return scout_coach.restore_lineup(req)
     except DatacenterError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except ValueError as error:
