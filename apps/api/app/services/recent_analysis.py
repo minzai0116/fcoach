@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from app.services.analysis_errors import MatchSyncWarning
-from app.services.opponent_comparison import opponent_comparison
+from app.services.opponent_comparison import opponent_comparison as opponent_comparison
 from app.services.team_history_coaching import build_team_history_coaching
 
 PLAY_MODES = (50, 60)

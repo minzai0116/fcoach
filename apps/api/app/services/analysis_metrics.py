@@ -4,7 +4,7 @@ from collections import defaultdict
 from typing import Any, Iterable
 
 from app.services.analysis_models import MatchStats
-from app.services.coaching_data import number, recorded_team_goals
+from app.services.coaching_data import recorded_team_goals
 from app.services.shot_types import shot_type_label as _goal_type_label
 
 

@@ -93,8 +93,8 @@ class RecapTierTest(unittest.TestCase):
               patch.object(recap, 'datetime', wraps=datetime) as clock,
               patch.object(tiers, 'datetime', wraps=datetime) as peak_clock,
               patch.object(recap, '_roles_by_position', return_value={25: 'ATT', 14: 'MID'}),
-              patch('app.services.analysis._spid_name_map', return_value={300001001: '공격수', 300001002: '미드필더'}),
-              patch('app.services.analysis._season_meta_map', return_value={}),
+              patch('app.services.player_names.player_name_catalog.get', return_value={300001001: '공격수', 300001002: '미드필더'}),
+              patch('app.services.metadata_catalog.season_meta_map', return_value={}),
               patch('app.services.user_divisions._names', return_value=self.names),
               patch.object(recap, 'NexonOpenApiClient', return_value=client)):
             clock.now.return_value = peak_clock.now.return_value = self.checked

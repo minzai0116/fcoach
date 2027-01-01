@@ -60,7 +60,7 @@ def start_search(*, tracking_id: str | None = None, **settings) -> dict:
                               settings.get('trait_codes')) if not settings.get('slot_traits') else None)
     full = full_card_market.manifest()
     versions = () if full else snapshot_versions(profile)
-    digest = sha256(json.dumps([settings, versions, full['generation'] if full else 0], sort_keys=True).encode()).hexdigest()
+    digest = sha256(json.dumps([settings, versions, full_card_market.catalog_version(full) if full else 0], sort_keys=True).encode()).hexdigest()
     signature = f'attack-search:v10:settings:{digest}'
 
     def track(job):

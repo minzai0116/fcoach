@@ -109,7 +109,8 @@ def _store_days(ouid: str, season: str, days: dict, head: str | None, *, checked
 
 
 def _roles_by_position():
-    from app.services.analysis import _player_role, _position_name_map
+    from app.services.player_report import _player_role
+    from app.services.metadata_catalog import position_name_map as _position_name_map
     return {position: _player_role(name) for position, name in _position_name_map().items()}
 
 
@@ -198,7 +199,8 @@ def prune_old_seasons() -> None:
 
 
 def reports_for(ouid: str, month: str) -> list[dict]:
-    from app.services.analysis import _season_meta_map, _spid_name_map
+    from app.services.metadata_catalog import season_meta_map as _season_meta_map
+    from app.services.player_names import player_name_catalog
     from app.services.user_divisions import _names
 
     with _db() as db:
@@ -209,7 +211,7 @@ def reports_for(ouid: str, month: str) -> list[dict]:
         """, (ouid, month)).fetchall()
     if not entries:
         return []
-    player_names, classes = _spid_name_map(), _season_meta_map()
+    player_names, classes = player_name_catalog.get(), _season_meta_map()
     try:
         client = NexonOpenApiClient(timeout_sec=5, retries=1)
         tiers = _names(client)

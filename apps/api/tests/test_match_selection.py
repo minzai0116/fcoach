@@ -85,8 +85,6 @@ class SelectionPersistenceTest(unittest.TestCase):
     @patch('app.services.analysis._spid_name_map', return_value={12345: '테스트 선수'})
     @patch('app.services.analysis._position_name_map', return_value=POSITIONS)
     @patch('app.services.analysis._season_meta_map', return_value={})
-    @patch('app.services.analysis._load_official_rankers', return_value=[])
-    @patch('app.services.analysis.build_action_explanation', return_value={})
     def test_latest_preserves_options_and_actual_sample_when_new_matches_arrive(self, *mocks):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'HABIT_LAB_DB_PATH': str(Path(folder)/'test.db')}), patch('app.services.analysis._load_rows_for_analysis', return_value=(rows(), 0, None, False)):
             init_db()

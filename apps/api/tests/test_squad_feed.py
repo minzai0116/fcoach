@@ -277,8 +277,6 @@ class FeedPersistenceTest(unittest.TestCase):
     @patch('app.services.analysis._spid_name_map', return_value={})
     @patch('app.services.analysis._position_name_map', return_value=POSITIONS)
     @patch('app.services.analysis._season_meta_map', return_value={})
-    @patch('app.services.analysis._load_official_rankers', return_value=[])
-    @patch('app.services.analysis.build_action_explanation', return_value={})
     def test_connection_survives_latest_and_failure_never_reuses_previous_feed(self, *mocks):
         rows = [replace(sample(), user_nickname='맹장축구')] * 5
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'HABIT_LAB_DB_PATH': str(Path(directory) / 'test.db')}), patch('app.services.analysis._load_rows_for_analysis', return_value=(rows, 0, None, False)), patch('app.services.analysis.list_match_stats', return_value=rows):

@@ -12,6 +12,20 @@ from scripts.collect_season_recaps import refresh_production
 
 
 class RedisResilienceTest(unittest.TestCase):
+    def test_connection_setup_failure_retries_after_cooldown_without_ping(self):
+        redis = Mock()
+        with (patch.dict(os.environ, {'REDIS_URL': 'redis://unused'}),
+              patch('app.services.cache._connection', side_effect=[ConnectionError('temporary'), redis]) as connect,
+              patch('app.services.cache.time.monotonic', return_value=100) as clock):
+            cache = CacheClient()
+            self.assertFalse(cache.redis_enabled)
+            self.assertEqual(connect.call_count, 1)
+            clock.return_value = 102
+            self.assertTrue(cache.redis_enabled)
+            self.assertIs(cache._redis, redis)
+            self.assertEqual(connect.call_count, 2)
+            redis.ping.assert_not_called()
+
     def test_quota_failure_is_safely_identified_and_suppresses_repeated_requests(self):
         cache = CacheClient()
         cache._redis = Mock()

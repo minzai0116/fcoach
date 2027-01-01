@@ -414,8 +414,6 @@
 .matchupDetails summary { cursor: pointer; font-size: .87rem; font-weight: 700; }
 .usageEvidence { display: grid; gap: 4px; margin: 8px 0; padding: 9px 11px; background: #f5f8fe; border: 1px solid #d8e4f4; border-radius: 8px; }
 .usageEvidence small { color: #496880; line-height: 1.4; }
-.comparisonRecord { display: grid; gap: 3px; padding: 9px 11px; background: #eef6f1; border: 1px solid #cbdfd1; border-radius: 8px; }
-.comparisonRecord small { color: #426358; }
 .insight { display: grid; gap: 10px; min-width: 0; }
 .insight h3, .insight h4 { margin: 0; }
 .insight h3 { font-size: 1.05rem; }

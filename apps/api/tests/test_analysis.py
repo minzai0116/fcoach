@@ -1,12 +1,9 @@
 import unittest
-from unittest.mock import patch
 
 from app.services.analysis import (
     MatchStats,
-    _benchmark_compare,
     _completed_match_rows,
     _compute_metrics,
-    _issue_scores,
     _player_report_summary,
 )
 from app.services.analysis_metrics import shot_zone_summary
@@ -42,10 +39,6 @@ def _sample_match(result: str, goals_for: float, goals_against: float, late_conc
 
 
 class AnalysisTest(unittest.TestCase):
-    def setUp(self):
-        self.enterContext(patch('app.services.analysis._position_name_map',
-                                return_value={6: 'LCB', 18: 'CAM', 21: 'CF', 25: 'ST'}))
-
     def test_final_score_and_shooting_goals_have_separate_denominators(self):
         row = _sample_match('승', 1, 0, 0, 5, 3)
         row.coaching_data = {'shoot': {'goalTotalDisplay': 2}, 'opponent_shoot': {'goalTotalDisplay': 1}}
@@ -88,70 +81,6 @@ class AnalysisTest(unittest.TestCase):
         )
         self.assertAlmostEqual(summary["in_box_ratio"], 0.5, places=4)
 
-    def test_issue_scores_non_negative(self) -> None:
-        metrics = {
-            "match_count": 10.0,
-            "late_concede_ratio": 0.45,
-            "shot_on_target_rate": 0.25,
-            "goals_per_sot": 0.22,
-            "in_box_shot_ratio": 0.34,
-            "offside_avg": 1.8,
-        }
-        benchmark = {
-            "late_concede_ratio": 0.3,
-            "shot_on_target_rate": 0.4,
-            "goals_per_sot": 0.4,
-            "in_box_shot_ratio": 0.56,
-            "pass_success_rate": 0.81,
-            "through_pass_success_rate": 0.29,
-            "tackle_success_rate": 0.39,
-            "shots_per_match": 7.3,
-            "xg_for_per_match": 1.45,
-            "goals_against_per_match": 1.28,
-            "possession_avg": 50.0,
-            "offside_avg": 1.0,
-        }
-        issues = _issue_scores(metrics, benchmark)
-        self.assertTrue(all(score >= 0 for score in issues.values()))
-        self.assertLessEqual(len(issues), 4)
-        self.assertGreater(sum(1 for score in issues.values() if score > 0), 0)
-
-    def test_issue_scores_with_no_matches(self) -> None:
-        metrics = {
-            "match_count": 0.0,
-            "late_concede_ratio": 0.0,
-            "shot_on_target_rate": 0.0,
-            "goals_per_sot": 0.0,
-            "in_box_shot_ratio": 0.0,
-            "offside_avg": 0.0,
-        }
-        benchmark = {
-            "late_concede_ratio": 0.3,
-            "shot_on_target_rate": 0.4,
-            "goals_per_sot": 0.4,
-            "in_box_shot_ratio": 0.56,
-            "pass_success_rate": 0.81,
-            "through_pass_success_rate": 0.29,
-            "tackle_success_rate": 0.39,
-            "shots_per_match": 7.3,
-            "xg_for_per_match": 1.45,
-            "goals_against_per_match": 1.28,
-            "possession_avg": 50.0,
-            "offside_avg": 1.0,
-        }
-        issues = _issue_scores(metrics, benchmark)
-        self.assertEqual(issues.get("MAINTAIN_PERFORMANCE"), 0.0)
-
-    def test_benchmark_compare_uses_worst_composite_metric(self) -> None:
-        comparison = _benchmark_compare(
-            "DEFENSE_DUEL_WEAKNESS",
-            {"tackle_success_rate": 0.47, "goals_against_per_match": 2.2},
-            {"tackle_success_rate": 0.41, "goals_against_per_match": 1.2},
-            "test",
-        )
-
-        self.assertEqual(comparison["metric_name"], "goals_against_per_match")
-        self.assertFalse(comparison["higher_is_better"])
 
     def test_player_report_summary_aggregates(self) -> None:
         rows = [
@@ -238,7 +167,7 @@ class AnalysisTest(unittest.TestCase):
                 ],
             ),
         ]
-        report = _player_report_summary(rows)
+        report = _player_report_summary(rows, {}, positions={6: "LCB", 18: "CAM", 21: "CF", 25: "ST"}, seasons={})
         self.assertEqual(report["sample_matches"], 2)
         self.assertEqual(report["player_count"], 1)
         first = report["players"][0]
@@ -362,7 +291,7 @@ class AnalysisTest(unittest.TestCase):
                 ],
             ),
         ]
-        report = _player_report_summary(rows)
+        report = _player_report_summary(rows, {}, positions={6: "LCB", 18: "CAM", 21: "CF", 25: "ST"}, seasons={})
         entries = {item["sp_id"]: item for item in report["players"]}
         st = entries[100000041]
         cb = entries[100000999]
@@ -452,7 +381,7 @@ class AnalysisTest(unittest.TestCase):
                 )
             )
 
-        report = _player_report_summary(rows)
+        report = _player_report_summary(rows, {}, positions={6: "LCB", 18: "CAM", 21: "CF", 25: "ST"}, seasons={})
         pairs = report["chemistry_pairs"]
         self.assertEqual(len(pairs), 1)
         pair = pairs[0]

@@ -72,30 +72,42 @@ return 1
 """
 
 
-class CacheClient:
+class RedisConnection:
     def __init__(self) -> None:
-        self._memory: dict[str, _MemoryValue] = {}
-        self._memory_lock = threading.Lock()
         self._redis = None
         self._redis_retry_at = 0.0
         self.last_failure: str | None = None
-        namespace = os.getenv('HABIT_LAB_CACHE_NAMESPACE', '').strip()
-        self._prefix = f'{namespace}:' if namespace else ''
-        redis_url = os.getenv("REDIS_URL", "").strip()
-        if redis_url:
-            try:
-                self._redis = _connection(redis_url)
-            except Exception:
-                self._redis = None
+        self._redis_url = os.getenv('REDIS_URL', '').strip()
+        if self._redis_url:
+            self._connect_redis()
+
+    def _connect_redis(self) -> None:
+        try:
+            self._redis = _connection(self._redis_url)
+        except Exception as error:
+            self._defer_redis(error)
 
     @property
     def redis_enabled(self) -> bool:
-        return self._redis is not None and time.monotonic() >= self._redis_retry_at
+        if time.monotonic() < self._redis_retry_at:
+            return False
+        if self._redis is None and self._redis_url:
+            self._connect_redis()
+        return self._redis is not None
 
     def _defer_redis(self, error: Exception) -> None:
         self.last_failure = _redis_failure(error)
         self._redis_retry_at = time.monotonic() + (300 if self.last_failure == 'quota_exceeded' else 2)
         getLogger(__name__).warning('Redis unavailable: %s', self.last_failure)
+
+
+class CacheClient(RedisConnection):
+    def __init__(self) -> None:
+        super().__init__()
+        self._memory: dict[str, _MemoryValue] = {}
+        self._memory_lock = threading.Lock()
+        namespace = os.getenv('HABIT_LAB_CACHE_NAMESPACE', '').strip()
+        self._prefix = f'{namespace}:' if namespace else ''
 
     def run_script(self, script: str, keys: list[str], *args) -> Any | None:
         if self.redis_enabled:

@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 
 from app.services import scout_coach, scout_shop as shop, scout_shop_ingame as ingame, scout_shop_market as market, scout_shop_sources as sources
 from app.services import scout_shop_special as special
+from app.services import scout_shop_rewards as reward_source, scout_shop_plans as plans
 from app.services.scout_shop_exchange import ExchangeBox, exchange_quotes
 from app.services.scout_pachinko import FestaWallet, RESET_TRIALS, reset_coin_hits, reset_outcomes, special_bundles
 
@@ -599,10 +600,10 @@ class ScoutShopTest(TestCase):
         outcomes = [[{'name': 'SPT 리베리 8강', 'rating': '', 'quantity': 1, 'probability': '1'}]]
         with (patch.object(shop, 'active_products', return_value=(rows, False, '2026-11-26T12:00:00+09:00')),
               patch.object(shop, 'probability_index', return_value=odds),
-              patch.object(shop, 'probability_groups', return_value=outcomes),
-              patch.object(shop, '_season_meta_map', return_value={100: {'image': '/SPT.png'}}),
-              patch.object(shop.player_name_catalog, 'get', return_value={100001111: '리베리'}),
-              patch.object(shop, 'card_price', return_value={'bp': '3000000'}),
+              patch.object(reward_source, 'probability_groups', return_value=outcomes),
+              patch.object(reward_source, '_season_meta_map', return_value={100: {'image': '/SPT.png'}}),
+              patch.object(reward_source.player_name_catalog, 'get', return_value={100001111: '리베리'}),
+              patch.object(reward_source, 'card_price', return_value={'bp': '3000000'}),
               patch.object(shop, 'available_special_shops', return_value=[]),
               patch.object(scout_coach, '_ask_model') as model):
             reply = scout_coach.answer(None, None, '3만 원이면 뭐 사는 게 좋아?')
@@ -884,8 +885,8 @@ class ScoutShopTest(TestCase):
         self.assertEqual(reply['shop_comparison']['status'], 'maintenance')
         self.assertIsNone(reply['shop_comparison']['expected'])
         url = sources.ODDS + '?sn=999990'
-        with patch.object(shop, 'probability_groups', return_value=[[{'name': '기준가 TOP 1', 'rating': '',
+        with patch.object(reward_source, 'probability_groups', return_value=[[{'name': '기준가 TOP 1', 'rating': '',
                                                                        'quantity': 1, 'probability': '1'}]]):
             unknown = shop.Rewards({'순위상품': url}).item('순위 상품')
         self.assertIsNone(unknown.expected)
-        self.assertEqual(shop._best_pack_plan([], 100, True), None)
+        self.assertEqual(plans._best_pack_plan([], 100, True), None)

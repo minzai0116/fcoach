@@ -61,7 +61,7 @@ class MemoryRedis:
 
 class RedisAnalyticsTest(unittest.TestCase):
     def setUp(self):
-        self.store = RedisAnalyticsStore.__new__(RedisAnalyticsStore)
+        self.store = RedisAnalyticsStore()
         self.redis = self.store._redis = MemoryRedis()
         self.now = datetime(2026, 10, 23, 4, 35, tzinfo=timezone.utc)
         self.clock = patch('app.services.analytics_store.datetime').start()
@@ -82,6 +82,39 @@ class RedisAnalyticsTest(unittest.TestCase):
             record_analytics_event(event_name=' page_view ', distinct_id='browser-a', path='/search')
         sqlite.assert_called_once_with(event_name='page_view', distinct_id='browser-a', session_id=None,
                                        path='/search', screen=None, referrer=None, properties=None)
+
+    def test_temporary_write_failure_recovers_without_retrying_during_cooldown(self):
+        with (patch('app.services.analytics_store._STORE', self.store),
+              patch('app.services.analytics_store.insert_sqlite_analytics_event') as sqlite,
+              patch('app.services.cache.time.monotonic', return_value=100) as clock,
+              patch.object(self.redis, 'pipeline', side_effect=ConnectionError('temporary')) as pipeline):
+            record_analytics_event(event_name='page_view')
+            clock.return_value = 101
+            record_analytics_event(event_name='page_view')
+            self.assertEqual(pipeline.call_count, 1)
+            self.assertEqual(sqlite.call_count, 2)
+        with patch('app.services.cache.time.monotonic', return_value=102):
+            self.assertTrue(self.store.enabled)
+            self.assertTrue(self.store.record(event_name='page_view'))
+        self.assertEqual(self.redis.executions, 1)
+
+    def test_quota_failure_waits_five_minutes_before_redis_is_used_again(self):
+        with (patch('app.services.cache.time.monotonic', return_value=100) as clock,
+              patch.object(self.redis, 'pipeline', side_effect=RuntimeError('monthly command limit exceeded')) as pipeline):
+            self.assertFalse(self.store.record(event_name='page_view'))
+            clock.return_value = 399
+            self.assertFalse(self.store.record(event_name='page_view'))
+            self.assertEqual(pipeline.call_count, 1)
+        with patch('app.services.cache.time.monotonic', return_value=400):
+            self.assertTrue(self.store.record(event_name='page_view'))
+
+    def test_summary_failure_recovers_on_the_same_store(self):
+        with (patch('app.services.cache.time.monotonic', return_value=100),
+              patch.object(self.redis, 'pipeline', side_effect=ConnectionError('temporary')),
+              patch('app.services.analytics_store.get_sqlite_analytics_summary', return_value={'fallback': True})):
+            self.assertEqual(self.store.summary(), {'fallback': True})
+        with patch('app.services.cache.time.monotonic', return_value=102):
+            self.assertEqual(self.store.summary()['total_events'], 0)
 
     def record(self, name, user='browser-a', **properties):
         self.assertTrue(self.store.record(event_name=name, distinct_id=user, path='/tracking', properties=properties))

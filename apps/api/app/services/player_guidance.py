@@ -53,13 +53,13 @@ def build_player_guidance(player: dict, settings: dict | None = None, mode: int 
             recommendations.append({'kind': action['kind'], 'title': action['label'], 'description': change + action['reason'], 'basis': plan['reason']})
     coach = (settings or {}).get('training_coach', {})
     if mode != 52 and focus and coach.get('status') in {'present', 'unset'}:
-        code, label = (47, '빠른 볼 배급') if position == 'GK' else COACHES[focus['metric']]
+        _, label = (47, '빠른 볼 배급') if position == 'GK' else COACHES[focus['metric']]
         if focus['metric'] in {'shot', 'finishing'}:
             shot_type = max(player.get('shot_types') or [], key=lambda item: item['trials'], default=None)
             if shot_type and '감아차기' in shot_type['label']:
-                code, label = 6, '감아차기 향상'
+                label = '감아차기 향상'
             elif shot_type and '낮은 슛' in shot_type['label']:
-                code, label = 4, '낮은 슛 향상'
+                label = '낮은 슛 향상'
         current = [item['label'] for item in coach.get('value') or [] if item.get('known')]
         recommendations.append({'kind': 'coach', 'title': f"{'현재 코치 활용' if label in current else '역할별 코치 선택지'} · {label}",
                                 'description': f"{'현재 장착한 항목을 유지하고 위 플레이에 활용하세요.' if label in current else '해당 역할을 강화하고 싶을 때 비교할 후보입니다. 현재 코치를 한꺼번에 바꾸지 말고 한 항목만 비교하세요.'}",

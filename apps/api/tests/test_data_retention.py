@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -26,7 +27,7 @@ class DataRetentionTest(unittest.TestCase):
     def test_purge_removes_only_stale_nexon_source_data(self) -> None:
         old_at = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
         fresh_at = datetime.now(timezone.utc).isoformat()
-        with connect() as conn:
+        with closing(connect()) as conn:
             conn.execute(
                 """
                 INSERT INTO matches_raw (ouid, match_type, match_id, match_date, payload_json, payload_hash, created_at)
@@ -81,7 +82,7 @@ class DataRetentionTest(unittest.TestCase):
         self.assertEqual(summary["matches_raw"], 1)
         self.assertEqual(summary["user_lookup_cache"], 1)
         self.assertEqual(summary["official_rankers"], 1)
-        with connect() as conn:
+        with closing(connect()) as conn:
             counts = {
                 "matches_raw": conn.execute("SELECT COUNT(*) FROM matches_raw").fetchone()[0],
                 "user_lookup_cache": conn.execute("SELECT COUNT(*) FROM user_lookup_cache").fetchone()[0],

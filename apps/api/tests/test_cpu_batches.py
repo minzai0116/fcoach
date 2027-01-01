@@ -52,8 +52,8 @@ class PublishedRecommendationTest(unittest.TestCase):
 
 class AnalyticsBatchTest(unittest.TestCase):
     def test_batch_keeps_exact_counts_and_uses_one_pipeline_without_duplicate_sqlite(self):
-        first = analytics.RedisAnalyticsStore.__new__(analytics.RedisAnalyticsStore)
-        second = analytics.RedisAnalyticsStore.__new__(analytics.RedisAnalyticsStore)
+        first = analytics.RedisAnalyticsStore()
+        second = analytics.RedisAnalyticsStore()
         first._redis, second._redis = MemoryRedis(), MemoryRedis()
         events = [{'event_name': name, 'distinct_id': user, 'path': '/search',
                    'properties': {'hostname': 'fcoach.fun'}} for name, user in
@@ -75,7 +75,7 @@ class AnalyticsBatchTest(unittest.TestCase):
             self.assertEqual(get_analytics_summary()['total_events'], 2)
 
     def test_connection_reuses_the_pool_without_an_import_time_ping(self):
-        with patch.dict('os.environ', {'REDIS_URL': 'redis://unused'}), patch.object(analytics, '_connection') as pool:
+        with patch.dict('os.environ', {'REDIS_URL': 'redis://unused'}), patch('app.services.cache._connection'):
             first, second = analytics.RedisAnalyticsStore(), analytics.RedisAnalyticsStore()
             self.assertIs(first._redis, second._redis)
             first._redis.ping.assert_not_called()

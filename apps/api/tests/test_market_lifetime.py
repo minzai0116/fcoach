@@ -1,5 +1,6 @@
 import importlib
 import json
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import sys
@@ -45,9 +46,10 @@ class MarketLifetimeTest(unittest.TestCase):
             publisher = importlib.import_module('publish_full_card_market')
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'market.sqlite3'
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db:
                 db.execute('CREATE TABLE run (started_at INTEGER, scope TEXT)')
                 db.execute('INSERT INTO run VALUES (1000, "[]")')
+                db.commit()
             with patch.object(publisher, 'time', return_value=1000 + 6 * 3600):
                 self.assertTrue(publisher._recent_collection(path))
                 path.with_suffix('.building').touch()

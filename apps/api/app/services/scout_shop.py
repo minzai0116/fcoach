@@ -2,14 +2,9 @@ from __future__ import annotations
 
 from base64 import b64decode, b64encode
 from bisect import bisect_left, bisect_right
-from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
-from functools import lru_cache
-from math import gcd
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import time
@@ -18,22 +13,21 @@ import os
 import re
 import zlib
 
-from app.services.analysis import _season_meta_map
 from app.services.cache import CacheClient
-from app.services.player_datacenter import BASE as DATACENTER, DatacenterError, card_price, is_bound_moment
-from app.services.player_names import player_name_catalog
+from app.services.player_datacenter import BASE as DATACENTER
 from app.services.scout_coupon_events import CACHE_KEY as COUPON_CACHE_KEY, TTL as COUPON_TTL, refresh_coupon_events, valid_routes
 from app.services.scout_currency import CURRENCY_ALIASES, PERIOD_GUIDE
 from app.services import scout_shop_black_festa as black_festa
 from app.services.scout_shop_ingame import active_ingame_products, catalog_with_verified_products, ingame_catalog
-from app.services.scout_shop_market import RankedMarket
 from app.services import scout_shop_reinvestment as reinvestment
 from app.services.scout_price import format_bp
+from app.services.scout_shop_rewards import Reward as Reward, Rewards, _bp_amount, _sum_rewards
+from app.services.scout_shop_plans import _topups, _pack_frontier, _retail_plans, _target_retail_plans
 from app.services.scout_pachinko import RUDOLPH_RESET, RUDOLPH_RESET_LABEL
 from app.services.scout_shop_purchases import apply_purchase_reports, split_purchase_reports
 from app.services.scout_shop_sources import (
     KST, MEMBERSHIP, ODDS, SHOP, ShopMaintenance, ShopSourceError,
-    active_products, item_key, membership_topups, probability_groups, probability_index, shop_product_url,
+    active_products, item_key, membership_topups, probability_index, shop_product_url,
 )
 from app.services.scout_shop_special import (
     PACHINKO_COINS, RUDOLPH_BOXES, RUDOLPH_LABEL, RUDOLPH_URL, available_special_shops, pachinko_coin_gain,
@@ -46,7 +40,6 @@ _SOURCE_KEY = 'scout-shop:published-sources:v1'
 _SOURCE_TTL = 30 * 60
 MAX_PUBLISHED_BYTES = 512 * 1024
 _MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
-_RANKED_REWARD = re.compile(r'기준가\s*TOP\s*\d+', re.I)
 
 _MAX_WON = 1_000_000
 _MIN_RETAIL_FC = 500
@@ -98,8 +91,6 @@ _BUY = re.compile(
     r'어디(?:에|다)?\s*(?:쓰|쓸|사용)|얼마(?:나|\s*정도)?\s*(?:뜨|뜰|나와|나올|벌)|'
     r'(?:뭐|머)가\s*(?:(?:제일|젤|가장|더)\s*)?좋|상품\s*추천|(?:뭐|머)\s*(?:삼|살|지름|해야|할까|하면)|지르(?:면|려고|는데)', re.I
 )
-_BP_CARD = re.compile(r'BP\s*카드\s*(.+?)(?:\s*BP)?$', re.I)
-_BP_NUMBER = re.compile(r'(\d+(?:\.\d+)?)\s*(경|조|억|만|천)?')
 _BP_TERM = r'\d+(?:\.\d+)?\s*(?:(?:[천백십]\s*)?[경조억만]|천)'
 _TARGET_AMOUNT = rf'(?:{_BP_TERM}\s*){{0,5}}(?:{_BP_TERM}|\d+(?:\.\d+)?)'
 _TARGET_NOTATION = re.compile(rf'(?<![a-z0-9.])(?:bp|비피)\s*[가를은는]?\s*({_TARGET_AMOUNT})|(?<![0-9.])({_TARGET_AMOUNT})\s*(?:bp(?![a-z])|비피)', re.I)
@@ -110,19 +101,6 @@ _TARGET_FOLLOWUP = re.compile(
 )
 _TARGET_SPENDING = re.compile(r'현질|과금|(?:현금|캐시|넥슨캐시)\s*(?:얼마|충전|결제)|얼마(?:나)?\s*(?:더\s*)?(?:질러|지르|써|쓰|결제|충전)')
 _TARGET_NEEDED = re.compile(r'\s*(?:이|가|는|은|정도)?\s*(?:필요(?:해요?|한데|하다|함|합니다|하면|하다면)?|모으고\s*싶어요?)\s*[?!.]*\s*$')
-_BP_UNITS = {'경': 10**16, '조': 10**12, '억': 10**8, '만': 10**4, '천': 1000, None: 1}
-_CARD_NAME = re.compile(r'(?:(?P<season>[A-Z0-9_]+)\s+)?(?P<name>.+?)\s+(?P<grade>[1-9]|1[0-3])\s*강', re.I)
-_TOLERANCE = Decimal('0.00000001')
-_ODDS_POOL = ThreadPoolExecutor(max_workers=10)
-
-
-@dataclass(frozen=True)
-class Reward:
-    guaranteed: int = 0
-    expected: Decimal | None = None
-    sources: frozenset[str] = frozenset()
-    estimated: bool = False
-    partial: bool = False
 
 
 def _membership_request(message: str) -> str | None:
@@ -194,18 +172,6 @@ def _budget_won(message: str) -> int | None:
     return int(value) if value.is_finite() and value == int(value) else None
 
 
-def _bp_amount(value: str) -> int | None:
-    value = re.sub(r'[\s,]', '', value)
-    matches = list(_BP_NUMBER.finditer(value))
-    if not matches or ''.join(match[0] for match in matches) != value:
-        return None
-    units = [_BP_UNITS[match[2]] for match in matches]
-    if units != sorted(set(units), reverse=True):
-        return None
-    total = sum(Decimal(match[1]) * unit for match, unit in zip(matches, units))
-    return int(total) if total == int(total) else None
-
-
 def _shop_budget(message: str) -> tuple[str, int] | None:
     text = message.replace(',', '')
     balances = list(_BALANCE.finditer(text))
@@ -218,278 +184,6 @@ def _shop_budget(message: str) -> tuple[str, int] | None:
         return (currency, value) if value and value <= _BALANCE_CAP[currency] else None
     won = _budget_won(text)
     return ('KRW', won) if won and won <= _MAX_WON else None
-
-
-def _sum_rewards(parts: list[tuple[int, Reward]]) -> Reward:
-    return _weighted_rewards([(Decimal(quantity), reward) for quantity, reward in parts],
-                             sum(quantity * reward.guaranteed for quantity, reward in parts))
-
-
-def _weighted_rewards(parts: list[tuple[Decimal, Reward]], guaranteed: int) -> Reward:
-    known = [weight * reward.expected for weight, reward in parts if reward.expected is not None]
-    return Reward(guaranteed, sum(known) if known else None,
-                  frozenset().union(*(reward.sources for _, reward in parts)),
-                  any(reward.estimated for _, reward in parts),
-                  any(reward.partial or reward.expected is None for _, reward in parts))
-
-
-class Rewards:
-    def __init__(self, index: dict[str, str], tables: dict | None = None, market_values: dict | None = None):
-        self.index = index
-        self.card_lookups = 0
-        self.market = RankedMarket()
-        self.market_values = {key: Decimal(value) if value is not None else None
-                              for key, value in (market_values or {}).items()}
-        self.tables = dict(tables or {})
-
-    def _table(self, name: str, url: str):
-        try:
-            return probability_groups(url, name)
-        except ShopSourceError:
-            return ()
-
-    def prepare(self, names: set[str]) -> None:
-        ranked, visited = {}, set()
-        for _ in range(6):
-            by_key = {item_key(name): name for name in names if not black_festa.is_coin(name)}
-            batch = {key: name for key, name in by_key.items() if key in self.index and key not in self.tables}
-            if batch:
-                tables = _ODDS_POOL.map(lambda key: self._table(batch[key], self.index[key]), batch)
-                self.tables.update(zip(batch, tables))
-            keys = by_key.keys() & self.tables.keys() - visited
-            if not keys:
-                break
-            visited.update(keys)
-            names = set()
-            for key in keys:
-                for group in self.tables[key]:
-                    if _RANKED_REWARD.search(group[0]['name']):
-                        if key not in self.market_values:
-                            ranked[key] = by_key[key], group
-                    else:
-                        names.update(row['name'] for row in group)
-        if ranked:
-            self.market.warm({rows[0]['rating'] for _, rows in ranked.values()})
-            self.market_values.update({key: self.market.estimate(name, rows) for key, (name, rows) in ranked.items()})
-
-    @lru_cache(maxsize=128)
-    def item(self, name: str, rating: str = '', parents: tuple[str, ...] = ()) -> Reward:
-        name = name.strip()
-        direct = _BP_CARD.fullmatch(re.sub(r'^\[[^]]+\]\s*', '', name))
-        amount = _bp_amount(direct[1]) if direct else _bp_amount(name) if item_key(rating) == 'bp' else None
-        if amount is not None:
-            return Reward(amount, Decimal(amount))
-        if black_festa.is_coin(name):
-            return Reward(expected=Decimal(0))
-        if '시뮬레이션권' in name and not re.search(r'\bBP\b|선수', name, re.I):
-            return Reward(expected=Decimal(0))
-        key = item_key(name)
-        if key in parents or len(parents) >= 6:
-            return Reward()
-        if url := self.index.get(key):
-            groups = self.tables[key] if key in self.tables else self._table(name, url)
-            if not groups:
-                return Reward()
-            group_rewards = [(1, self._group(name, rows, (*parents, key))) for rows in groups]
-            combined = _sum_rewards(group_rewards)
-            return Reward(combined.guaranteed, combined.expected, combined.sources | {url}, combined.estimated, combined.partial)
-        return self._player_reward(name, rating)
-
-    def _group(self, name: str, rows: list[dict], parents: tuple[str, ...]) -> Reward:
-        probabilities = [Decimal(row['probability']) for row in rows]
-        total = sum(probabilities)
-        simultaneous = all(probability == 1 for probability in probabilities)
-        if not simultaneous and (any(p > 1 for p in probabilities) or abs(total - 1) > _TOLERANCE):
-            return Reward()
-        if any(_RANKED_REWARD.search(row['name']) for row in rows):
-            key = item_key(name)
-            value = self.market_values[key] if key in self.market_values else self.market.estimate(name, rows)
-            return Reward(expected=value, estimated=value is not None, sources=frozenset({DATACENTER + '/DataCenter/PlayerStat'})
-                          if value is not None else frozenset())
-        outcomes = [(row['quantity'], self.item(row['name'], row['rating'], parents)) for row in rows]
-        if simultaneous:
-            return _sum_rewards(outcomes)
-        guaranteed = min(quantity * reward.guaranteed for quantity, reward in outcomes)
-        return _weighted_rewards([(p * quantity / total, reward) for p, (quantity, reward) in zip(probabilities, outcomes)], guaranteed)
-
-    def _player_reward(self, name: str, rating: str) -> Reward:
-        match = _CARD_NAME.fullmatch(name)
-        if not match or self.card_lookups >= 24:
-            return Reward()
-        season_code = match['season'] or rating
-        if not re.fullmatch(r'[A-Z0-9_]+', season_code, re.I) or re.search(r'거래\s*불가|교환\s*불가|임대', name):
-            return Reward()
-        seasons = [season for season, meta in _season_meta_map().items()
-                   if meta['image'].rsplit('/', 1)[-1].split('.')[0].casefold() == season_code.casefold()]
-        if len(seasons) != 1:
-            return Reward()
-        cards = [spid for spid, player in player_name_catalog.get().items()
-                 if spid // 1_000_000 == seasons[0] and item_key(player) == item_key(match['name'])]
-        if len(cards) != 1 or is_bound_moment(cards[0]):
-            return Reward()
-        self.card_lookups += 1
-        try:
-            price = card_price(cards[0], int(match['grade']))['bp']
-        except DatacenterError:
-            return Reward()
-        if not price:
-            return Reward()
-        return Reward(expected=Decimal(price), sources=frozenset({DATACENTER + '/DataCenter/PlayerStat'}), estimated=True)
-
-
-def _topups(products: list[dict], cash_budget: int) -> list[tuple[int, int, tuple[int, ...]]]:
-    unit = gcd(*(p['price'] for p in products))
-    affordable = [None] * (cash_budget // unit + 1)
-    affordable[0] = (0, ())
-    regular = [(i, p) for i, p in enumerate(products) if p['limit'] is None]
-    for paid in range(len(affordable)):
-        if affordable[paid] is None:
-            continue
-        fc, chosen = affordable[paid]
-        for i, product in regular:
-            cost = paid + product['price'] // unit
-            added_fc = fc + product['fc']
-            if cost < len(affordable) and (affordable[cost] is None or added_fc > affordable[cost][0]):
-                affordable[cost] = added_fc, (*chosen, i)
-    for i, product in enumerate(products):
-        for _ in range(product['limit'] or 0):
-            cost = product['price'] // unit
-            for paid in range(len(affordable) - 1, cost - 1, -1):
-                if available := affordable[paid - cost]:
-                    fc, chosen = available
-                    added_fc = fc + product['fc']
-                    if affordable[paid] is None or added_fc > affordable[paid][0]:
-                        affordable[paid] = added_fc, (*chosen, i)
-    frontier = []
-    for paid, state in enumerate(affordable):
-        if state is not None and (not frontier or state[0] > frontier[-1][1]):
-            frontier.append((paid * unit, *state))
-    return frontier
-
-
-def _pack_frontier(products: list[tuple[dict, Reward]], limit: int, use_expected_value: bool) -> list[tuple[int, Decimal, tuple]]:
-    if not products:
-        return [(0, Decimal(0), ())]
-    unit = gcd(*(product['price'] for product, _ in products))
-    states = [None] * (limit // unit + 1)
-    states[0] = (Decimal(0), ())
-    for i, (product, reward) in enumerate(products):
-        value = reward.expected if use_expected_value else Decimal(reward.guaranteed)
-        if value is None or value <= 0:
-            continue
-        max_count = limit // product['price']
-        remaining = min(max_count, product['limit']) if product['limit'] is not None else max_count
-        chunk = 1
-        while remaining:
-            count = min(chunk, remaining)
-            cost = count * product['price'] // unit
-            points = count * value
-            for next_cost in range(len(states) - 1, cost - 1, -1):
-                tail = states[next_cost - cost]
-                if tail is not None and (states[next_cost] is None or tail[0] + points > states[next_cost][0]):
-                    states[next_cost] = (tail[0] + points, (*tail[1], (i, count)))
-            remaining -= count
-            chunk *= 2
-    frontier = [(0, Decimal(0), ())]
-    for cost, state in enumerate(states):
-        if state is not None and state[0] > frontier[-1][1]:
-            frontier.append((cost * unit, *state))
-    return frontier
-
-
-def _best_pack_plan(products: list[tuple[dict, Reward]], fc_limit: int, use_expected_value: bool) -> tuple[int, tuple[tuple[int, int], ...]] | None:
-    cost, score, selection = _pack_frontier(products, fc_limit, use_expected_value)[-1]
-    return (cost, selection) if score > 0 else None
-
-
-def _plan(products, topups, funding, best, currency='FC', budget_unit='KRW', *, cash_products=(), cash_pick=None, festa_progress=None):
-    if best is None and cash_pick is None:
-        return None, set()
-    spend, picks = best or (0, ())
-    cash_spend, cash_picks = cash_pick or (0, ())
-    paid, available, topup_ids = next(state for state in funding if state[1] >= spend)
-    counts = Counter()
-    for i, count in picks:
-        counts[i] += count
-    cash_counts = Counter()
-    for i, count in cash_picks:
-        cash_counts[i] += count
-    reward = _sum_rewards([(count, products[i][1]) for i, count in counts.items()] +
-                          [(count, cash_products[i][1]) for i, count in cash_counts.items()])
-    charges = Counter(topup_ids)
-    lines = [{'name': products[i][0]['name'], 'quantity': n, 'unit_price': products[i][0]['price'],
-              **({'unit_fc': products[i][0]['price']} if currency == 'FC' else {}),
-              'url': shop_product_url(products[i][0]['id'])} for i, n in counts.items()]
-    lines.extend({'name': cash_products[i][0]['name'], 'quantity': count, 'unit_price': cash_products[i][0]['price'],
-                  'channel': 'pc', 'url': cash_products[i][0]['url']} for i, count in cash_counts.items())
-    reference = any(cash_products[i][0].get('reference_url') for i in cash_counts)
-    festa = {}
-    if festa_progress is not None:
-        coins = sum(n * black_festa.product_coins(products[i][0]) for i, n in counts.items())
-        coins += sum(n * black_festa.product_coins(cash_products[i][0]) for i, n in cash_counts.items())
-        if coins:
-            festa['black_festa'] = black_festa.estimate(coins, festa_progress)
-    return ({'paid_won': paid + cash_spend if budget_unit == 'KRW' else 0, 'remaining_amount': available - spend, 'spent_amount': spend,
-             **({'spent_cash': paid + cash_spend} if budget_unit == 'CASH' else {}),
-             **({'direct_cash': cash_spend, 'topup_cash': paid} if cash_spend else {}),
-             **({'remaining_fc': available - spend, 'spent_fc': spend} if currency == 'FC' else {}),
-             'guaranteed_bp': str(reward.guaranteed),
-             'expected_bp': str(int(reward.expected)) if reward.expected is not None else None,
-             'estimated': reward.estimated, 'incomplete': reward.partial or reference,
-             **({'reference_terms': True} if reference else {}),
-             **festa, 'items': lines, 'topups': [{'name': topups[i]['name'], 'quantity': n, 'unit_won': topups[i]['price'],
-                                         'url': shop_product_url(topups[i]['id'])} for i, n in sorted(charges.items())]}, reward.sources)
-
-
-def _retail_plans(rated, game_rated, topups, funding, budget, currency, budget_unit, *, estimate: bool, festa_progress=None):
-    if not game_rated:
-        web, sources = _plan(rated, topups, funding, _best_pack_plan(rated, funding[-1][1], estimate), currency, budget_unit,
-                             festa_progress=festa_progress)
-        return web, None, sources
-    web_frontier = _pack_frontier(rated, funding[-1][1], estimate)
-    web_costs = [row[0] for row in web_frontier]
-    funding_cash, funding_fc, _ = zip(*funding)
-    web_cost, _, web_picks = web_frontier[-1]
-    web, sources = _plan(rated, topups, funding, (web_cost, web_picks) if web_cost else None, currency, budget_unit,
-                         festa_progress=festa_progress)
-
-    best = None
-    for cash, game_bp, game_picks in _pack_frontier(game_rated, budget, estimate)[1:]:
-        fc_cap = funding_fc[bisect_right(funding_cash, budget - cash) - 1]
-        fc, web_bp, picks = web_frontier[bisect_right(web_costs, fc_cap) - 1]
-        paid = cash + funding_cash[bisect_left(funding_fc, fc)]
-        score = (game_bp + web_bp, -paid)
-        if best is None or score > best[0]:
-            best = (score, (fc, picks), (cash, game_picks))
-    mixed, mixed_sources = _plan(rated, topups, funding, best[1], currency, budget_unit,
-                                 cash_products=game_rated, cash_pick=best[2],
-                                 festa_progress=festa_progress) if best else (None, set())
-    return web, mixed, sources | mixed_sources
-
-
-def _target_retail_plans(rated, game_rated, topups, funding, budget, target, web_frontier, pc_frontier, *, festa_progress=None):
-    web_costs, web_values, _ = zip(*web_frontier)
-    funding_cash, funding_fc, _ = zip(*funding)
-
-    def pick(game_cash, game_bp):
-        fc_cap = funding_fc[bisect_right(funding_cash, budget - game_cash) - 1]
-        last = bisect_right(web_costs, fc_cap) - 1
-        index = min(last, bisect_left(web_values, target - game_bp))
-        fc, points, picks = web_frontier[index]
-        cash = game_cash + funding_cash[bisect_left(funding_fc, fc)]
-        score = (True, -cash, points + game_bp) if points + game_bp >= target else (False, points + game_bp, -cash)
-        return (fc, picks) if fc else None, score
-
-    web_pick, _ = pick(0, 0)
-    web, _ = _plan(rated, topups, funding, web_pick, festa_progress=festa_progress)
-    best = None
-    for cash, points, game_picks in pc_frontier[1:]:
-        web_pick, score = pick(cash, points)
-        if best is None or score > best[0]:
-            best = score, web_pick, (cash, game_picks)
-    mixed, _ = _plan(rated, topups, funding, best[1], cash_products=game_rated, cash_pick=best[2],
-                     festa_progress=festa_progress) if best else (None, set())
-    return web, mixed
 
 
 def _target_comparison(rated, game_rated, topups, funding, budget, target, events, rewards, *, festa_progress=None, pachinko_modes=(),

@@ -41,7 +41,7 @@ from app.services.analysis import (
 )
 from app.services.match_review import get_match_review
 from app.services.before_after import run_before_after
-from app.services.cache import CacheClient, shared_coach_state_required
+from app.services.cache import CacheClient
 from app.services.analytics_store import get_analytics_summary, record_analytics_event, record_analytics_events
 from app.services.analysis_utils import normalize_nickname
 from app.services.analysis_errors import AnalysisRequestError

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

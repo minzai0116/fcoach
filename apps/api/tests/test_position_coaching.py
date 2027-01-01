@@ -138,8 +138,6 @@ class CoachingPersistenceTest(unittest.TestCase):
     @patch("app.services.analysis._spid_name_map", return_value={12345: "테스트 선수"})
     @patch("app.services.analysis._position_name_map", return_value=POSITIONS)
     @patch("app.services.analysis._season_meta_map", return_value={})
-    @patch("app.services.analysis._load_official_rankers", return_value=[])
-    @patch("app.services.analysis.build_action_explanation", return_value={})
     @patch("app.services.analysis._load_rows_for_analysis", return_value=([sample()] * 5, 0, None, False))
     def test_run_latest_and_retention_keep_context_consistent(self, *mocks):
         result = run_analysis("test-ouid", 50, 5)

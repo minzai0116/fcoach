@@ -5,10 +5,10 @@ from typing import Any
 
 from app.services.analysis_models import MatchStats
 from app.services.match_selection import eligible_match_rows
-from app.services.coaching_data import PLAYER_COUNTERS, PLAYER_PAIRS, active_players, number, recorded_team_goals, shot_player_labels
+from app.services.coaching_data import PLAYER_PAIRS, active_players, number, recorded_team_goals, shot_player_labels
 
 
-from app.services.shot_types import SHOT_TYPES, shot_type_label
+from app.services.shot_types import SHOT_TYPES
 
 
 SHOT_PAIRS = {

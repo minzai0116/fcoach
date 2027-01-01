@@ -85,16 +85,14 @@ class HistoricalPersistenceTest(unittest.TestCase):
     @patch('app.services.analysis._spid_name_map', return_value={})
     @patch('app.services.analysis._position_name_map', return_value=POSITIONS)
     @patch('app.services.analysis._season_meta_map', return_value={})
-    @patch('app.services.analysis._load_official_rankers', return_value=[])
     @patch('app.services.analysis._load_rows_for_analysis', return_value=([sample()] * 5, 0, None, False))
     def test_run_never_calls_static_benchmark_or_manual_issue_rules(self, *mocks):
         from app.services.analysis import get_latest_analysis, get_latest_actions, run_analysis
         from app.db import connect
-        with patch('app.services.analysis._resolve_benchmark', side_effect=AssertionError('static fallback')), \
-             patch('app.services.analysis._issue_scores', side_effect=AssertionError('manual threshold')):
-            result = run_analysis('test-ouid', 60, 5)
+        result = run_analysis('test-ouid', 60, 5)
         self.assertEqual(result['actions'], [])
         self.assertEqual(result['benchmark'], {})
+        self.assertEqual(result['similar_rankers'], [])
         self.assertEqual(get_latest_actions('test-ouid', 60, 5), [])
         conn = connect()
         try:
@@ -106,9 +104,3 @@ class HistoricalPersistenceTest(unittest.TestCase):
         self.assertEqual(latest['benchmark'], {})
         self.assertIsNone(latest['coaching'])
         self.assertEqual(get_latest_actions('test-ouid', 60, 5), [])
-
-    def test_ranker_metadata_alone_never_becomes_a_play_style_comparison(self):
-        from app.services.analysis import _similar_rankers
-        result = _similar_rankers({'win_rate': .5}, official_rankers=[
-            {'rank_no': 1, 'ouid': 'ranker-user', 'nickname': '랭커', 'win_rate': .5}], ranker_profiles=[])
-        self.assertEqual(result, [])

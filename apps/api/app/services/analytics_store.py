@@ -11,7 +11,7 @@ from app.analytics_schema import EVENT_USER_NAMES, FAILURE_EVENTS, measurement_m
 from app.db import get_analytics_summary as get_sqlite_analytics_summary
 from app.db import insert_analytics_event as insert_sqlite_analytics_event
 from app.db import insert_analytics_events as insert_sqlite_analytics_events
-from app.services.cache import _connection
+from app.services.cache import RedisConnection
 
 
 _PREFIX = "fcoach:analytics:v1"
@@ -57,20 +57,10 @@ def _rate(numerator: int, denominator: int) -> float:
     return numerator / denominator if denominator else 0.0
 
 
-class RedisAnalyticsStore:
-    def __init__(self) -> None:
-        self._redis = None
-        redis_url = os.getenv("REDIS_URL", "").strip()
-        if not redis_url:
-            return
-        try:
-            self._redis = _connection(redis_url)
-        except Exception:
-            self._redis = None
-
+class RedisAnalyticsStore(RedisConnection):
     @property
     def enabled(self) -> bool:
-        return self._redis is not None
+        return self.redis_enabled
 
     def record(
         self,
@@ -87,7 +77,7 @@ class RedisAnalyticsStore:
                                  'path': path, 'screen': screen, 'referrer': referrer, 'properties': properties}])
 
     def record_many(self, events: list[dict]) -> bool:
-        if self._redis is None:
+        if not self.enabled:
             return False
         now = datetime.now(timezone.utc)
         bucket = _bucket_key(now)
@@ -102,8 +92,8 @@ class RedisAnalyticsStore:
                 pipe.expire(key, ttl)
             pipe.execute()
             return True
-        except Exception:
-            self._redis = None
+        except Exception as error:
+            self._defer_redis(error)
             return False
 
     def _append_event(self, pipe, event, now, bucket, expiry, memberships):
@@ -142,7 +132,7 @@ class RedisAnalyticsStore:
             expiry.add(failures_key)
 
     def summary(self, *, hours: int = 24, limit: int = 20) -> dict[str, Any]:
-        if self._redis is None:
+        if not self.enabled:
             return get_sqlite_analytics_summary(hours=hours, limit=limit)
         safe_hours = _safe_hours(hours)
         safe_limit = _safe_limit(limit)
@@ -180,8 +170,8 @@ class RedisAnalyticsStore:
                         parsed = _safe_json(raw)
                         if parsed and str(parsed.get("created_at", "")) >= since.isoformat():
                             failures.append(parsed)
-        except Exception:
-            self._redis = None
+        except Exception as error:
+            self._defer_redis(error)
             return get_sqlite_analytics_summary(hours=hours, limit=limit)
 
         failures.sort(key=lambda item: str(item.get("created_at", "")), reverse=True)

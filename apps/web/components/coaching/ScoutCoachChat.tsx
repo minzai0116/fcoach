@@ -14,7 +14,8 @@ import { ScoutAttackerRecommendation, type AttackerRecommendation } from "./Scou
 import { CoachingReviewContent, type CoachingReview } from "./CoachingReview";
 import { comparisonGap, comparisonValue, MetricComparisonCards } from "./MetricComparisonCards";
 import { FormationTactics, ScoutTactics, type CoachPlan, type FormationPlan, type TacticRecommendation } from "./ScoutTactics";
-import { ScoutShopComparison, type MembershipTier, type ShopComparison } from "./ScoutShopComparison";
+import { ScoutShopComparison } from "./ScoutShopComparison";
+import type { MembershipTier, ShopComparison } from "../../lib/shopComparison";
 import { ScoutQuestionExamples } from "./ScoutQuestionExamples";
 import { ScoutSquadPitch, type ScoutSquad } from "./ScoutSquadPitch";
 import type { SquadEdit } from "./SquadCardPicker";

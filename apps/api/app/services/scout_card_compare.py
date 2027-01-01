@@ -5,7 +5,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
-from app.services.analysis import _season_meta_map
+from app.services.metadata_catalog import season_meta_map as _season_meta_map
 from app.services.player_datacenter import (
     DatacenterError, affiliation_colors, card_ability, card_price, card_ranker_appearances, feature_colors,
 )

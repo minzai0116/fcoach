@@ -2,6 +2,7 @@
 
 from base64 import b64decode, b64encode
 from functools import lru_cache
+from hashlib import sha256
 import json
 from time import time
 import zlib
@@ -47,16 +48,24 @@ def _unpack(value: str, limit: int):
     return json.loads(data)
 
 
-def _scout_key(generation: int) -> str:
-    return f'{_PREFIX}{generation}:scout'
+def _archive_prefix(generation: int, revision: str | None) -> str:
+    return f'{_PREFIX}{generation}' + (f':{revision}' if revision else '')
 
 
-def _price_key(generation: int, shard: int) -> str:
-    return f'{_PREFIX}{generation}:price:{shard}'
+def _scout_key(generation: int, revision: str | None = None) -> str:
+    return f'{_archive_prefix(generation, revision)}:scout'
 
 
-def _evidence_key(generation: int) -> str:
-    return f'{_PREFIX}{generation}:squad-evidence'
+def _price_key(generation: int, shard: int, revision: str | None = None) -> str:
+    return f'{_archive_prefix(generation, revision)}:price:{shard}'
+
+
+def _evidence_key(generation: int, revision: str | None = None) -> str:
+    return f'{_archive_prefix(generation, revision)}:squad-evidence'
+
+
+def catalog_version(active: dict) -> tuple[int, str | None]:
+    return active['generation'], active.get('revision')
 
 
 def publish(snapshot: dict, price_ttl: int) -> bool | None:
@@ -81,13 +90,19 @@ def publish(snapshot: dict, price_ttl: int) -> bool | None:
         if not isinstance(_unpack(shard, _MAX_PRICE_BYTES), dict):
             raise ValueError('Invalid market price shard')
     expires = generation + price_ttl
-    manifest = {'generation': generation, 'expires_at': expires, 'colors': colors, 'cards': expected}
-    keys = [_MANIFEST, _scout_key(generation), *(_price_key(generation, i) for i in range(PRICE_SHARDS))]
     payloads = [json.dumps(scout), *(json.dumps(shard) for shard in prices)]
-    if evidence := current_evidence(snapshot.get('squad_evidence')):
-        manifest['squad_evidence'] = True
-        keys.append(_evidence_key(generation))
+    evidence = current_evidence(snapshot.get('squad_evidence'))
+    if evidence:
         payloads.append(json.dumps(evidence, separators=(',', ':')))
+    # 시세 확인 시각은 유지하고 수정된 자료에는 독립된 키를 부여한다.
+    revision = sha256(json.dumps([colors, expected, payloads], separators=(',', ':')).encode()).hexdigest()
+    manifest = {'generation': generation, 'revision': revision, 'expires_at': expires,
+                'colors': colors, 'cards': expected}
+    keys = [_MANIFEST, _scout_key(generation, revision),
+            *(_price_key(generation, i, revision) for i in range(PRICE_SHARDS))]
+    if evidence:
+        manifest['squad_evidence'] = True
+        keys.append(_evidence_key(generation, revision))
     written = _cache.run_script(_PUBLISH, keys, expires, generation, json.dumps(manifest),
                                 *payloads)
     if written == 1:
@@ -109,8 +124,8 @@ def manifest() -> dict | None:
 
 
 @lru_cache(maxsize=2)
-def _rows(generation: int) -> list:
-    packed = _cache.get_json(_scout_key(generation))
+def _rows(generation: int, revision: str | None = None) -> list:
+    packed = _cache.get_json(_scout_key(generation, revision))
     if not isinstance(packed, str):
         raise CatalogUnavailable
     return _unpack(packed, _MAX_SCOUT_BYTES)
@@ -127,7 +142,7 @@ def lineup_catalog() -> tuple[dict, list] | None:
     if not (active := manifest()):
         return None
     try:
-        rows = _rows(active['generation'])
+        rows = _rows(*catalog_version(active))
     except (CatalogUnavailable, ValueError, zlib.error):
         return None
     return (active, rows) if len(rows) == active['cards'] else None
@@ -136,7 +151,7 @@ def lineup_catalog() -> tuple[dict, list] | None:
 def lineup_evidence(active: dict) -> dict:
     from app.services.squad_evidence import current_evidence
 
-    return current_evidence(_cache.get_json(_evidence_key(active['generation']))) if active.get('squad_evidence') else {}
+    return current_evidence(_cache.get_json(_evidence_key(*catalog_version(active)))) if active.get('squad_evidence') else {}
 
 
 def prepared_pages(active: dict, colors: list[int], grade: int, queries: tuple) -> dict | None:
@@ -147,7 +162,7 @@ def prepared_pages(active: dict, colors: list[int], grade: int, queries: tuple) 
     generation = active['generation']
     try:
         with measure('full_market_read'):
-            rows = _rows(generation)
+            rows = _rows(*catalog_version(active))
     except (CatalogUnavailable, ValueError, zlib.error):
         return None
     if len(rows) != active['cards']:
@@ -178,8 +193,8 @@ def prepared_pages(active: dict, colors: list[int], grade: int, queries: tuple) 
 
 
 @lru_cache(maxsize=8)
-def _price_rows(generation: int, shard: int) -> dict:
-    packed = _cache.get_json(_price_key(generation, shard))
+def _price_rows(generation: int, shard: int, revision: str | None = None) -> dict:
+    packed = _cache.get_json(_price_key(generation, shard, revision))
     if not isinstance(packed, str):
         raise CatalogUnavailable
     return _unpack(packed, _MAX_PRICE_BYTES)
@@ -191,7 +206,7 @@ def card_quote(sp_id: int, grade: int) -> dict | None:
     if str(grade) not in PRICE_LEVELS or not (active := manifest()):
         return None
     try:
-        row = _price_rows(active['generation'], sp_id % PRICE_SHARDS).get(str(sp_id))
+        row = _price_rows(active['generation'], sp_id % PRICE_SHARDS, active.get('revision')).get(str(sp_id))
     except (CatalogUnavailable, ValueError, zlib.error):
         return None
     if row is None:

@@ -7,6 +7,20 @@ from app.services import attack_market as market, attack_search, card_catalog, p
 
 
 class AttackMarketTest(unittest.TestCase):
+    def test_corrected_catalog_version_does_not_reuse_a_previous_search_result(self):
+        cache = attack_search.CacheClient()
+        active = {'generation': 1000, 'revision': 'before', 'expires_at': 44200}
+        with (patch.dict(os.environ, {'VERCEL': '1', 'HABIT_LAB_REQUIRE_SHARED_COACH_STATE': '0'}),
+              patch.object(attack_search, '_cache', cache), patch.object(attack_search, 'time', return_value=1010),
+              patch.object(attack_search.full_card_market, 'manifest', return_value=active),
+              patch.object(attack_search, 'record_interest'),
+              patch.object(attack_search, 'recommend_attack', return_value={'market_expires_at': 44200}) as recommend):
+            first = attack_search.start_search(budget=100)
+            self.assertEqual(attack_search.start_search(budget=100)['id'], first['id'])
+            active['revision'] = 'after'
+            self.assertNotEqual(attack_search.start_search(budget=100)['id'], first['id'])
+            self.assertEqual(recommend.call_count, 2)
+
     def test_hot_profile_is_claimed_by_recent_counts(self):
         cache = Mock(get_many_json=Mock(return_value={}))
         cache.run_script.side_effect = [[['4-2-2-2:8:52,65', '2'], ['4-1-2-3:8:55,63', '3']], 1]

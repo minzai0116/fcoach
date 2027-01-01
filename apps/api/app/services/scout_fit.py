@@ -7,7 +7,7 @@ from itertools import product
 from math import log10
 import re
 
-from app.services.analysis import _season_meta_map
+from app.services.metadata_catalog import season_meta_map as _season_meta_map
 from app.services.attack_scout import DEFAULT_COLORS
 from app.services.attack_timing import submit_profiled
 from app.services.card_catalog import GRADE_OVR, published_attributes

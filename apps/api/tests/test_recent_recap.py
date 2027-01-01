@@ -12,8 +12,8 @@ from test_season_recap import match
 class RecentRecapTest(TestCase):
     def report(self):
         names = {300001001: '공격수', 300001002: '미드필더'}
-        with (patch('app.services.analysis._spid_name_map', return_value=names),
-              patch('app.services.analysis._season_meta_map', return_value={}),
+        with (patch('app.services.player_names.player_name_catalog.get', return_value=names),
+              patch('app.services.metadata_catalog.season_meta_map', return_value={}),
               patch('app.services.user_divisions._names', return_value={1000: '챌린저1'}),
               patch.object(recap, 'NexonOpenApiClient')):
             return recap.reports_for('test-ouid', '2026-12')[0]
